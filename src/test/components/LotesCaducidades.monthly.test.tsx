@@ -7,7 +7,12 @@ const getByWarehouse = vi.hoisted(() => vi.fn());
 vi.mock("@/config/featureFlags", () => ({ isFeatureEnabled: () => true }));
 vi.mock("@/lib/firebase", () => ({ db: {} }));
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ user: { uid: "user-1" }, canQuery: true }),
+  // The screen resolves its warehouse scope from the membership assignment.
+  useAuthorization: () => ({
+    user: { uid: "user-1" },
+    canQuery: true,
+    warehouseIds: ["wh_tehuacan_1", "wh_tehuacan_2"],
+  }),
   isPermissionDenied: () => false,
 }));
 vi.mock("@/services/firestore", () => ({

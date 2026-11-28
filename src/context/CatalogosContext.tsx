@@ -307,5 +307,14 @@ export function useCatalogosContext(): CatalogosContextValue {
   return context;
 }
 
+/**
+ * Optional accessor for components that must degrade gracefully when no
+ * CatalogosProvider is mounted (isolated screen tests, optional widgets).
+ * It never throws: it returns null instead.
+ */
+export function useOptionalCatalogosContext(): CatalogosContextValue | null {
+  return useContext(CatalogosContext);
+}
+
 export type { CatalogosContextValue };
 export default CatalogosContext;

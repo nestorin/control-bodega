@@ -1,10 +1,12 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import { isFeatureEnabled } from "@/config/featureFlags";
 import { db } from "@/lib/firebase";
 import { createFirestoreServices } from "@/services/firestore";
 import type { ReceptionDoc } from "@/services/firestore/types";
-import { WAREHOUSE_IDS } from "@/config/warehouses";
 import { useAuthorization, isPermissionDenied } from "@/hooks/useAuthorization";
+import { useWarehouseScope } from "@/hooks/useWarehouseScope";
+import { mergeById } from "@/utils/mergeById";
+import { WarehouseSelector } from "@/components/inventario/WarehouseSelector";
 import { Panel, StatusBadge, TouchTarget } from "@/components/ui";
 import { useReceptionContext, useUIContext } from "@/context";
 import { mapReceptionListItem } from "@/domains/reception/receptionLifecycle";
@@ -40,6 +42,8 @@ interface ReceptionView {
   canResume?: boolean;
   rawStatus?: ReceptionDoc["status"];
   hidden?: boolean;
+  /** Warehouse the reception belongs to. */
+  warehouseId?: string;
 }
 
 type ReceptionMutation = "DELETE_DRAFT" | "CANCEL" | "RESTORE" | "HIDE" | "SHOW";
@@ -68,6 +72,7 @@ function toReceptionView(reception: ReceptionDoc): ReceptionView {
     canResume: mapped.canResume,
     rawStatus: status,
     hidden: !!reception.hiddenAt,
+    warehouseId: reception.warehouseId,
     estado:
       status === "CONFIRMED"
         ? "Completada"
@@ -490,13 +495,29 @@ export default function Recepciones({
   const { navigate, editReception, setCurrentReception, transition } = useReceptionContext();
   const { closeSidebarOnMobile } = useUIContext();
 
-  const { canQuery, canAccessWarehouse, warehouseIds, hasAnyRole } = useAuthorization();
+  const { canQuery, canAccessWarehouse, hasAnyRole } = useAuthorization();
+  const { accessibleWarehouseIds, warehouseScopeKey } = useWarehouseScope();
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_RECEPCIONES") && !!db && canQuery;
   const canManage = useFirestore && hasAnyRole(["ADMIN", "SUPER_ADMIN"]);
 
-  // User's accessible warehouses (fallback to NORTH for backward compat)
-  const accessibleWarehouseIds = warehouseIds.length > 0 ? warehouseIds : [WAREHOUSE_IDS.NORTH];
+  // A member without warehouses has no scope: there is no default fallback.
   const canQueryAnyWarehouse = useFirestore && accessibleWarehouseIds.length > 0;
+
+  // Warehouse selector state
+  const [selectedWarehouse, setSelectedWarehouse] = useState<string>("all");
+
+  const scopedSelection =
+    selectedWarehouse !== "all" && accessibleWarehouseIds.includes(selectedWarehouse)
+      ? selectedWarehouse
+      : null;
+
+  const queryWarehouseIds = useMemo(() => {
+    if (selectedWarehouse === "all") return accessibleWarehouseIds;
+    return scopedSelection ? [scopedSelection] : [];
+    // `warehouseScopeKey` is the content key of the scope: it keeps this memo
+    // stable when the scope array is rebuilt with the same values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedWarehouse, scopedSelection, warehouseScopeKey]);
 
   // Firestore services — initialize lazily when canQuery becomes true so we
   // don't get stuck with null if the profile resolved after the first render.
@@ -544,31 +565,48 @@ export default function Recepciones({
     setLoadingFs(true);
     setErrorFs(null);
 
-    // Load receptions from all accessible warehouses
-    Promise.all(
-      accessibleWarehouseIds.map((warehouseId) =>
-        fsServices.receptions.getByWarehouse(warehouseId).catch((err) => {
-          console.error(`Error loading receptions from ${warehouseId}:`, err);
-          return [];
-        }),
-      ),
-    )
-      .then((results) => {
-        const allReceptions = results.flat();
-        const converted = allReceptions.map(toReceptionView);
-        setListaLocal(converted);
-        setLoadingFs(false);
-      })
-      .catch((err: Error) => {
-        console.error("Error loading receptions:", err);
+    if (queryWarehouseIds.length === 0) {
+      // No accessible warehouse: there is nothing to query.
+      setListaLocal([]);
+      setLoadingFs(false);
+      return;
+    }
+
+    const loadReceptions = async () => {
+      const results = await Promise.allSettled(
+        queryWarehouseIds.map((warehouseId) => fsServices.receptions.getByWarehouse(warehouseId)),
+      );
+
+      const fulfilled = results.filter(
+        (result): result is PromiseFulfilledResult<ReceptionDoc[]> => result.status === "fulfilled",
+      );
+
+      if (fulfilled.length === 0) {
+        const rejection = results.find((result) => result.status === "rejected");
+        const reason = rejection && rejection.status === "rejected" ? rejection.reason : null;
+        console.error("Error loading receptions:", reason);
         setErrorFs(
-          isPermissionDenied(err)
+          isPermissionDenied(reason)
             ? "No tenés permisos para consultar las recepciones de tus almacenes."
-            : err.message,
+            : reason instanceof Error
+              ? reason.message
+              : "No se pudieron consultar las recepciones.",
         );
         setLoadingFs(false);
-      });
-  }, [canQueryAnyWarehouse, fsServices, accessibleWarehouseIds]);
+        return;
+      }
+
+      // Partial failures keep the successful warehouses visible.
+      const allReceptions = mergeById(fulfilled.flatMap((result) => result.value));
+      setListaLocal(allReceptions.map(toReceptionView));
+      setLoadingFs(false);
+    };
+
+    void loadReceptions();
+    // `queryWarehouseIds` is content-keyed through the scope key, so a fresh
+    // array identity with the same content does not retrigger the read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canQueryAnyWarehouse, fsServices, warehouseScopeKey, selectedWarehouse]);
 
   useEffect(() => {
     if (!qrPrintSet) return;
@@ -592,7 +630,8 @@ export default function Recepciones({
         : filterEstado === "Oculta"
           ? !!rec.hidden
           : !rec.hidden && rec.estado === filterEstado;
-    return matchesSearch && matchesEstado;
+    const matchesWarehouse = selectedWarehouse === "all" || rec.warehouseId === selectedWarehouse;
+    return matchesSearch && matchesEstado && matchesWarehouse;
   });
 
   async function handleReceptionQrAction(recId: string, action: "print" | "download") {
@@ -843,6 +882,7 @@ export default function Recepciones({
             </div>
             <div className="bg-white border border-[#dce4e7] flex h-10 items-center px-4 rounded-[10px] relative">
               <select
+                aria-label="Filtrar por estado"
                 value={filterEstado}
                 onChange={(e) =>
                   setFilterEstado(
@@ -872,6 +912,16 @@ export default function Recepciones({
               </span>
             </div>
           </div>
+
+          {/* Warehouse selector */}
+          <div className="flex items-center gap-2 w-full sm:flex-row flex-col mt-2">
+            <WarehouseSelector
+              value={selectedWarehouse}
+              onChange={setSelectedWarehouse}
+              disabled={!useFirestore || !canQuery}
+            />
+          </div>
+
           <div className="bg-[#16343f] text-white rounded-[10px] px-4 py-[6px] flex items-center gap-2">
             <span className="text-[13px] font-bold" style={{ fontFamily: "'Inter', sans-serif" }}>
               {listaFiltrada.length}
@@ -930,15 +980,31 @@ export default function Recepciones({
               onClick={() => {
                 setLoadingFs(true);
                 setErrorFs(null);
-                Promise.all(
-                  accessibleWarehouseIds.map((warehouseId) =>
-                    fsServices?.receptions?.getByWarehouse(warehouseId).catch(() => []),
+                Promise.allSettled(
+                  queryWarehouseIds.map((warehouseId) =>
+                    fsServices?.receptions?.getByWarehouse(warehouseId),
                   ),
                 )
                   .then((results) => {
-                    const allReceptions = results
-                      .flat()
-                      .filter((r): r is ReceptionDoc => r !== undefined);
+                    const fulfilled = results.filter(
+                      (result): result is PromiseFulfilledResult<ReceptionDoc[]> =>
+                        result.status === "fulfilled",
+                    );
+                    if (fulfilled.length === 0) {
+                      const rejection = results.find((result) => result.status === "rejected");
+                      const reason =
+                        rejection && rejection.status === "rejected" ? rejection.reason : null;
+                      setErrorFs(
+                        isPermissionDenied(reason)
+                          ? "No tenés permisos para consultar las recepciones de tus almacenes."
+                          : reason instanceof Error
+                            ? reason.message
+                            : "No se pudieron consultar las recepciones.",
+                      );
+                      setLoadingFs(false);
+                      return;
+                    }
+                    const allReceptions = mergeById(fulfilled.flatMap((result) => result.value));
                     const converted = allReceptions.map(toReceptionView);
                     setListaLocal(converted);
                     setLoadingFs(false);
@@ -955,123 +1021,140 @@ export default function Recepciones({
           </div>
         )}
 
-        <div className="flex flex-col gap-3 w-full">
-          {listaFiltrada.map((rec) => (
-            <Panel
-              key={rec.id}
-              role="button"
-              tabIndex={0}
-              aria-label={`Abrir recepción ${rec.displayId || rec.id}`}
-              className="flex items-center justify-between px-4 md:px-5 py-3 md:py-4 w-full hover:shadow-[0px_12px_20px_rgba(22,52,63,0.12)] transition-shadow touch-target cursor-pointer"
-              onClick={() => handleSelectTarima(rec.id)}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" || event.key === " ") {
-                  event.preventDefault();
-                  handleSelectTarima(rec.id);
-                }
-              }}
+        {useFirestore && accessibleWarehouseIds.length === 0 ? (
+          <div className="w-full rounded-[16px] border border-[#dce4e7] bg-white px-6 py-12 flex flex-col items-center gap-2 text-center">
+            <p
+              className="text-[15px] font-bold text-[#607078]"
+              style={{ fontFamily: "'Inter', sans-serif" }}
             >
-              <div className="flex flex-col gap-1 items-start flex-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <p
-                    className="font-bold text-[#172126] text-base md:text-[15px] whitespace-nowrap"
-                    style={{
-                      fontFamily: "'Inter', sans-serif",
-                      fontWeight: 700,
-                    }}
-                  >
-                    {rec.displayId || rec.id}
-                  </p>
-                  <p
-                    className="text-[#607078] text-base md:text-[13px]"
-                    style={{
-                      fontFamily: "'Inter', sans-serif",
-                      fontWeight: 400,
-                    }}
-                  >
-                    ·
-                  </p>
-                  <p
-                    className="text-[#172126] text-base md:text-[13px] truncate"
-                    style={{
-                      fontFamily: "'Inter', sans-serif",
-                      fontWeight: 400,
-                    }}
-                  >
-                    {rec.proveedor}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 md:gap-3">
-                  <p
-                    className="text-[#607078] text-sm md:text-[12px] truncate"
-                    style={{
-                      fontFamily: "'Inter', sans-serif",
-                      fontWeight: 400,
-                    }}
-                  >
-                    {rec.producto}
-                  </p>
-                  <p
-                    className="text-[#607078] text-sm md:text-[12px]"
-                    style={{
-                      fontFamily: "'Inter', sans-serif",
-                      fontWeight: 400,
-                    }}
-                  >
-                    {rec.tarimas} tarimas · {rec.fecha}
-                  </p>
-                  {rec.incidencias > 0 && (
-                    <span
-                      className="bg-[#fce9e7] text-[#c54b45] text-xs md:text-[11px] font-bold px-2 py-1 rounded-full flex-shrink-0"
+              No tienes almacenes asignados
+            </p>
+            <p
+              className="text-[13px] text-[#aab8be] max-w-sm"
+              style={{ fontFamily: "'Inter', sans-serif" }}
+            >
+              Pide a un administrador que te asigne un almacén para ver las recepciones.
+            </p>
+          </div>
+        ) : (
+          <div className="flex flex-col gap-3 w-full">
+            {listaFiltrada.map((rec) => (
+              <Panel
+                key={rec.id}
+                role="button"
+                tabIndex={0}
+                aria-label={`Abrir recepción ${rec.displayId || rec.id}`}
+                className="flex items-center justify-between px-4 md:px-5 py-3 md:py-4 w-full hover:shadow-[0px_12px_20px_rgba(22,52,63,0.12)] transition-shadow touch-target cursor-pointer"
+                onClick={() => handleSelectTarima(rec.id)}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter" || event.key === " ") {
+                    event.preventDefault();
+                    handleSelectTarima(rec.id);
+                  }
+                }}
+              >
+                <div className="flex flex-col gap-1 items-start flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <p
+                      className="font-bold text-[#172126] text-base md:text-[15px] whitespace-nowrap"
                       style={{
                         fontFamily: "'Inter', sans-serif",
                         fontWeight: 700,
                       }}
                     >
-                      {rec.incidencias} incidencia
-                      {rec.incidencias !== 1 ? "s" : ""}
-                    </span>
-                  )}
+                      {rec.displayId || rec.id}
+                    </p>
+                    <p
+                      className="text-[#607078] text-base md:text-[13px]"
+                      style={{
+                        fontFamily: "'Inter', sans-serif",
+                        fontWeight: 400,
+                      }}
+                    >
+                      ·
+                    </p>
+                    <p
+                      className="text-[#172126] text-base md:text-[13px] truncate"
+                      style={{
+                        fontFamily: "'Inter', sans-serif",
+                        fontWeight: 400,
+                      }}
+                    >
+                      {rec.proveedor}
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2 md:gap-3">
+                    <p
+                      className="text-[#607078] text-sm md:text-[12px] truncate"
+                      style={{
+                        fontFamily: "'Inter', sans-serif",
+                        fontWeight: 400,
+                      }}
+                    >
+                      {rec.producto}
+                    </p>
+                    <p
+                      className="text-[#607078] text-sm md:text-[12px]"
+                      style={{
+                        fontFamily: "'Inter', sans-serif",
+                        fontWeight: 400,
+                      }}
+                    >
+                      {rec.tarimas} tarimas · {rec.fecha}
+                    </p>
+                    {rec.incidencias > 0 && (
+                      <span
+                        className="bg-[#fce9e7] text-[#c54b45] text-xs md:text-[11px] font-bold px-2 py-1 rounded-full flex-shrink-0"
+                        style={{
+                          fontFamily: "'Inter', sans-serif",
+                          fontWeight: 700,
+                        }}
+                      >
+                        {rec.incidencias} incidencia
+                        {rec.incidencias !== 1 ? "s" : ""}
+                      </span>
+                    )}
+                  </div>
                 </div>
-              </div>
 
-              <div className="flex items-center gap-3 shrink-0 ml-4 md:ml-4">
-                <StatusBadge
-                  label={rec.estado}
-                  indicatorSrc={rec.img}
-                  backgroundColor={rec.bg}
-                  labelColor={rec.color}
-                />
-                {rec.canResume && (
-                  <button
-                    type="button"
-                    aria-label={`Reanudar recepción ${rec.displayId || rec.id}`}
-                    aria-busy={resumeBusyId === rec.id}
-                    disabled={resumeBusyId === rec.id}
-                    className="text-xs font-bold text-[#3276a8] underline"
-                    onClick={(event) => {
-                      event.stopPropagation();
-                      handleResume(rec.id);
-                    }}
-                  >
-                    Reanudar
-                  </button>
-                )}
-                <RowMenu
-                  canEdit={rec.estado === "Borrador"}
-                  onEdit={() => handleEdit(rec.id)}
-                  onPrint={() => void handleReceptionQrAction(rec.id, "print")}
-                  onDownload={() => void handleReceptionQrAction(rec.id, "download")}
-                  canManage={canManage}
-                  options={mutationOptions[rec.id]}
-                  optionsLoading={optionsBusy === rec.id}
-                  onOpen={() => void loadMutationOptions(rec.id)}
-                  onMutation={(action) => setMutationTarget({ id: rec.id, action })}
-                />
-              </div>
-            </Panel>
-          ))}
-        </div>
+                <div className="flex items-center gap-3 shrink-0 ml-4 md:ml-4">
+                  <StatusBadge
+                    label={rec.estado}
+                    indicatorSrc={rec.img}
+                    backgroundColor={rec.bg}
+                    labelColor={rec.color}
+                  />
+                  {rec.canResume && (
+                    <button
+                      type="button"
+                      aria-label={`Reanudar recepción ${rec.displayId || rec.id}`}
+                      aria-busy={resumeBusyId === rec.id}
+                      disabled={resumeBusyId === rec.id}
+                      className="text-xs font-bold text-[#3276a8] underline"
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        handleResume(rec.id);
+                      }}
+                    >
+                      Reanudar
+                    </button>
+                  )}
+                  <RowMenu
+                    canEdit={rec.estado === "Borrador"}
+                    onEdit={() => handleEdit(rec.id)}
+                    onPrint={() => void handleReceptionQrAction(rec.id, "print")}
+                    onDownload={() => void handleReceptionQrAction(rec.id, "download")}
+                    canManage={canManage}
+                    options={mutationOptions[rec.id]}
+                    optionsLoading={optionsBusy === rec.id}
+                    onOpen={() => void loadMutationOptions(rec.id)}
+                    onMutation={(action) => setMutationTarget({ id: rec.id, action })}
+                  />
+                </div>
+              </Panel>
+            ))}
+          </div>
+        )}
       </div>
     </>
   );

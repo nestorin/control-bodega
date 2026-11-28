@@ -81,15 +81,17 @@ service cloud.firestore {
         (membership.data.warehouseId != null &&
           membershipWarehouseMatches(membership.data.warehouseId, warehouseId)) ||
         (membership.data.warehouseIds is list &&
-          ((warehouseId == 'wh_tehuacan_1' && membership.data.warehouseIds.hasAny([
-            'wh_tehuacan_1', 'Tehuacan-1', 'ALM-001', 'almacen-001', 'warehouse-1'
-          ])) ||
-          (warehouseId == 'wh_tehuacan_2' && membership.data.warehouseIds.hasAny([
-            'wh_tehuacan_2', 'Tehuacan-2', 'ALM-002', 'almacen-002', 'warehouse-2'
-          ])) ||
-          (warehouseId == 'piloto-1' && membership.data.warehouseIds.hasAny([
-            'piloto-1', 'Piloto-1', 'piloto1', 'pilot1'
-          ]))))
+          // Any warehouse id assigned by an admin grants access to it.
+          (membership.data.warehouseIds.hasAny([warehouseId]) ||
+            ((warehouseId == 'wh_tehuacan_1' && membership.data.warehouseIds.hasAny([
+              'wh_tehuacan_1', 'Tehuacan-1', 'ALM-001', 'almacen-001', 'warehouse-1'
+            ])) ||
+            (warehouseId == 'wh_tehuacan_2' && membership.data.warehouseIds.hasAny([
+              'wh_tehuacan_2', 'Tehuacan-2', 'ALM-002', 'almacen-002', 'warehouse-2'
+            ])) ||
+            (warehouseId == 'piloto-1' && membership.data.warehouseIds.hasAny([
+              'piloto-1', 'Piloto-1', 'piloto1', 'pilot1'
+            ])))))
       );
     }
 

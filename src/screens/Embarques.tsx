@@ -1,4 +1,4 @@
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useMemo } from "react";
 import type { Producto as CatalogoProducto, Proveedor } from "./Configuracion";
 import { useOcr } from "../hooks/useOcr";
 import { isFeatureEnabled } from "@/config/featureFlags";
@@ -13,7 +13,11 @@ import { httpsCallable, getFunctions } from "firebase/functions";
 import { getStockDisponible } from "@/services/inventario";
 import type { DocumentoCargado } from "@/types/documento";
 import type { Tarima } from "@/types/embarque";
-import { WAREHOUSE_IDS } from "@/config/warehouses";
+import { getWarehouseName } from "@/config/warehouses";
+import { WarehouseSelector } from "@/components/inventario/WarehouseSelector";
+import { useWarehouseScope } from "@/hooks/useWarehouseScope";
+import { useOptionalCatalogosContext } from "@/context/CatalogosContext";
+import { mergeById } from "@/utils/mergeById";
 import { buildUpcomingExpiryAlert } from "@/services/expiryAlerts";
 import { mergeCanonicalConversions, type EmbarqueConversion } from "@/services/conversiones";
 import { normalizeShipmentProducts } from "@/services/domain/shipmentProductSelection";
@@ -2092,8 +2096,36 @@ export default function Embarques({
     }[],
   ) => void;
 }) {
-  const { canQuery, profile, warehouseIds = [] } = useAuthorization();
-  const activeWarehouseId = warehouseIds[0] ?? profile?.warehouseId ?? WAREHOUSE_IDS.NORTH;
+  const { canQuery } = useAuthorization();
+  const { accessibleWarehouseIds, warehouseScopeKey } = useWarehouseScope();
+  const catalogos = useOptionalCatalogosContext();
+  const [selectedWarehouse, setSelectedWarehouse] = useState<string>("all");
+
+  // A selection outside the accessible scope is ignored: it can happen when the
+  // membership scope shrinks while the screen is open.
+  const scopedSelection =
+    selectedWarehouse !== "all" && accessibleWarehouseIds.includes(selectedWarehouse)
+      ? selectedWarehouse
+      : null;
+
+  // Warehouses queried for the current selection. "all" means every
+  // accessible warehouse; an explicit selection means just that warehouse.
+  const queryWarehouseIds = useMemo(() => {
+    if (selectedWarehouse === "all") return accessibleWarehouseIds;
+    return scopedSelection ? [scopedSelection] : [];
+    // `warehouseScopeKey` is the content key of the scope: it keeps this
+    // memo stable when the scope array is rebuilt with the same values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedWarehouse, scopedSelection, warehouseScopeKey]);
+
+  // Single warehouse id required by the shipment editor and inventory actions.
+  const activeWarehouseId =
+    selectedWarehouse === "all" ? (accessibleWarehouseIds[0] ?? "") : (scopedSelection ?? "");
+
+  const warehouseNameFor = (warehouseId: string): string =>
+    catalogos?.catalogoAlmacenes.find((almacen) => almacen.id === warehouseId)?.nombre ??
+    getWarehouseName(warehouseId) ??
+    warehouseId;
   // Feature flag
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_EMBARQUES") && !!db && canQuery;
 
@@ -2167,40 +2199,72 @@ export default function Embarques({
     setLoadingFs(true);
     setErrorFs(null);
 
-    fsServices.shipments
-      .getByWarehouse(activeWarehouseId)
-      .then((shipments: any[]) => {
-        const converted = shipments.map((s: any) => fromFirestoreShipment(s, catalogoProductos));
-        setEmbarques((current) => {
-          const localDraft = activeLocalDraftRef.current;
-          if (!localDraft || converted.some((shipment) => shipment.id === localDraft.id)) {
-            return converted;
-          }
+    if (queryWarehouseIds.length === 0) {
+      // No accessible warehouse: there is nothing to query.
+      setEmbarques([]);
+      setLoadingFs(false);
+      return;
+    }
 
-          const latestDraft =
-            current.find((shipment) => shipment.id === localDraft.id) ?? localDraft;
-          return [latestDraft, ...converted];
-        });
-        setLoadingFs(false);
-      })
-      .catch((err: Error) => {
-        console.error("Error loading shipments:", err);
+    const loadShipments = async () => {
+      const results = await Promise.allSettled(
+        queryWarehouseIds.map((warehouseId) => fsServices.shipments.getByWarehouse(warehouseId)),
+      );
+
+      const fulfilled = results.filter(
+        (result): result is PromiseFulfilledResult<any[]> => result.status === "fulfilled",
+      );
+
+      if (fulfilled.length === 0) {
+        const rejection = results.find((result) => result.status === "rejected");
+        const reason = rejection && rejection.status === "rejected" ? rejection.reason : null;
+        console.error("Error loading shipments:", reason);
         setErrorFs(
-          isPermissionDenied(err)
+          isPermissionDenied(reason)
             ? "No tenés permisos para consultar los embarques de este almacén."
-            : err.message,
+            : reason instanceof Error
+              ? reason.message
+              : "No se pudieron consultar los embarques.",
         );
         setLoadingFs(false);
+        return;
+      }
+
+      // Partial failures keep the successful warehouses visible.
+      const allShipments = mergeById(fulfilled.flatMap((result) => result.value));
+      const converted = allShipments.map((s: any) => fromFirestoreShipment(s, catalogoProductos));
+      setEmbarques((current) => {
+        const localDraft = activeLocalDraftRef.current;
+        if (!localDraft || converted.some((shipment) => shipment.id === localDraft.id)) {
+          return converted;
+        }
+        const latestDraft = current.find((shipment) => shipment.id === localDraft.id) ?? localDraft;
+        return [latestDraft, ...converted];
       });
-  }, [useFirestore, fsServices, catalogoProductos]);
+      setLoadingFs(false);
+    };
+
+    void loadShipments();
+    // `queryWarehouseIds` is content-keyed through the scope key, so a fresh
+    // array identity with the same content does not retrigger the read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useFirestore, fsServices, catalogoProductos, warehouseScopeKey, selectedWarehouse]);
 
   function createNew(programado = false) {
+    // A shipment always belongs to exactly one warehouse.
+    const newShipmentWarehouseId = activeWarehouseId;
+    if (!newShipmentWarehouseId) {
+      setErrorFs("Selecciona un almacén para crear el embarque");
+      return;
+    }
+    const warehouseName = warehouseNameFor(newShipmentWarehouseId);
     const id = `EMB-${String(embarques.length + 1).padStart(3, "0")}`;
+
     const nuevo: Embarque = {
       id,
       folio: "",
       cliente: "",
-      bodega: "Tehuacan-1",
+      bodega: warehouseName,
       productos: [newProducto()],
       tarimasEscaneadas: [],
       evidencePhotos: {},
@@ -2216,11 +2280,11 @@ export default function Embarques({
       shipmentCreatePromiseRef.current = fsServices.shipments
         .createShipment(
           {
-            warehouseId: activeWarehouseId,
+            warehouseId: newShipmentWarehouseId,
             lines,
             folio: "",
             cliente: "",
-            bodega: "Tehuacan-1",
+            bodega: warehouseName,
             tarimasEscaneadas: [],
             evidencePhotos: {},
             paso: 1,
@@ -2630,6 +2694,15 @@ export default function Embarques({
           </div>
         </div>
 
+        {/* Warehouse selector */}
+        <div className="flex items-center gap-2 w-full sm:flex-row flex-col mt-2">
+          <WarehouseSelector
+            value={selectedWarehouse}
+            onChange={setSelectedWarehouse}
+            disabled={!useFirestore || !canQuery}
+          />
+        </div>
+
         {/* Count badge with Firestore indicator */}
         <div className="bg-[#16343f] text-white rounded-[10px] px-4 py-[6px] flex items-center gap-2 self-start">
           <span className="text-[13px] font-bold" style={{ fontFamily: "'Inter', sans-serif" }}>
@@ -2666,7 +2739,7 @@ export default function Embarques({
             Cargando embarques desde Firestore...
           </div>
         )}
-        {useFirestore && errorFs && (
+        {errorFs && (
           <div
             className="flex items-center gap-2 text-[12px] text-[#c0392b] bg-[#fdecea] border border-[#f5c6c2] rounded-[10px] px-3 py-2"
             style={{ fontFamily: "'Inter', sans-serif" }}
@@ -2684,25 +2757,46 @@ export default function Embarques({
               <line x1="12" y1="16" x2="12.01" y2="16" />
             </svg>
             Error: {errorFs}
-            <button
-              onClick={() => {
-                setLoadingFs(true);
-                setErrorFs(null);
-                fsServices?.shipments
-                  .getByWarehouse(activeWarehouseId)
-                  .then((s: any[]) => {
-                    setEmbarques(s.map((sh: any) => fromFirestoreShipment(sh, catalogoProductos)));
-                    setLoadingFs(false);
-                  })
-                  .catch((e: Error) => {
-                    setErrorFs(e.message);
+            {useFirestore && fsServices && (
+              <button
+                onClick={() => {
+                  setLoadingFs(true);
+                  setErrorFs(null);
+                  Promise.allSettled(
+                    queryWarehouseIds.map((warehouseId) =>
+                      fsServices.shipments.getByWarehouse(warehouseId),
+                    ),
+                  ).then((results) => {
+                    const fulfilled = results.filter(
+                      (result): result is PromiseFulfilledResult<any[]> =>
+                        result.status === "fulfilled",
+                    );
+                    if (fulfilled.length === 0) {
+                      const rejection = results.find((result) => result.status === "rejected");
+                      const reason =
+                        rejection && rejection.status === "rejected" ? rejection.reason : null;
+                      setErrorFs(
+                        isPermissionDenied(reason)
+                          ? "No tenés permisos para consultar los embarques de este almacén."
+                          : reason instanceof Error
+                            ? reason.message
+                            : "No se pudieron consultar los embarques.",
+                      );
+                      setLoadingFs(false);
+                      return;
+                    }
+                    const allShipments = fulfilled.flatMap((result) => result.value);
+                    setEmbarques(
+                      allShipments.map((sh: any) => fromFirestoreShipment(sh, catalogoProductos)),
+                    );
                     setLoadingFs(false);
                   });
-              }}
-              className="ml-2 underline text-[11px]"
-            >
-              Reintentar
-            </button>
+                }}
+                className="ml-2 underline text-[11px]"
+              >
+                Reintentar
+              </button>
+            )}
           </div>
         )}
 
@@ -2751,7 +2845,37 @@ export default function Embarques({
         </div>
 
         {/* Cards */}
-        {filtered.length === 0 ? (
+        {useFirestore && accessibleWarehouseIds.length === 0 ? (
+          <div className="bg-white rounded-[20px] p-12 flex flex-col items-center gap-3 shadow-[0px_4px_12px_rgba(22,52,63,0.07)]">
+            <svg
+              width="48"
+              height="48"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#dce4e7"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <rect x="1" y="3" width="15" height="13" rx="1" />
+              <path d="M16 8h4l3 4v4h-7V8z" />
+              <circle cx="5.5" cy="18.5" r="2.5" />
+              <circle cx="18.5" cy="18.5" r="2.5" />
+            </svg>
+            <p
+              className="text-[15px] font-bold text-[#607078]"
+              style={{ fontFamily: "'Inter', sans-serif" }}
+            >
+              No tienes almacenes asignados
+            </p>
+            <p
+              className="text-[13px] text-[#aab8be] text-center max-w-sm"
+              style={{ fontFamily: "'Inter', sans-serif" }}
+            >
+              Pide a un administrador que te asigne un almacén para ver los embarques.
+            </p>
+          </div>
+        ) : filtered.length === 0 ? (
           <div className="bg-white rounded-[20px] p-12 flex flex-col items-center gap-3 shadow-[0px_4px_12px_rgba(22,52,63,0.07)]">
             <svg
               width="48"

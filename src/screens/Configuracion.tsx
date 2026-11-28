@@ -4,7 +4,12 @@ import { isFeatureEnabled } from "@/config/featureFlags";
 import { createFirestoreServices } from "@/services/firestore";
 import { db } from "@/lib/firebase";
 import { useAuthorization, isPermissionDenied } from "@/hooks/useAuthorization";
-import { WAREHOUSE_IDS, WAREHOUSES, normalizeWarehouseId } from "@/config/warehouses";
+import {
+  WAREHOUSE_IDS,
+  WAREHOUSES,
+  getWarehouseName,
+  normalizeWarehouseId,
+} from "@/config/warehouses";
 import { Panel } from "@/components/ui";
 import { MembershipRole, MembershipStatus, warehouseIdsMatch } from "@/schemas/membership";
 import {
@@ -67,7 +72,7 @@ export const ALMACENES_INIT: Almacen[] = [
     id: WAREHOUSE_IDS.NORTH,
     nombre: "Tehuacan-1",
     ubicacion: "Av. Industrial 450, Monterrey",
-    responsable: "Mariana Ruiz",
+    responsable: "Responsable de Almacén",
     activo: true,
     creadoEn: "2024-01-15",
   },
@@ -1747,10 +1752,12 @@ function TabRoles({
   fsServices,
   firestoreReady,
   canQuery,
+  almacenes,
 }: {
   fsServices: ReturnType<typeof createFirestoreServices> | null;
   firestoreReady: boolean;
   canQuery: boolean;
+  almacenes: Almacen[];
 }) {
   const { user } = useAuth();
   const [members, setMembers] = useState<
@@ -1760,6 +1767,7 @@ function TabRoles({
       role: string;
       status: string;
       warehouseId?: string | null;
+      warehouseIds?: string[];
       displayName?: string;
       email?: string;
     }>
@@ -1803,6 +1811,7 @@ function TabRoles({
           role: m.role,
           status: m.status,
           warehouseId: m.warehouseId ?? null,
+          warehouseIds: m.warehouseIds ?? (m.warehouseId ? [m.warehouseId] : []),
           displayName: (m as any).displayName ?? "",
           email: (m as any).email ?? "",
         })),
@@ -1860,6 +1869,60 @@ function TabRoles({
     }
   };
 
+  const handleWarehouseChange = async (
+    userId: string,
+    warehouseId: string,
+    action: "add" | "remove",
+  ) => {
+    if (!firestoreReady || !fsServices || !canQuery) return;
+    const actorUserId = user?.uid;
+    if (!actorUserId) return;
+    setError(null);
+    setNotice(null);
+    try {
+      const member = members.find((m) => m.userId === userId);
+      if (!member) return;
+
+      const currentWarehouseIds =
+        member.warehouseIds ?? (member.warehouseId ? [member.warehouseId] : []);
+      let newWarehouseIds: string[];
+
+      if (action === "add") {
+        if (currentWarehouseIds.includes(warehouseId)) return;
+        newWarehouseIds = [...currentWarehouseIds, warehouseId];
+      } else {
+        newWarehouseIds = currentWarehouseIds.filter((id) => id !== warehouseId);
+      }
+
+      // Update in Firestore
+      await fsServices.userMemberships.update(
+        userId,
+        {
+          warehouseIds: newWarehouseIds,
+          warehouseId: newWarehouseIds[0] ?? null,
+        },
+        actorUserId,
+        `op-${Date.now()}`,
+      );
+
+      // Update local state
+      setMembers((prev) =>
+        prev.map((m) =>
+          m.userId === userId
+            ? { ...m, warehouseIds: newWarehouseIds, warehouseId: newWarehouseIds[0] ?? null }
+            : m,
+        ),
+      );
+
+      setNotice(
+        `Almacén ${action === "add" ? "agregado" : "eliminado"} correctamente — el cambio ya está guardado.`,
+      );
+    } catch (e) {
+      console.error("Error updating warehouses:", e);
+      setError("No se pudo actualizar los almacenes. Verifica que seas ADMIN o SUPER_ADMIN.");
+    }
+  };
+
   const getRoleLabel = (role: string) => {
     return ROLE_OPTIONS.find((r) => r.value === role)?.label ?? role;
   };
@@ -1890,29 +1953,6 @@ function TabRoles({
         ? prev.filter((id) => normalizeWarehouseId(id) !== normalizeWarehouseId(warehouseId))
         : [...prev, warehouseId],
     );
-  };
-
-  const handleWarehouseChange = async (userId: string, warehouseId: string): Promise<void> => {
-    if (!firestoreReady || !fsServices || !canQuery) return;
-    const actorUserId = user?.uid;
-    if (!actorUserId) return;
-    setError(null);
-    setNotice(null);
-    try {
-      await fsServices.userMemberships.update(
-        userId,
-        { warehouseId: warehouseId || null },
-        actorUserId,
-        `op-${Date.now()}`,
-      );
-      setMembers((prev) =>
-        prev.map((m) => (m.userId === userId ? { ...m, warehouseId: warehouseId || null } : m)),
-      );
-      setNotice("Almacén actualizado.");
-    } catch (e) {
-      console.error("Error updating warehouse:", e);
-      setError("No se pudo actualizar el almacén. Verifica que seas ADMIN o SUPER_ADMIN.");
-    }
   };
 
   const handleCreateMember = async (): Promise<void> => {
@@ -2108,7 +2148,7 @@ function TabRoles({
                 <th className="px-4 py-3 font-semibold">Rol actual</th>
                 <th className="px-4 py-3 font-semibold">Cambiar rol</th>
                 <th className="px-4 py-3 font-semibold">Estado</th>
-                <th className="px-4 py-3 font-semibold">Almacén</th>
+                <th className="px-4 py-3 font-semibold">Almacenes</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#edf1f3]">
@@ -2167,19 +2207,74 @@ function TabRoles({
                       </select>
                     </td>
                     <td className="px-4 py-3">
-                      <select
-                        value={member.warehouseId ?? ""}
-                        onChange={(e) => handleWarehouseChange(member.userId, e.target.value)}
-                        className="border border-[#dce4e7] rounded-lg px-3 py-1.5 text-sm text-[#172126] bg-white focus:border-[#3276a8] focus:outline-none w-full"
-                        disabled={!firestoreReady || loading}
-                      >
-                        <option value="">—</option>
-                        {WAREHOUSES.map((wh) => (
-                          <option key={wh.id} value={wh.id}>
-                            {wh.name}
-                          </option>
-                        ))}
-                      </select>
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex flex-wrap gap-1">
+                          {(
+                            member.warehouseIds ?? (member.warehouseId ? [member.warehouseId] : [])
+                          ).map((whId) => (
+                            <span
+                              key={whId}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-[#e8f2f7] text-[#3276a8]"
+                            >
+                              <span>{getWarehouseName(whId) || whId}</span>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleWarehouseChange(member.userId, whId, "remove");
+                                }}
+                                className="p-0.5 hover:bg-[#b6d4e7] rounded transition-colors"
+                                aria-label={`Eliminar almacén ${getWarehouseName(whId) || whId}`}
+                              >
+                                <svg
+                                  width="10"
+                                  height="10"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2.5"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                >
+                                  <line x1="18" y1="6" x2="6" y2="18" />
+                                  <line x1="6" y1="6" x2="18" y2="18" />
+                                </svg>
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                        <div className="flex gap-1">
+                          <select
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                handleWarehouseChange(member.userId, e.target.value, "add");
+                                e.target.value = "";
+                              }
+                            }}
+                            className="border border-[#dce4e7] rounded-lg px-2 py-1 text-xs text-[#172126] bg-white focus:border-[#3276a8] focus:outline-none min-w-[150px]"
+                            disabled={!firestoreReady || loading}
+                          >
+                            <option value="" disabled selected>
+                              + Agregar almacén
+                            </option>
+                            {almacenes
+                              .filter((a) => a.activo)
+                              .filter(
+                                (wh) =>
+                                  !(
+                                    member.warehouseIds ??
+                                    (member.warehouseId ? [member.warehouseId] : [])
+                                  ).includes(wh.id),
+                              )
+                              .map((wh) => (
+                                <option key={wh.id} value={wh.id}>
+                                  {wh.nombre}
+                                </option>
+                              ))}
+                          </select>
+                        </div>
+                      </div>
                     </td>
                   </tr>
                 ))
@@ -2209,45 +2304,112 @@ function TabRoles({
                 >
                   {getRoleLabel(member.role)}
                 </span>
-                <span>Almacén: {member.warehouseId || "—"}</span>
-              </div>
-              <div className="grid gap-3">
-                <label className="grid gap-1 text-sm font-semibold text-[#607078]">
-                  Cambiar rol
-                  <select
-                    aria-label={`Cambiar rol de ${member.displayName || member.userId}`}
-                    value={member.role}
-                    onChange={(e) =>
-                      handleRoleChange(
-                        member.userId,
-                        e.target.value as (typeof ROLE_OPTIONS)[0]["value"],
-                      )
-                    }
-                    className="min-h-11 w-full min-w-0 rounded-lg border border-[#dce4e7] bg-white px-3 text-[#172126] focus:border-[#3276a8] focus:outline-none"
-                    disabled={!firestoreReady || loading}
-                  >
-                    {ROLE_OPTIONS.map((role) => (
-                      <option key={role.value} value={role.value}>
-                        {role.label}
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex flex-wrap gap-1">
+                    {(member.warehouseIds ?? (member.warehouseId ? [member.warehouseId] : [])).map(
+                      (whId) => (
+                        <span
+                          key={whId}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-[#e8f2f7] text-[#3276a8]"
+                        >
+                          <span>{getWarehouseName(whId) || whId}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleWarehouseChange(member.userId, whId, "remove");
+                            }}
+                            className="p-0.5 hover:bg-[#b6d4e7] rounded transition-colors"
+                            aria-label={`Eliminar almacén ${getWarehouseName(whId) || whId}`}
+                          >
+                            <svg
+                              width="10"
+                              height="10"
+                              viewBox="0 0 24 24"
+                              fill="none"
+                              stroke="currentColor"
+                              strokeWidth="2.5"
+                              strokeLinecap="round"
+                              strokeLinejoin="round"
+                            >
+                              <line x1="18" y1="6" x2="6" y2="18" />
+                              <line x1="6" y1="6" x2="18" y2="18" />
+                            </svg>
+                          </button>
+                        </span>
+                      ),
+                    )}
+                  </div>
+                  <div className="flex gap-1">
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        if (e.target.value) {
+                          handleWarehouseChange(member.userId, e.target.value, "add");
+                          e.target.value = "";
+                        }
+                      }}
+                      className="border border-[#dce4e7] rounded-lg px-2 py-1 text-xs text-[#172126] bg-white focus:border-[#3276a8] focus:outline-none min-w-[150px]"
+                      disabled={!firestoreReady || loading}
+                    >
+                      <option value="" disabled selected>
+                        + Agregar almacén
                       </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="grid gap-1 text-sm font-semibold text-[#607078]">
-                  Estado
-                  <select
-                    aria-label={`Estado de ${member.displayName || member.userId}`}
-                    value={member.status}
-                    onChange={(e) =>
-                      handleStatusChange(member.userId, e.target.value as "ACTIVE" | "INACTIVE")
-                    }
-                    className="min-h-11 w-full min-w-0 rounded-lg border border-[#dce4e7] bg-white px-3 text-[#172126] focus:border-[#3276a8] focus:outline-none"
-                    disabled={!firestoreReady || loading}
-                  >
-                    <option value="ACTIVE">Activo</option>
-                    <option value="INACTIVE">Inactivo</option>
-                  </select>
-                </label>
+                      {almacenes
+                        .filter((a) => a.activo)
+                        .filter(
+                          (wh) =>
+                            !(
+                              member.warehouseIds ??
+                              (member.warehouseId ? [member.warehouseId] : [])
+                            ).includes(wh.id),
+                        )
+                        .map((wh) => (
+                          <option key={wh.id} value={wh.id}>
+                            {wh.nombre}
+                          </option>
+                        ))}
+                    </select>
+                  </div>
+                </div>
+                <div className="grid gap-3">
+                  <label className="grid gap-1 text-sm font-semibold text-[#607078]">
+                    Cambiar rol
+                    <select
+                      aria-label={`Cambiar rol de ${member.displayName || member.userId}`}
+                      value={member.role}
+                      onChange={(e) =>
+                        handleRoleChange(
+                          member.userId,
+                          e.target.value as (typeof ROLE_OPTIONS)[0]["value"],
+                        )
+                      }
+                      className="min-h-11 w-full min-w-0 rounded-lg border border-[#dce4e7] bg-white px-3 text-[#172126] focus:border-[#3276a8] focus:outline-none"
+                      disabled={!firestoreReady || loading}
+                    >
+                      {ROLE_OPTIONS.map((role) => (
+                        <option key={role.value} value={role.value}>
+                          {role.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="grid gap-1 text-sm font-semibold text-[#607078]">
+                    Estado
+                    <select
+                      aria-label={`Estado de ${member.displayName || member.userId}`}
+                      value={member.status}
+                      onChange={(e) =>
+                        handleStatusChange(member.userId, e.target.value as "ACTIVE" | "INACTIVE")
+                      }
+                      className="min-h-11 w-full min-w-0 rounded-lg border border-[#dce4e7] bg-white px-3 text-[#172126] focus:border-[#3276a8] focus:outline-none"
+                      disabled={!firestoreReady || loading}
+                    >
+                      <option value="ACTIVE">Activo</option>
+                      <option value="INACTIVE">Inactivo</option>
+                    </select>
+                  </label>
+                </div>
               </div>
             </Panel>
           ))
@@ -3018,7 +3180,12 @@ export default function Configuracion({
           />
         )}
         {tab === "roles" && (
-          <TabRoles fsServices={fsServices} firestoreReady={firestoreReady} canQuery={canQuery} />
+          <TabRoles
+            fsServices={fsServices}
+            firestoreReady={firestoreReady}
+            canQuery={canQuery}
+            almacenes={almacenes}
+          />
         )}
       </div>
     </div>

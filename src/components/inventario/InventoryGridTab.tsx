@@ -1,6 +1,9 @@
 /**
  * InventoryGridTab — Main Inventory Grid View UI
  * Virtualized table with filters, totals, drill-down, export
+ *
+ * The warehouse scope is resolved by the Inventario screen: the selector
+ * lives at screen level and the resolved ids arrive through props.
  */
 
 import { useState, useCallback, useMemo } from "react";
@@ -34,9 +37,16 @@ const VIEW_MODES: { value: "cajas" | "tarimas"; label: string }[] = [
   { value: "tarimas", label: "📦 Tarimas" },
 ];
 
-export function InventoryGridTab() {
+export interface InventoryGridTabProps {
+  /** Warehouses included in the grid, already resolved against the user scope. */
+  warehouseIds: string[];
+  /** Current selector value ("all" or a warehouse id). */
+  selectedWarehouse: string;
+}
+
+export function InventoryGridTab({ warehouseIds, selectedWarehouse }: InventoryGridTabProps) {
   const { gridData, isLoading, error, filters, setFilters, refresh, getBreakdown } =
-    useInventoryGrid();
+    useInventoryGrid(warehouseIds);
 
   const { catalogoAlmacenes } = useCatalogos();
   const { canQuery } = useAuthorization();
@@ -54,17 +64,13 @@ export function InventoryGridTab() {
 
   // Default to current year
   const currentYear = new Date().getFullYear();
-  const selectedWarehouse = availableWarehouses.find((w) =>
-    warehouseIdsMatch([w.id], filters.warehouseId),
-  );
-  const activeWarehouseName = selectedWarehouse?.nombre || "Todos";
-
-  const handleWarehouseChange = useCallback(
-    (warehouseId: string) => {
-      setFilters({ ...filters, warehouseId });
-    },
-    [filters, setFilters],
-  );
+  // The selector lives at screen level; the grid only receives the resolved
+  // ids. `warehouseIdsMatch` keeps a legacy alias pointing at its document.
+  const activeWarehouseName =
+    selectedWarehouse === "all"
+      ? "Todos"
+      : (availableWarehouses.find((w) => warehouseIdsMatch([w.id], selectedWarehouse))?.nombre ??
+        selectedWarehouse);
 
   const handleYearChange = useCallback(
     (year: number) => {
@@ -147,29 +153,6 @@ export function InventoryGridTab() {
 
       {/* Filters */}
       <div className="flex flex-wrap items-center gap-4 bg-white border border-[#dce4e7] rounded-[12px] p-4">
-        <div className="flex items-center gap-2">
-          <label
-            className="font-bold text-[12px] text-[#607078]"
-            style={{ fontFamily: "'Inter',sans-serif" }}
-          >
-            Almacén:
-          </label>
-          <select
-            value={filters.warehouseId}
-            onChange={(e) => handleWarehouseChange(e.target.value)}
-            disabled={isLoading}
-            className="flex-1 min-w-[180px] px-3 py-[8px] bg-white border border-[#dce4e7] rounded-[8px] text-[13px] focus:outline-none focus:border-[#3276a8] touch-target"
-            style={{ fontFamily: "'Inter',sans-serif" }}
-          >
-            <option value="">Todos los almacenes</option>
-            {availableWarehouses.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.nombre}
-              </option>
-            ))}
-          </select>
-        </div>
-
         <div className="flex items-center gap-2">
           <label
             className="font-bold text-[12px] text-[#607078]"

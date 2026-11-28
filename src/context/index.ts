@@ -13,6 +13,7 @@ export {
 export {
   CatalogosProvider,
   useCatalogosContext,
+  useOptionalCatalogosContext,
   type CatalogosContextValue,
 } from "./CatalogosContext";
 

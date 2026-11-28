@@ -26,6 +26,12 @@ const MONTH_NAMES = [
 ];
 
 export function ExportButtons({ gridData, filters, viewMode }: ExportButtonsProps) {
+  // The grid may cover one or several warehouses.
+  const warehouseLabel =
+    filters.warehouseIds && filters.warehouseIds.length > 0
+      ? filters.warehouseIds.join(", ")
+      : filters.warehouseId || "Todos";
+
   const exportCsv = () => {
     if (!gridData) return;
 
@@ -46,7 +52,7 @@ export function ExportButtons({ gridData, filters, viewMode }: ExportButtonsProp
     const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `grid-${filters.warehouseId}-${filters.year}-${viewMode}.csv`;
+    link.download = `grid-${warehouseLabel.replace(/[^a-zA-Z0-9-_]/g, "-")}-${filters.year}-${viewMode}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
   };
@@ -68,7 +74,7 @@ export function ExportButtons({ gridData, filters, viewMode }: ExportButtonsProp
     printWindow.document.write(`
       <html>
         <head>
-          <title>Grid Inventario - ${filters.warehouseId} - ${filters.year} - ${viewMode}</title>
+          <title>Grid Inventario - ${warehouseLabel} - ${filters.year} - ${viewMode}</title>
           <style>
             body { font-family: Arial, sans-serif; margin: 20px; }
             table { border-collapse: collapse; width: 100%; font-size: 10px; }
@@ -82,7 +88,7 @@ export function ExportButtons({ gridData, filters, viewMode }: ExportButtonsProp
           <div class="header">
             <h2>Inventario Grid - ${viewMode === "cajas" ? "Cajas" : "Tarimas"}</h2>
             <div class="filters">
-              Almacén: ${filters.warehouseId} | Año: ${filters.year}
+              Almacén: ${warehouseLabel} | Año: ${filters.year}
             </div>
           </div>
           <table>

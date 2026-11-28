@@ -1,10 +1,12 @@
-import { useState, useRef, useEffect, useCallback } from "react";
+import { useState, useRef, useEffect, useMemo, useCallback } from "react";
 import { isFeatureEnabled } from "@/config/featureFlags";
 import { db, storage } from "@/lib/firebase";
 import { getBlob, ref } from "firebase/storage";
 import { createFirestoreServices } from "@/services/firestore";
-import { WAREHOUSE_IDS } from "@/config/warehouses";
 import { useAuthorization } from "@/hooks/useAuthorization";
+import { useWarehouseScope } from "@/hooks/useWarehouseScope";
+import { mergeById } from "@/utils/mergeById";
+import { WarehouseSelector } from "@/components/inventario/WarehouseSelector";
 import { generateEvidencePdf, type EvidencePalletRow } from "@/services/evidencePdf";
 import { downloadBlob } from "@/services/pdfGenerator";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
@@ -399,7 +401,8 @@ function RowMenu({
 interface Props {}
 
 export default function Evidencias() {
-  const { canQuery, warehouseIds = [], profile } = useAuthorization();
+  const { canQuery } = useAuthorization();
+  const { accessibleWarehouseIds, warehouseScopeKey } = useWarehouseScope();
   const { setSelectedEvidencia, navigate } = useReceptionFlow();
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_EVIDENCIAS") && !!db && canQuery;
 
@@ -410,9 +413,22 @@ export default function Evidencias() {
   const [loadingFs, setLoadingFs] = useState(false);
   const [errorFs, setErrorFs] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
-  const authorizedWarehouseIds = Array.from(
-    new Set(warehouseIds.length ? warehouseIds : profile?.warehouseId ? [profile.warehouseId] : []),
-  );
+
+  // Warehouse selector state
+  const [selectedWarehouse, setSelectedWarehouse] = useState<string>("all");
+
+  const scopedSelection =
+    selectedWarehouse !== "all" && accessibleWarehouseIds.includes(selectedWarehouse)
+      ? selectedWarehouse
+      : null;
+
+  const queryWarehouseIds = useMemo(() => {
+    if (selectedWarehouse === "all") return accessibleWarehouseIds;
+    return scopedSelection ? [scopedSelection] : [];
+    // `warehouseScopeKey` is the content key of the scope: it keeps this memo
+    // stable when the scope array is rebuilt with the same values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedWarehouse, scopedSelection, warehouseScopeKey]);
 
   // Estados de filtro
   const [searchText, setSearchText] = useState("");
@@ -431,8 +447,14 @@ export default function Evidencias() {
     setLoadingFs(true);
     setErrorFs(null);
     try {
+      if (queryWarehouseIds.length === 0) {
+        // No accessible warehouse: there is nothing to query.
+        setListaLocal([]);
+        return;
+      }
+
       const warehouseResults = await Promise.all(
-        authorizedWarehouseIds.map(async (warehouseId) => {
+        queryWarehouseIds.map(async (warehouseId) => {
           const [receptions, shipments] = await Promise.all([
             fsServices.receptions.getByWarehouse(warehouseId),
             fsServices.shipments.getByWarehouse(warehouseId),
@@ -451,10 +473,9 @@ export default function Evidencias() {
           };
         }),
       );
-      const merged = warehouseResults.flatMap(({ receptions, shipments }) => [
-        ...receptions,
-        ...shipments,
-      ]);
+      const merged = mergeById(
+        warehouseResults.flatMap(({ receptions, shipments }) => [...receptions, ...shipments]),
+      );
       setListaLocal(merged);
     } catch (err) {
       const error = err instanceof Error ? err : new Error("No se pudieron cargar las evidencias");
@@ -463,7 +484,10 @@ export default function Evidencias() {
     } finally {
       setLoadingFs(false);
     }
-  }, [useFirestore, fsServices, authorizedWarehouseIds.join("|")]);
+    // `queryWarehouseIds` is content-keyed through the scope key, so a fresh
+    // array identity with the same content does not retrigger the read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [useFirestore, fsServices, warehouseScopeKey, selectedWarehouse]);
 
   // Load reception and shipment evidence for every authorized warehouse.
   useEffect(() => {
@@ -488,9 +512,10 @@ export default function Evidencias() {
       };
       let pallets = evidence.pallets || [];
       if (fsServices && evidence.receptionId) {
-        const docs = await fsServices.pallets.getByReception(evidence.receptionId, [
-          WAREHOUSE_IDS.NORTH,
-        ]);
+        const docs = await fsServices.pallets.getByReception(
+          evidence.receptionId,
+          queryWarehouseIds,
+        );
         const received = docs.filter((pallet) => ["RECEIVED", "STORED"].includes(pallet.status));
         pallets = received.map((pallet, index) => ({
           palletNumber:
@@ -551,7 +576,8 @@ export default function Evidencias() {
       ev.item.toLowerCase().includes(searchText.toLowerCase()) ||
       ev.ocFolio.toLowerCase().includes(searchText.toLowerCase());
     const matchesEstado = filterEstado === "todos" || ev.estado === filterEstado;
-    return matchesSearch && matchesEstado;
+    const matchesWarehouse = selectedWarehouse === "all" || ev.warehouse === selectedWarehouse;
+    return matchesSearch && matchesEstado && matchesWarehouse;
   });
 
   return (
@@ -587,6 +613,16 @@ export default function Evidencias() {
             </span>
           </div>
         </div>
+
+        {/* Warehouse selector */}
+        <div className="flex items-center gap-2 w-full sm:flex-row flex-col mt-2">
+          <WarehouseSelector
+            value={selectedWarehouse}
+            onChange={setSelectedWarehouse}
+            disabled={!useFirestore || !canQuery}
+          />
+        </div>
+
         <div className="bg-[#16343f] text-white rounded-[10px] px-4 py-[6px] flex items-center gap-2">
           <span className="text-[13px] font-bold" style={{ fontFamily: "'Inter', sans-serif" }}>
             {listaFiltrada.length}
@@ -659,113 +695,130 @@ export default function Evidencias() {
         </p>
       )}
 
-      <div className="flex flex-col gap-3 w-full">
-        {listaFiltrada.map((ev) => (
-          <div
-            key={ev.id}
-            onClick={() => {
-              setSelectedEvidencia(ev);
-              navigate("evidencia-detalle", "evidencias");
-            }}
-            className="bg-white shadow-[0px_8px_12px_rgba(22,52,63,0.08)] flex items-center justify-between px-5 py-4 rounded-[20px] w-full hover:shadow-[0px_12px_20px_rgba(22,52,63,0.12)] cursor-pointer transition-shadow"
+      {useFirestore && accessibleWarehouseIds.length === 0 ? (
+        <div className="w-full rounded-[20px] border border-[#dce4e7] bg-white px-6 py-12 flex flex-col items-center gap-2 text-center">
+          <p
+            className="text-[15px] font-bold text-[#607078]"
+            style={{ fontFamily: "'Inter', sans-serif" }}
           >
-            <div className="flex flex-col gap-1 items-start flex-1 min-w-0">
-              <div className="flex gap-3 items-center">
+            No tienes almacenes asignados
+          </p>
+          <p
+            className="text-[13px] text-[#aab8be] max-w-sm"
+            style={{ fontFamily: "'Inter', sans-serif" }}
+          >
+            Pide a un administrador que te asigne un almacén para ver las evidencias.
+          </p>
+        </div>
+      ) : (
+        <div className="flex flex-col gap-3 w-full">
+          {listaFiltrada.map((ev) => (
+            <div
+              key={ev.id}
+              onClick={() => {
+                setSelectedEvidencia(ev);
+                navigate("evidencia-detalle", "evidencias");
+              }}
+              className="bg-white shadow-[0px_8px_12px_rgba(22,52,63,0.08)] flex items-center justify-between px-5 py-4 rounded-[20px] w-full hover:shadow-[0px_12px_20px_rgba(22,52,63,0.12)] cursor-pointer transition-shadow"
+            >
+              <div className="flex flex-col gap-1 items-start flex-1 min-w-0">
+                <div className="flex gap-3 items-center">
+                  <p
+                    className="font-bold text-[#172126] text-[15px]"
+                    style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
+                  >
+                    {ev.id}
+                  </p>
+                  <p
+                    className="text-[#607078] text-[13px]"
+                    style={{ fontFamily: "'Inter', sans-serif", fontWeight: 400 }}
+                  >
+                    ·
+                  </p>
+                  <p
+                    className="text-[#172126] text-[13px] truncate"
+                    style={{ fontFamily: "'Inter', sans-serif", fontWeight: 400 }}
+                  >
+                    {ev.proveedor}
+                  </p>
+                  {ev.source && (
+                    <span className="rounded-full bg-[#edf4fa] px-2 py-0.5 text-[10px] font-bold uppercase text-[#3276a8]">
+                      {ev.source === "shipment" ? "Embarque" : "Recepción"}
+                    </span>
+                  )}
+                </div>
                 <p
-                  className="font-bold text-[#172126] text-[15px]"
-                  style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
+                  className="font-semibold text-[#172126] text-[13px]"
+                  style={{ fontFamily: "'Inter', sans-serif", fontWeight: 600 }}
                 >
-                  {ev.id}
+                  {ev.item}
                 </p>
-                <p
-                  className="text-[#607078] text-[13px]"
-                  style={{ fontFamily: "'Inter', sans-serif", fontWeight: 400 }}
-                >
-                  ·
-                </p>
-                <p
-                  className="text-[#172126] text-[13px] truncate"
-                  style={{ fontFamily: "'Inter', sans-serif", fontWeight: 400 }}
-                >
-                  {ev.proveedor}
-                </p>
-                {ev.source && (
-                  <span className="rounded-full bg-[#edf4fa] px-2 py-0.5 text-[10px] font-bold uppercase text-[#3276a8]">
-                    {ev.source === "shipment" ? "Embarque" : "Recepción"}
-                  </span>
-                )}
-              </div>
-              <p
-                className="font-semibold text-[#172126] text-[13px]"
-                style={{ fontFamily: "'Inter', sans-serif", fontWeight: 600 }}
-              >
-                {ev.item}
-              </p>
-              <div className="flex gap-3 items-center flex-wrap">
-                <p
-                  className="text-[#607078] text-[12px]"
-                  style={{ fontFamily: "'Inter', sans-serif", fontWeight: 400 }}
-                >
-                  {ev.tarimas} tarimas ·{" "}
-                  {ev.source === "shipment"
-                    ? `Transportista ${ev.carrier || "Sin dato"}`
-                    : `Cad. ${ev.caducidad}`}{" "}
-                  · {ev.fecha}
-                </p>
-                <span
-                  className="bg-[#e7f0f2] text-[#3276a8] text-[11px] font-bold px-2 py-0.5 rounded-full"
-                  style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
-                >
-                  📷{" "}
-                  {ev.evidenceImages?.length ??
-                    (ev.fotoTrailer && ev.fotoProducto
-                      ? 2
-                      : ev.fotoTrailer || ev.fotoProducto
-                        ? 1
-                        : 0)}{" "}
-                  foto{!ev.fotoTrailer || !ev.fotoProducto ? "" : "s"}
-                </span>
-                {ev.estado === "Incompleta" && (
+                <div className="flex gap-3 items-center flex-wrap">
+                  <p
+                    className="text-[#607078] text-[12px]"
+                    style={{ fontFamily: "'Inter', sans-serif", fontWeight: 400 }}
+                  >
+                    {ev.tarimas} tarimas ·{" "}
+                    {ev.source === "shipment"
+                      ? `Transportista ${ev.carrier || "Sin dato"}`
+                      : `Cad. ${ev.caducidad}`}{" "}
+                    · {ev.fecha}
+                  </p>
                   <span
-                    className="bg-[#fce9e7] text-[#c54b45] text-[11px] font-bold px-2 py-0.5 rounded-full"
+                    className="bg-[#e7f0f2] text-[#3276a8] text-[11px] font-bold px-2 py-0.5 rounded-full"
+                    style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
+                  >
+                    📷{" "}
+                    {ev.evidenceImages?.length ??
+                      (ev.fotoTrailer && ev.fotoProducto
+                        ? 2
+                        : ev.fotoTrailer || ev.fotoProducto
+                          ? 1
+                          : 0)}{" "}
+                    foto{!ev.fotoTrailer || !ev.fotoProducto ? "" : "s"}
+                  </span>
+                  {ev.estado === "Incompleta" && (
+                    <span
+                      className="bg-[#fce9e7] text-[#c54b45] text-[11px] font-bold px-2 py-0.5 rounded-full"
+                      style={{
+                        fontFamily: "'Inter', sans-serif",
+                        fontWeight: 700,
+                      }}
+                    >
+                      Fotos incompletas
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex items-center gap-3 shrink-0 ml-4">
+                <div
+                  className="flex gap-[7px] items-center px-[11px] py-[7px] rounded-full"
+                  style={{ backgroundColor: ev.bg }}
+                >
+                  <img alt="" className="size-[7px]" src={ev.img} />
+                  <p
+                    className="font-bold text-[13px] whitespace-nowrap"
                     style={{
                       fontFamily: "'Inter', sans-serif",
                       fontWeight: 700,
+                      color: ev.color,
                     }}
                   >
-                    Fotos incompletas
-                  </span>
-                )}
+                    {ev.estado}
+                  </p>
+                </div>
+                <RowMenu
+                  evId={ev.id}
+                  onEdit={() => alert(`Editando evidencia ${ev.id}`)}
+                  onDownload={() => void downloadEvidence(ev)}
+                  onDelete={() => setListaLocal((prev) => prev.filter((e) => e.id !== ev.id))}
+                />
               </div>
             </div>
-
-            <div className="flex items-center gap-3 shrink-0 ml-4">
-              <div
-                className="flex gap-[7px] items-center px-[11px] py-[7px] rounded-full"
-                style={{ backgroundColor: ev.bg }}
-              >
-                <img alt="" className="size-[7px]" src={ev.img} />
-                <p
-                  className="font-bold text-[13px] whitespace-nowrap"
-                  style={{
-                    fontFamily: "'Inter', sans-serif",
-                    fontWeight: 700,
-                    color: ev.color,
-                  }}
-                >
-                  {ev.estado}
-                </p>
-              </div>
-              <RowMenu
-                evId={ev.id}
-                onEdit={() => alert(`Editando evidencia ${ev.id}`)}
-                onDownload={() => void downloadEvidence(ev)}
-                onDelete={() => setListaLocal((prev) => prev.filter((e) => e.id !== ev.id))}
-              />
-            </div>
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

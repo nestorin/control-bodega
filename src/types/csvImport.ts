@@ -111,7 +111,10 @@ export interface InventoryMonthly {
 }
 
 export interface GridFilters {
+  /** Legacy single warehouse id. Kept for existing export consumers. */
   warehouseId: string;
+  /** Warehouses included in the grid. Empty means no query at all. */
+  warehouseIds?: string[];
   year: number;
 }
 

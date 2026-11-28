@@ -489,9 +489,13 @@ describe("Recepciones presentation", () => {
     expect(await screen.findByText("REC-A")).toBeInTheDocument();
     expect(screen.queryByText("REC-C")).not.toBeInTheDocument();
     expect(screen.queryByText("REC-H")).not.toBeInTheDocument();
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Cancelada" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Filtrar por estado" }), {
+      target: { value: "Cancelada" },
+    });
     expect(screen.getByText("REC-C")).toBeInTheDocument();
-    fireEvent.change(screen.getByRole("combobox"), { target: { value: "Oculta" } });
+    fireEvent.change(screen.getByRole("combobox", { name: "Filtrar por estado" }), {
+      target: { value: "Oculta" },
+    });
     expect(screen.getByText("REC-H")).toBeInTheDocument();
 
     firestoreScenario.enabled = false;

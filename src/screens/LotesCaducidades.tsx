@@ -7,21 +7,24 @@
  * - useUIContext for UI state
  */
 
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useRef, useMemo } from "react";
 import { isFeatureEnabled } from "@/config/featureFlags";
 import { db } from "@/lib/firebase";
 import { createFirestoreServices } from "@/services/firestore";
 import { useAuthorization, isPermissionDenied } from "@/hooks/useAuthorization";
+import { useWarehouseScope } from "@/hooks/useWarehouseScope";
 import { useUIContext } from "@/context";
 import { InventoryGridTab } from "@/components/inventario/InventoryGridTab";
+import { WarehouseSelector } from "@/components/inventario/WarehouseSelector";
 import type { LotCaducidadDoc } from "@/services/firestore/types";
-import { getWarehouseName, normalizeWarehouseId, WAREHOUSE_IDS } from "@/config/warehouses";
+import { getWarehouseName, WAREHOUSE_IDS } from "@/config/warehouses";
 import {
   buildInventoryImportRows,
   parseInventoryImport,
   type InventoryImportPreview,
 } from "@/services/inventoryImport";
 import { aggregateMonthlyExpiries, expiryYears, MONTH_LABELS_ES } from "@/services/monthlyExpiry";
+import { mergeById } from "@/utils/mergeById";
 
 const ORG_ID = "org_exepa_001";
 
@@ -92,12 +95,33 @@ export default function LotesCaducidades() {
   // ============================================
   // New Architecture Hooks
   // ============================================
-  const { user, canQuery, profile, warehouseIds } = useAuthorization();
-  const activeWarehouseId =
-    normalizeWarehouseId(profile?.warehouseId) ??
-    (warehouseIds && warehouseIds.length > 0 ? normalizeWarehouseId(warehouseIds[0]) : null) ??
-    WAREHOUSE_IDS.NORTH;
+  const { user, canQuery } = useAuthorization();
+  const { accessibleWarehouseIds, warehouseScopeKey, primaryWarehouseId } = useWarehouseScope();
   const { closeSidebarOnMobile } = useUIContext();
+
+  // The selector lives at screen level so it is visible on both tabs.
+  const [selectedWarehouse, setSelectedWarehouse] = useState<string>("all");
+
+  const scopedSelection =
+    selectedWarehouse !== "all" && accessibleWarehouseIds.includes(selectedWarehouse)
+      ? selectedWarehouse
+      : null;
+
+  const queryWarehouseIds = useMemo(() => {
+    if (selectedWarehouse === "all") return accessibleWarehouseIds;
+    return scopedSelection ? [scopedSelection] : [];
+    // `warehouseScopeKey` is the content key of the scope: it keeps this memo
+    // stable when the scope array is rebuilt with the same values.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedWarehouse, scopedSelection, warehouseScopeKey]);
+
+  // Single warehouse id used as the default target of the inventory import.
+  const importDefaultWarehouseId = primaryWarehouseId ?? WAREHOUSE_IDS.NORTH;
+
+  const scopeLabel =
+    selectedWarehouse === "all"
+      ? "Todos los almacenes"
+      : (getWarehouseName(selectedWarehouse) ?? selectedWarehouse);
 
   const [lotes, setLotes] = useState<LoteRow[]>([]);
   const [loading, setLoading] = useState(true);
@@ -117,7 +141,7 @@ export default function LotesCaducidades() {
   const [importPreview, setImportPreview] = useState<InventoryImportPreview | null>(null);
   const [importFileName, setImportFileName] = useState("");
   const [importBuffer, setImportBuffer] = useState<ArrayBuffer | null>(null);
-  const [importWarehouseId, setImportWarehouseId] = useState<string>(activeWarehouseId);
+  const [importWarehouseId, setImportWarehouseId] = useState<string>(importDefaultWarehouseId);
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState<string | null>(null);
 
@@ -145,8 +169,32 @@ export default function LotesCaducidades() {
     setLoading(true);
     setError(null);
     try {
-      const res = await fsServices.lotesCaducidades.getByWarehouse(activeWarehouseId);
-      const mapped: LoteRow[] = res.map((l) => ({
+      if (queryWarehouseIds.length === 0) {
+        // No accessible warehouse: there is nothing to query.
+        setLotes([]);
+        setLoading(false);
+        return;
+      }
+
+      const results = await Promise.allSettled(
+        queryWarehouseIds.map((warehouseId) =>
+          fsServices.lotesCaducidades.getByWarehouse(warehouseId),
+        ),
+      );
+
+      const fulfilled = results.filter(
+        (result): result is PromiseFulfilledResult<LotCaducidadDoc[]> =>
+          result.status === "fulfilled",
+      );
+
+      if (fulfilled.length === 0) {
+        const rejection = results.find((result) => result.status === "rejected");
+        const reason = rejection && rejection.status === "rejected" ? rejection.reason : null;
+        throw reason instanceof Error ? reason : new Error("Error al cargar lotes");
+      }
+
+      // Partial failures keep the successful warehouses visible.
+      const mapped: LoteRow[] = mergeById(fulfilled.flatMap((result) => result.value)).map((l) => ({
         ...l,
         diasParaCaducar: getDiasParaCaducar(l.expiryDate),
         status: getStatus(l.expiryDate),
@@ -165,11 +213,14 @@ export default function LotesCaducidades() {
     } finally {
       setLoading(false);
     }
-  }, [fsServices, activeWarehouseId]);
+    // `queryWarehouseIds` is content-keyed through the scope key, so a fresh
+    // array identity with the same content does not retrigger the read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fsServices, warehouseScopeKey, selectedWarehouse]);
 
   useEffect(() => {
-    setImportWarehouseId(activeWarehouseId);
-  }, [activeWarehouseId]);
+    setImportWarehouseId(importDefaultWarehouseId);
+  }, [importDefaultWarehouseId]);
 
   useEffect(() => {
     loadLotes();
@@ -426,12 +477,16 @@ export default function LotesCaducidades() {
               Inventario
             </h1>
             <p className="text-[12px] text-[#607078]" style={{ fontFamily: "'Inter',sans-serif" }}>
-              Control de inventario por lote ·{" "}
-              {getWarehouseName(activeWarehouseId) ?? activeWarehouseId}
+              Control de inventario por lote · {scopeLabel}
             </p>
           </div>
         </div>
         <div className="flex items-center gap-2 flex-wrap">
+          <WarehouseSelector
+            value={selectedWarehouse}
+            onChange={setSelectedWarehouse}
+            disabled={!useFirestore || !canQuery}
+          />
           <input
             ref={importInputRef}
             type="file"
@@ -723,7 +778,15 @@ export default function LotesCaducidades() {
 
       {/* Table */}
       <div className="flex-1 overflow-auto p-4 md:p-6">
-        {loading ? (
+        {useFirestore && accessibleWarehouseIds.length === 0 ? (
+          <div className="flex flex-col items-center justify-center h-64 text-center gap-3">
+            <img src={imgAlert} alt="" className="size-12 opacity-50" />
+            <p className="text-[#607078] font-bold">No tienes almacenes asignados</p>
+            <p className="text-[#99aab5] text-[12px] max-w-sm">
+              Pide a un administrador que te asigne un almacén para ver el inventario.
+            </p>
+          </div>
+        ) : loading ? (
           <div className="flex items-center justify-center h-64 text-[#607078]">
             <svg
               className="animate-spin h-8 w-8 text-[#16343f]"
@@ -1053,7 +1116,12 @@ export default function LotesCaducidades() {
             )}
           </div>
         )}
-        {activeTab === "grid" && <InventoryGridTab />}
+        {activeTab === "grid" && (
+          <InventoryGridTab
+            warehouseIds={queryWarehouseIds}
+            selectedWarehouse={selectedWarehouse}
+          />
+        )}
       </div>
     </div>
   );

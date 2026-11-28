@@ -231,23 +231,36 @@ export async function recomputeMonthly(
 }
 
 /**
- * Get monthly data for grid view
+ * Get monthly data for grid view.
+ *
+ * Every warehouse is queried separately and the results are merged in memory,
+ * so no composite index beyond the single-warehouse ones is required.
  */
 export interface GridQueryOptions {
-  warehouseId: string;
+  warehouseIds: string[];
   year: number;
   productIds?: string[]; // optional filter
 }
 
 export async function getMonthlyGridData(options: GridQueryOptions): Promise<InventoryMonthly[]> {
-  const { warehouseId, year, productIds } = options;
+  const { warehouseIds, year, productIds } = options;
+
+  if (warehouseIds.length === 0) return [];
 
   const db = getDb();
   const monthlyRef = collection(db, `organizations/${ORG_ID}/inventoryMonthly`);
-  let q = query(monthlyRef, where("warehouseId", "==", warehouseId), where("year", "==", year));
 
-  const snapshot = await getDocs(q);
-  let data = snapshot.docs.map((d) => d.data() as InventoryMonthly);
+  const snapshots = await Promise.all(
+    warehouseIds.map((warehouseId) =>
+      getDocs(
+        query(monthlyRef, where("warehouseId", "==", warehouseId), where("year", "==", year)),
+      ),
+    ),
+  );
+
+  let data = snapshots.flatMap((snapshot) =>
+    snapshot.docs.map((d) => d.data() as InventoryMonthly),
+  );
 
   // Filter by productIds if provided
   if (productIds && productIds.length > 0) {
@@ -259,10 +272,12 @@ export async function getMonthlyGridData(options: GridQueryOptions): Promise<Inv
 }
 
 /**
- * Get reception breakdown for a cell drill-down
+ * Get reception breakdown for a cell drill-down.
+ *
+ * Queries each warehouse separately and merges the results in memory.
  */
 export interface BreakdownOptions {
-  warehouseId: string;
+  warehouseIds: string[];
   productId: string;
   year: number;
   month: number;
@@ -280,7 +295,9 @@ export interface ReceptionBreakdownItem {
 export async function getReceptionBreakdown(
   options: BreakdownOptions,
 ): Promise<ReceptionBreakdownItem[]> {
-  const { warehouseId, productId, year, month } = options;
+  const { warehouseIds, productId, year, month } = options;
+
+  if (warehouseIds.length === 0) return [];
 
   const db = getDb();
   const receptionsRef = collection(db, `organizations/${ORG_ID}/receptions`);
@@ -288,30 +305,37 @@ export async function getReceptionBreakdown(
   const endDate =
     month === 12 ? `${year + 1}-01-01` : `${year}-${(month + 1).toString().padStart(2, "0")}-01`;
 
-  const q = query(
-    receptionsRef,
-    where("warehouseId", "==", warehouseId),
-    where("scheduledDate", ">=", startDate),
-    where("scheduledDate", "<", endDate),
+  const snapshots = await Promise.all(
+    warehouseIds.map((warehouseId) =>
+      getDocs(
+        query(
+          receptionsRef,
+          where("warehouseId", "==", warehouseId),
+          where("scheduledDate", ">=", startDate),
+          where("scheduledDate", "<", endDate),
+        ),
+      ),
+    ),
   );
 
-  const snapshot = await getDocs(q);
   const breakdown: ReceptionBreakdownItem[] = [];
 
-  for (const docSnap of snapshot.docs) {
-    const reception = docSnap.data();
-    const lines = reception.lines || [];
+  for (const snapshot of snapshots) {
+    for (const docSnap of snapshot.docs) {
+      const reception = docSnap.data();
+      const lines = reception.lines || [];
 
-    for (const line of lines) {
-      if (line.productId === productId) {
-        breakdown.push({
-          id: docSnap.id,
-          folio: reception.folio || docSnap.id,
-          fecha: reception.scheduledDate ? new Date(reception.scheduledDate) : new Date(),
-          proveedor: reception.supplierName || "—",
-          cajas: line.cantidad || 0,
-          tarimas: line.tarimas || 0,
-        });
+      for (const line of lines) {
+        if (line.productId === productId) {
+          breakdown.push({
+            id: docSnap.id,
+            folio: reception.folio || docSnap.id,
+            fecha: reception.scheduledDate ? new Date(reception.scheduledDate) : new Date(),
+            proveedor: reception.supplierName || "—",
+            cajas: line.cantidad || 0,
+            tarimas: line.tarimas || 0,
+          });
+        }
       }
     }
   }

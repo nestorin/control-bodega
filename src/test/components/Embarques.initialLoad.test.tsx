@@ -25,7 +25,11 @@ vi.mock("@/config/featureFlags", () => ({
 
 vi.mock("@/hooks/useAuthorization", () => ({
   isPermissionDenied: () => false,
-  useAuthorization: () => ({ canQuery: true }),
+  useAuthorization: () => ({
+    canQuery: true,
+    warehouseIds: ["wh_tehuacan_1"],
+    hasAnyRole: () => false,
+  }),
 }));
 
 vi.mock("@/lib/firebase", () => ({ db: {} }));

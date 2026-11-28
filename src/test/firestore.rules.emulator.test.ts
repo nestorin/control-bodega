@@ -415,6 +415,45 @@ describe("Firestore security rules (emulator)", () => {
     await assertFails(getDoc(doc(db, `organizations/${orgId}/lotes_caducidades/lot-wh2`)));
   });
 
+  rulesTest("grants a member the warehouse an admin assigned by id", async () => {
+    // A warehouse created by an admin carries a user-created id. The generic
+    // `membership.data.warehouseIds.hasAny([warehouseId])` clause must grant
+    // it, without opening the other warehouses of the organization.
+    const userCreatedWarehouse = "ALM-001";
+
+    await testEnv!.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, `organizations/${orgId}/warehouses/${userCreatedWarehouse}`), {
+        id: userCreatedWarehouse,
+        organizationId: orgId,
+        name: "Almacén nuevo",
+      });
+      await setDoc(doc(db, `organizations/${orgId}/users/user-created-1`), {
+        userId: "user-created-1",
+        organizationId: orgId,
+        role: "ALMACENISTA",
+        status: "ACTIVE",
+        warehouseId: null,
+        warehouseIds: [userCreatedWarehouse],
+      });
+      await setDoc(doc(db, `organizations/${orgId}/lotes_caducidades/lot-user-created`), {
+        warehouseId: userCreatedWarehouse,
+        productId: "CB0302",
+        cantidadCajas: 1,
+      });
+    });
+
+    const db = testEnv!.authenticatedContext("user-created-1").firestore();
+    await assertSucceeds(
+      getDoc(doc(db, `organizations/${orgId}/lotes_caducidades/lot-user-created`)),
+    );
+    await assertSucceeds(
+      getDoc(doc(db, `organizations/${orgId}/warehouses/${userCreatedWarehouse}`)),
+    );
+    // Another warehouse of the organization stays out of scope.
+    await assertFails(getDoc(doc(db, `organizations/${orgId}/lotes_caducidades/lot-wh2`)));
+  });
+
   rulesTest("scopes monthly aggregate queries to the member warehouse", async () => {
     const db = testEnv.authenticatedContext("operator-1").firestore();
     const monthly = collection(db, `organizations/${orgId}/inventoryMonthly`);

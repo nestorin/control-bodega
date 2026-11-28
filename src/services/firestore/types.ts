@@ -51,6 +51,8 @@ export type WhereFilterOp =
 export interface UserMembershipDoc extends BaseDoc {
   organizationId: string;
   warehouseId?: string | null;
+  /** Warehouses the member may access. Empty when no warehouse is assigned. */
+  warehouseIds?: string[];
   userId: string;
   role:
     | "SUPER_ADMIN"

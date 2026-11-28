@@ -1,6 +1,9 @@
 /**
  * useInventoryGrid Hook — Inventory Grid View logic
  * Handles monthly aggregation queries, grid transforms, filters, exports
+ *
+ * The warehouse scope is resolved by the caller (the Inventario screen owns
+ * the selector). An empty scope clears the grid and issues no query at all.
  */
 
 import { useState, useCallback, useEffect, useMemo } from "react";
@@ -17,27 +20,42 @@ import type {
 } from "@/types/csvImport";
 import { warehouseIdsMatch } from "@/schemas/membership";
 
-export function useInventoryGrid() {
+export function useInventoryGrid(warehouseIds: string[]) {
   const { canQuery } = useAuthorization();
   const { catalogoProductos, catalogoAlmacenes, refreshCatalogos } = useCatalogos();
 
   const [gridData, setGridData] = useState<GridData | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<Error | null>(null);
-  const [filters, setFiltersState] = useState<GridFilters>({
-    warehouseId: catalogoAlmacenes[0]?.id || "",
-    year: new Date().getFullYear(),
-  });
+  const [year, setYear] = useState(new Date().getFullYear());
 
-  // Load grid data when filters change
+  // Content key: a fresh array with the same ids must not retrigger queries.
+  const warehouseScopeKey = warehouseIds.join(",");
+
+  const filters = useMemo<GridFilters>(
+    () => ({
+      warehouseId: warehouseIds.length === 1 ? warehouseIds[0] : "",
+      warehouseIds: [...warehouseIds],
+      year,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [warehouseScopeKey, year],
+  );
+
+  // Load grid data when the scope or the year changes
   const loadGridData = useCallback(async () => {
-    if (!canQuery || !filters.warehouseId) return;
+    if (!canQuery || warehouseIds.length === 0) {
+      // No accessible warehouse: clear the grid and query nothing.
+      setGridData(null);
+      setIsLoading(false);
+      return;
+    }
 
     setIsLoading(true);
     setError(null);
 
     try {
-      const monthlyData = await getMonthlyGridData(filters);
+      const monthlyData = await getMonthlyGridData({ warehouseIds, year });
 
       // Transform to grid format
       const productMap = new Map(catalogoProductos.map((p) => [p.id, p]));
@@ -114,15 +132,21 @@ export function useInventoryGrid() {
     } finally {
       setIsLoading(false);
     }
-  }, [canQuery, filters, catalogoProductos]);
+    // `warehouseIds` is content-keyed through the scope key, so a fresh array
+    // identity with the same content does not retrigger the read.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canQuery, filters, catalogoProductos, warehouseScopeKey]);
 
   // Auto-load on filter change
   useEffect(() => {
-    loadGridData();
+    void loadGridData();
   }, [loadGridData]);
 
   const setFilters = useCallback((newFilters: Partial<GridFilters>) => {
-    setFiltersState((prev) => ({ ...prev, ...newFilters }));
+    // The warehouse scope is owned by the screen: only the year is mutable here.
+    if (typeof newFilters.year === "number") {
+      setYear(newFilters.year);
+    }
   }, []);
 
   const refresh = useCallback(async () => {
@@ -174,7 +198,7 @@ export function useInventoryGrid() {
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
     link.href = URL.createObjectURL(blob);
-    link.download = `inventario-grid-${filters.warehouseId}-${filters.year}.csv`;
+    link.download = `inventario-grid-${filters.warehouseId || "todos"}-${filters.year}.csv`;
     link.click();
     URL.revokeObjectURL(link.href);
   }, [gridData, filters]);
@@ -190,15 +214,16 @@ export function useInventoryGrid() {
       const doc = new jsPDF({ orientation: "landscape", unit: "mm", format: "a4" });
 
       // Title
-      const warehouse = catalogoAlmacenes.find((a) =>
-        warehouseIdsMatch([a.id], filters.warehouseId),
-      );
+      // The grid may cover one or several warehouses. Resolve the catalog name
+      // through `warehouseIdsMatch` so a legacy alias still finds its document.
+      const warehouses = filters.warehouseIds ?? [];
+      const warehouseLabel =
+        warehouses.length === 1
+          ? (catalogoAlmacenes.find((a) => warehouseIdsMatch([a.id], warehouses[0]))?.nombre ??
+            warehouses[0])
+          : "Todos los almacenes";
       doc.setFontSize(16);
-      doc.text(
-        `Grid Inventario Mensual — ${warehouse?.nombre || filters.warehouseId} — ${filters.year}`,
-        14,
-        20,
-      );
+      doc.text(`Grid Inventario Mensual — ${warehouseLabel} — ${filters.year}`, 14, 20);
 
       // Table data
       const tableData = gridData.rows.map((row) => [
@@ -250,7 +275,7 @@ export function useInventoryGrid() {
         },
       });
 
-      doc.save(`inventario-grid-${filters.warehouseId}-${filters.year}.pdf`);
+      doc.save(`inventario-grid-${filters.warehouseId || "todos"}-${filters.year}.pdf`);
     } catch (err) {
       console.error("Error exportando PDF:", err);
       throw new Error("No se pudo generar el PDF");
@@ -260,11 +285,11 @@ export function useInventoryGrid() {
   // Get breakdown for cell drill-down
   const getBreakdown = useCallback(
     async (productId: string, month: number): Promise<ReceptionBreakdown | null> => {
-      if (!canQuery || !filters.warehouseId) return null;
+      if (!canQuery || warehouseIds.length === 0) return null;
 
       try {
         const items = await getReceptionBreakdown({
-          warehouseId: filters.warehouseId,
+          warehouseIds,
           productId,
           year: filters.year,
           month,
@@ -288,7 +313,8 @@ export function useInventoryGrid() {
         return null;
       }
     },
-    [canQuery, filters, catalogoProductos],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [canQuery, filters, catalogoProductos, warehouseScopeKey],
   );
 
   return {
