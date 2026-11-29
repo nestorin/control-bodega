@@ -35,7 +35,7 @@ PALLET_LOT = "LOT-1"
 PALLET_EXPIRY = "2027-01-01"
 
 
-def _pallet_snapshot(org_id, warehouse_id, pallet_id, product_id):
+def _pallet_snapshot(org_id, warehouse_id, pallet_id, product_id, boxes=1, unit="cajas"):
     return _Snapshot(
         {
             "id": pallet_id,
@@ -44,7 +44,8 @@ def _pallet_snapshot(org_id, warehouse_id, pallet_id, product_id):
             "productId": product_id,
             "lot": PALLET_LOT,
             "expiryDate": PALLET_EXPIRY,
-            "quantity": 1,
+            "quantity": boxes,
+            "unit": unit,
         },
         _Reference(f"organizations/{org_id}/receptions/reception-1/pallets/{pallet_id}"),
     )
@@ -116,6 +117,10 @@ class _Transaction:
         self.reads = []
         self.sets = []
         self.updates = []
+        # Ordered log of every read and every write. Firestore requires all
+        # the reads of a transaction to be issued before its first write, so
+        # a test can assert that the last read precedes the first write.
+        self.operations = []
 
     def get(self, reference):
         if isinstance(reference, _Query):
@@ -129,13 +134,16 @@ class _Transaction:
         # Record only when the SDK-style generator is consumed, not when get()
         # is called, so an accidentally unconsumed read cannot look successful.
         self.reads.append(reference)
+        self.operations.append(("read", reference))
         yield from snapshots
 
     def set(self, reference, data, **_kwargs):
         self.sets.append((reference, data))
+        self.operations.append(("write", reference))
 
     def update(self, reference, data):
         self.updates.append((reference, data))
+        self.operations.append(("write", reference))
 
 
 class _Database:
@@ -291,6 +299,23 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
             [read.path for read in transaction.reads],
         )
 
+    def test_every_read_is_issued_before_every_write(self):
+        """Firestore rejects a transaction that reads after it writes.
+
+        The pallet claim, the lot decrement, the shipment status, the locks,
+        the movement, the confirmation and the audit are all writes, and the
+        lot projection is read while the pallet is already claimed. The
+        transaction must therefore issue its last read before its first write.
+        """
+        _, transaction, _, _, _, _ = self._confirm_shipment()
+
+        operations = transaction.operations
+        read_indexes = [index for index, (kind, _) in enumerate(operations) if kind == "read"]
+        write_indexes = [index for index, (kind, _) in enumerate(operations) if kind == "write"]
+        self.assertTrue(read_indexes, "the transaction must read before it writes")
+        self.assertTrue(write_indexes, "the transaction must write")
+        self.assertLess(max(read_indexes), min(write_indexes))
+
 
 class ShipmentMovementTimestampTests(unittest.TestCase):
     def test_confirm_shipment_movement_write_includes_required_timestamps(self):
@@ -353,6 +378,120 @@ class ShipmentMovementTimestampTests(unittest.TestCase):
         self.assertIs(movement["createdAt"], firestore.SERVER_TIMESTAMP)
         self.assertIs(movement["updatedAt"], firestore.SERVER_TIMESTAMP)
         self.assertIs(movement["occurredAt"], firestore.SERVER_TIMESTAMP)
+
+
+class ShipmentLedgerBoxTests(unittest.TestCase):
+    """The inventory ledger and the stock check both work in BOXES.
+
+    The reception writes the BOXES it received, so an OUT movement that
+    carries the declared PALLET count corrupts the stock of every product.
+    """
+
+    def _confirm_shipment_with_boxes(
+        self, *, pallet_boxes=6, pallet_unit="cajas", line_unit="", stock=6
+    ):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-ledger-1"
+        warehouse_id = "wh_tehuacan_1"
+        product_id = "product-1"
+        pallet_id = "pallet-1"
+        lot_path, lot_snapshot = _lot_projection_document(
+            org_id, warehouse_id, product_id, boxes=100
+        )
+        documents = {
+            f"organizations/{org_id}/users/operator-1": _Snapshot({
+                "userId": "operator-1",
+                "organizationId": org_id,
+                "status": "ACTIVE",
+                "role": "OPERATOR",
+                "warehouseId": warehouse_id,
+            }),
+            f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
+                "organizationId": org_id,
+                "warehouseId": warehouse_id,
+                "status": "IN_PROGRESS",
+                "evidencePhotos": _shipment_evidence(org_id, warehouse_id, shipment_id),
+                "lines": [{
+                    "productId": product_id,
+                    "quantity": 1,
+                    "unit": line_unit,
+                    "palletsScanned": [pallet_id],
+                }],
+            }),
+            lot_path: lot_snapshot,
+        }
+        queries = {
+            f"organizations/{org_id}/inventory_movements": [
+                _Snapshot({"direction": "IN", "quantity": stock}),
+            ],
+            "pallets": [
+                _pallet_snapshot(
+                    org_id,
+                    warehouse_id,
+                    pallet_id,
+                    product_id,
+                    boxes=pallet_boxes,
+                    unit=pallet_unit,
+                )
+            ],
+        }
+        transaction = _Transaction(documents, queries)
+        request = SimpleNamespace(
+            auth=SimpleNamespace(uid="operator-1"),
+            data={"shipmentId": shipment_id, "operationId": "shipment-ledger-operation-1"},
+        )
+
+        with (
+            patch.object(shipments.firestore, "client", return_value=_Database(transaction)),
+            patch.object(shipments.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            result = inspect.unwrap(shipments.confirm_shipment)(request)
+
+        return result, transaction, org_id
+
+    def _out_movement(self, transaction, org_id):
+        movement_writes = [
+            write for write in transaction.sets
+            if write[0].path.startswith(f"organizations/{org_id}/inventory_movements/")
+        ]
+        self.assertEqual(len(movement_writes), 1)
+        return movement_writes[0][1]
+
+    def test_out_movement_carries_the_scanned_pallet_boxes_and_unit(self):
+        result, transaction, org_id = self._confirm_shipment_with_boxes(
+            pallet_boxes=6, pallet_unit="cajas", line_unit="", stock=6
+        )
+
+        self.assertFalse(result["idempotent"])
+        movement = self._out_movement(transaction, org_id)
+        self.assertEqual(movement["quantity"], 6)
+        self.assertEqual(movement["unit"], "cajas")
+
+    def test_out_movement_falls_back_to_cajas_when_the_pallet_carries_no_unit(self):
+        _, transaction, org_id = self._confirm_shipment_with_boxes(
+            pallet_boxes=6, pallet_unit="", line_unit="piezas", stock=6
+        )
+
+        movement = self._out_movement(transaction, org_id)
+        self.assertEqual(movement["quantity"], 6)
+        self.assertEqual(movement["unit"], "cajas")
+
+    def test_stock_check_compares_boxes_and_rejects_a_pallet_that_exceeds_it(self):
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._confirm_shipment_with_boxes(pallet_boxes=10, stock=6)
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.message, "Insufficient stock for product-1")
+
+    def test_stock_check_accepts_a_pallet_that_fits_and_writes_its_boxes(self):
+        result, transaction, org_id = self._confirm_shipment_with_boxes(
+            pallet_boxes=6, stock=6
+        )
+
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertFalse(result["idempotent"])
+        movement = self._out_movement(transaction, org_id)
+        self.assertEqual(movement["quantity"], 6)
 
 
 class ShipmentSuperAdminMembershipTests(unittest.TestCase):

@@ -232,24 +232,17 @@ def confirm_shipment(req: https_fn.CallableRequest):
         for lock_ref in lock_refs:
             read_document(transaction, lock_ref)
 
-        # Firestore Python transactions support query reads; stock and pallets
-        # are therefore re-read before any writes in the same transaction.
-        for product_id, required in requested.items():
-            movement_query = (
-                db.collection(f"organizations/{ORG_ID}/inventory_movements")
-                .where("warehouseId", "==", warehouse_id)
-                .where("productId", "==", product_id)
-            )
-            available = 0
-            for movement in read_documents(transaction, movement_query):
-                item = movement.to_dict() or {}
-                if item.get("direction") == "IN" or item.get("movementType") in {"RECEIPT", "TRANSFER"}:
-                    available += int(item.get("quantity", 0))
-                elif item.get("direction") == "OUT" or item.get("movementType") == "SHIPMENT":
-                    available -= int(item.get("quantity", 0))
-            if available < required:
-                raise _error(f"Insufficient stock for {product_id}")
+        # ── READ PHASE ──────────────────────────────────────────────────────────
+        # Firestore requires EVERY read to be issued before ANY write, so the
+        # scanned pallets, the stock movements and the lot projections are all
+        # read here. The writes start only after this block.
 
+        # The scanned pallets are resolved FIRST: the inventory ledger is
+        # unit-blind and works in BOXES, so the boxes each pallet carries must
+        # be known before the available stock can be compared with the stock
+        # the shipment requests.
+        pallets_by_id = {}
+        pallet_refs_by_id = {}
         if pallet_ids:
             # The scanner submits printed QR identifiers (TQR-...). Resolve
             # those directly; legacy callers may still submit internal pallet ids.
@@ -288,9 +281,43 @@ def confirm_shipment(req: https_fn.CallableRequest):
             if found != set(pallet_ids):
                 raise _error("One or more pallets are missing or belong to another warehouse")
             _validate_scanned_pallet_products(lines, pallets_by_id)
-            _claim_scanned_pallets(
-                transaction, lines, pallets_by_id, pallet_refs_by_id, shipment_id
+
+        # Single source of truth for the boxes and the unit every scanned
+        # pallet carries. The lot projection and the OUT movement use these
+        # exact numbers, so the two can never diverge.
+        pallet_boxes = {}
+        pallet_units = {}
+        for pallet_id in pallet_ids:
+            pallet = pallets_by_id[pallet_id]
+            pallet_boxes[pallet_id] = int(pallet.get("quantity") or 0)
+            unit = pallet.get("unit")
+            pallet_units[pallet_id] = unit if isinstance(unit, str) and unit else None
+
+        # The requested stock is the BOXES the scanned pallets carry. `requested`
+        # keeps the declared PALLET counts, which only drive the lock refs.
+        requested_boxes = {}
+        for line in lines:
+            product_id = line["productId"]
+            boxes = sum(pallet_boxes[pallet_id] for pallet_id in line["palletsScanned"])
+            requested_boxes[product_id] = requested_boxes.get(product_id, 0) + boxes
+
+        # Firestore Python transactions support query reads; stock and pallets
+        # are therefore re-read before any writes in the same transaction.
+        for product_id, required_boxes in requested_boxes.items():
+            movement_query = (
+                db.collection(f"organizations/{ORG_ID}/inventory_movements")
+                .where("warehouseId", "==", warehouse_id)
+                .where("productId", "==", product_id)
             )
+            available = 0
+            for movement in read_documents(transaction, movement_query):
+                item = movement.to_dict() or {}
+                if item.get("direction") == "IN" or item.get("movementType") in {"RECEIPT", "TRANSFER"}:
+                    available += int(item.get("quantity", 0))
+                elif item.get("direction") == "OUT" or item.get("movementType") == "SHIPMENT":
+                    available -= int(item.get("quantity", 0))
+            if available < required_boxes:
+                raise _error(f"Insufficient stock for {product_id}")
 
         # Keep the lot read model aligned with the authoritative movement
         # ledger. Each scanned pallet contributes its boxes to the shipment.
@@ -301,7 +328,7 @@ def confirm_shipment(req: https_fn.CallableRequest):
             lot = pallet.get("lot")
             expiry = pallet.get("expiryDate")
             product_id = pallet.get("productId")
-            quantity = pallet.get("quantity")
+            quantity = pallet_boxes[pallet_id]
             if not all(isinstance(value, str) and value for value in (lot, product_id)):
                 raise _error("Scanned pallet is missing lot traceability")
             if hasattr(expiry, "to_datetime"):
@@ -314,9 +341,20 @@ def confirm_shipment(req: https_fn.CallableRequest):
             lot_refs[projection_id] = db.document(
                 f"organizations/{ORG_ID}/lotes_caducidades/{projection_id}"
             )
-            lot_deltas[projection_id] = lot_deltas.get(projection_id, 0) + int(quantity or 0)
+            lot_deltas[projection_id] = lot_deltas.get(projection_id, 0) + quantity
+        lot_snapshots = {
+            projection_id: read_document(transaction, lot_ref)
+            for projection_id, lot_ref in lot_refs.items()
+        }
+
+        # ── WRITE PHASE ─────────────────────────────────────────────────────────
+        if pallet_ids:
+            _claim_scanned_pallets(
+                transaction, lines, pallets_by_id, pallet_refs_by_id, shipment_id
+            )
+
         for projection_id, delta in lot_deltas.items():
-            lot_snapshot = read_document(transaction, lot_refs[projection_id])
+            lot_snapshot = lot_snapshots.get(projection_id)
             if lot_snapshot is None or not lot_snapshot.exists:
                 raise _error("Lot projection not found for scanned pallet")
             current_boxes = int((lot_snapshot.to_dict() or {}).get("cajas", 0))
@@ -337,14 +375,28 @@ def confirm_shipment(req: https_fn.CallableRequest):
             }, merge=True)
         for line in lines:
             movement_ref = db.collection(f"organizations/{ORG_ID}/inventory_movements").document()
+            # The ledger is unit-blind and sums BOXES: the reception wrote the
+            # boxes it received, so the OUT movement must carry the same boxes.
+            # `line.quantity` is the declared PALLET count and `line.unit` is
+            # the product unit for display; neither describes the stock.
+            line_pallet_ids = line["palletsScanned"]
+            boxes = sum(pallet_boxes[pallet_id] for pallet_id in line_pallet_ids)
+            unit = next(
+                (
+                    pallet_units[pallet_id]
+                    for pallet_id in line_pallet_ids
+                    if pallet_units[pallet_id]
+                ),
+                "cajas",
+            )
             transaction.set(movement_ref, {
                 "organizationId": ORG_ID,
                 "warehouseId": warehouse_id,
                 "productId": line.get("productId"),
                 "movementType": "SHIPMENT",
                 "direction": "OUT",
-                "quantity": int(line.get("quantity", 0)),
-                "unit": line.get("unit", "pallet"),
+                "quantity": boxes,
+                "unit": unit,
                 "operationId": operation_id,
                 "actorUserId": uid,
                 "createdAt": firestore.SERVER_TIMESTAMP,
