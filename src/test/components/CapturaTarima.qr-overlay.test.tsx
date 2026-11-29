@@ -50,7 +50,6 @@ describe("CapturaTarima QR overlay", () => {
       <CapturaTarima
         onBack={vi.fn()}
         onFinish={vi.fn()}
-        almacenActivo={null}
         onAumentarInventario={vi.fn()}
         catalogos={{ productos: [] }}
         currentReception={{
@@ -99,7 +98,6 @@ describe("CapturaTarima QR overlay", () => {
       <CapturaTarima
         onBack={vi.fn()}
         onFinish={vi.fn()}
-        almacenActivo={null}
         onAumentarInventario={vi.fn()}
         catalogos={{ productos: [] }}
         currentReception={{
@@ -150,7 +148,6 @@ describe("CapturaTarima QR overlay", () => {
       <CapturaTarima
         onBack={vi.fn()}
         onFinish={vi.fn()}
-        almacenActivo={null}
         onAumentarInventario={vi.fn()}
         catalogos={{ productos: [] }}
         currentReception={{
@@ -190,7 +187,6 @@ describe("CapturaTarima QR overlay", () => {
       <CapturaTarima
         onBack={vi.fn()}
         onFinish={onFinish}
-        almacenActivo={null}
         onAumentarInventario={vi.fn()}
         catalogos={{ productos: [] }}
         currentReception={{

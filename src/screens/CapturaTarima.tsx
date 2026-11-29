@@ -14,7 +14,6 @@ import { isFeatureEnabled } from "@/config/featureFlags";
 import { testDeepLinksEnabled } from "@/config/testMode";
 import { createFirestoreServices } from "@/services/firestore";
 import { db, storage } from "@/lib/firebase";
-import { WAREHOUSE_IDS } from "@/config/warehouses";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { Timestamp } from "firebase/firestore";
 import { resolveCatalogProduct } from "@/services/domain/productMatching";
@@ -31,7 +30,7 @@ import { useCatalogos } from "@/hooks/useCatalogos";
 import { useInventory } from "@/hooks/useInventory";
 import { useUIContext } from "@/context";
 import { useQrScanner } from "@/hooks/useQrScanner";
-import type { Almacen, Producto, ReceptionData } from "@/types";
+import type { Producto, ReceptionData } from "@/types";
 
 const assetPathPrefix = "/assets";
 const imgIndicador = `${assetPathPrefix}/08d70.svg`;
@@ -49,6 +48,53 @@ function checkpointOperationId(receptionId: string, palletNumber: number): strin
 
 export function canCreateExtraPallet(accessStatus: string, role: string | undefined): boolean {
   return accessStatus === "ACTIVE" && (role === "ADMIN" || role === "SUPERVISOR");
+}
+
+/**
+ * The code of a callable error.
+ *
+ * The Firebase JS SDK delivers a backend `HttpsError` code as
+ * `functions/<code>`, so the code the backend raised is the LAST segment.
+ */
+function callableErrorCode(error: unknown): string {
+  if (typeof error !== "object" || error === null || !("code" in error)) return "";
+  const code = (error as { code?: unknown }).code;
+  if (typeof code !== "string") return "";
+  const segments = code.split("/");
+  return segments[segments.length - 1] ?? "";
+}
+
+/** A local failure that already knows the message it must show. */
+const QR_VALIDATION_MESSAGE = "qrValidationMessage";
+
+function qrValidationFailure(message: string): Error {
+  return Object.assign(new Error(message), { [QR_VALIDATION_MESSAGE]: message });
+}
+
+/**
+ * The user-facing message for a failed QR validation.
+ *
+ * The backend names the real cause in its error code, so the UI must name it
+ * too: a catch-all message sends the operator looking for an already used QR
+ * when the reception actually belongs to another warehouse.
+ */
+export function qrValidationErrorMessage(error: unknown): string {
+  const localMessage = (error as Record<string, unknown> | null | undefined)?.[
+    QR_VALIDATION_MESSAGE
+  ];
+  if (typeof localMessage === "string") return localMessage;
+  switch (callableErrorCode(error)) {
+    case "permission-denied":
+      return "Este QR pertenece a una recepción de otro almacén.";
+    case "invalid-argument":
+      return "Este QR no pertenece a esta recepción.";
+    case "failed-precondition":
+      return "Este QR ya fue activado o la recepción no admite más capturas.";
+    case "not-found":
+      return "No encontramos la recepción.";
+    default:
+      return "No se pudo validar el QR. Intentá de nuevo.";
+  }
 }
 
 interface ConversionesTablaItem {
@@ -87,7 +133,6 @@ interface TarimaData {
 interface Props {
   onBack?: () => void;
   onFinish?: () => void;
-  almacenActivo?: Almacen | null;
   onAumentarInventario?: (
     almacenId: string,
     productos: Array<{ productoId: string; cajas: number }>,
@@ -99,7 +144,6 @@ interface Props {
 export default function CapturaTarima({
   onBack: onBackProp,
   onFinish: onFinishProp,
-  almacenActivo: almacenActivoProp,
   onAumentarInventario: onAumentarInventarioProp,
   catalogos: catalogosProp,
   currentReception: currentReceptionProp,
@@ -117,13 +161,8 @@ export default function CapturaTarima({
     completeReception,
   } = useReceptionFlow();
 
-  const {
-    catalogoProductos,
-    catalogoConversiones,
-    catalogosLoading,
-    refreshCatalogos,
-    getAlmacenActivo,
-  } = useCatalogos();
+  const { catalogoProductos, catalogoConversiones, catalogosLoading, refreshCatalogos } =
+    useCatalogos();
 
   const { aumentarInventario, getInventarioAlmacen } = useInventory();
 
@@ -152,7 +191,6 @@ export default function CapturaTarima({
   // a prop is explicitly provided.
   // ============================================
   const currentReception = currentReceptionProp ?? ctxCurrentReception;
-  const almacenActivo = almacenActivoProp ?? getAlmacenActivo() ?? null;
   const catalogos = catalogosProp ?? { productos: catalogoProductos };
   const onAumentarInventario = onAumentarInventarioProp ?? aumentarInventario;
   const onBack = onBackProp ?? (() => navigate("home"));
@@ -501,12 +539,22 @@ export default function CapturaTarima({
       try {
         if (useFirestore) {
           if (!fsServices || !currentReception?.receptionId) {
-            throw new Error("Reception backend is not ready");
+            throw qrValidationFailure(
+              "La recepción todavía no está disponible para validar el QR.",
+            );
+          }
+          // The scan is validated against the RECEPTION's warehouse. The
+          // globally active warehouse is a display concern and can point at
+          // another site: the backend rejects that mismatch, and the operator
+          // would be told the QR was used. There is no safe fallback here.
+          const receptionWarehouseId = currentReception.warehouseId;
+          if (!receptionWarehouseId) {
+            throw qrValidationFailure("La recepción no tiene almacén asignado.");
           }
           const validated = await fsServices.receptions.validatePalletScan(
             currentReception.receptionId,
             validatedCode,
-            almacenActivo?.id || WAREHOUSE_IDS.NORTH,
+            receptionWarehouseId,
           );
           // If we populated workingList from plannedPallets (because
           // tarimasList was empty), use it as the base for the map update.
@@ -531,7 +579,7 @@ export default function CapturaTarima({
         setCaptureError(null);
       } catch (error) {
         console.error("Reception QR validation failed:", error);
-        alert("Este QR no está disponible para esta recepción o ya fue activado.");
+        alert(qrValidationErrorMessage(error));
       } finally {
         handlingScanRef.current = false;
       }
@@ -542,7 +590,7 @@ export default function CapturaTarima({
       fsServices,
       currentReception?.receptionId,
       currentReception?.plannedPallets,
-      almacenActivo?.id,
+      currentReception?.warehouseId,
       setScannedQrCode,
       setCurrentIndex,
       stopScanning,
@@ -687,15 +735,24 @@ export default function CapturaTarima({
         setCurrentReception({ ...currentReception, plannedPallets: updatedPlannedPallets });
       }
 
-      // Update inventory
+      // Update inventory. The stock belongs to the RECEPTION's warehouse: the
+      // globally active warehouse can point at another site, and adding the
+      // stock there would corrupt the inventory of both warehouses.
+      const receptionWarehouseId = currentReception?.warehouseId;
       if (currentReception?.productos) {
         const producto = currentReception.productos.find(
           (p) => p.nombre === currentTarima.producto,
         );
         if (producto?.productId) {
-          onAumentarInventario(almacenActivo?.id || WAREHOUSE_IDS.NORTH, [
-            { productoId: producto.productId, cajas: currentTarima.cajas },
-          ]);
+          if (receptionWarehouseId) {
+            onAumentarInventario(receptionWarehouseId, [
+              { productoId: producto.productId, cajas: currentTarima.cajas },
+            ]);
+          } else {
+            setCaptureError(
+              "No se pudo actualizar el inventario: la recepción no tiene almacén asignado.",
+            );
+          }
         }
       }
 
