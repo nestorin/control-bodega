@@ -125,6 +125,39 @@ export function nextUserCreatedWarehouseId(existingIds: readonly string[]): stri
   throw new Error("No user-created warehouse code is available (ALM-003..ALM-999 exhausted).");
 }
 
+/**
+ * Warehouse identities already in use: the catalog documents plus every id a
+ * membership references.
+ *
+ * A membership alone grants access, so an id that lives only in a membership
+ * is already a permission. The mint must skip it: a warehouse identity must
+ * never materialize under an existing grant.
+ *
+ * Unknown ids are kept on purpose: the frontend must never deny an access the
+ * rules would grant. Both fields of a membership are collected: the rules
+ * grant a canonical warehouse from the legacy single `warehouseId` and any id
+ * from the `warehouseIds` list, so the guard does not depend on that split.
+ */
+export function warehouseIdsInUse(
+  catalogIds: readonly string[],
+  memberships: ReadonlyArray<{ warehouseId?: string | null; warehouseIds?: readonly string[] }>,
+): string[] {
+  const inUse = new Set<string>();
+
+  const add = (id: string | null | undefined) => {
+    if (typeof id === "string" && id.trim().length > 0) inUse.add(id);
+  };
+
+  for (const id of catalogIds) add(id);
+
+  for (const membership of memberships) {
+    for (const id of membership.warehouseIds ?? []) add(id);
+    add(membership.warehouseId);
+  }
+
+  return Array.from(inUse);
+}
+
 export function normalizeWarehouseId(value: string | null | undefined): WarehouseId | null {
   if (!value) return null;
   if (canonicalIds.has(value)) return value as CanonicalWarehouseId;

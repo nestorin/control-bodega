@@ -7,6 +7,7 @@ import {
   nextUserCreatedWarehouseId,
   normalizeWarehouseId,
   WAREHOUSE_IDS,
+  warehouseIdsInUse,
 } from "./warehouses";
 
 describe("warehouse identity", () => {
@@ -114,5 +115,53 @@ describe("nextUserCreatedWarehouseId", () => {
       expect(minted).not.toBe(reserved);
       expect(nextUserCreatedWarehouseId([reserved])).toBe(minted);
     }
+  });
+});
+
+describe("warehouseIdsInUse", () => {
+  it("returns the catalog ids when there are no memberships", () => {
+    expect(warehouseIdsInUse(["wh_tehuacan_1", "ALM-003"], [])).toEqual([
+      "wh_tehuacan_1",
+      "ALM-003",
+    ]);
+  });
+
+  it("adds every warehouse id referenced by a membership", () => {
+    // A membership grants access on its own: an id that lives only in a
+    // membership is already a permission and must never be minted again.
+    expect(
+      warehouseIdsInUse(
+        ["wh_tehuacan_1"],
+        [{ warehouseIds: ["wh_tehuacan_2", "ALM-003"] }, { warehouseIds: ["ALM-003"] }],
+      ),
+    ).toEqual(["wh_tehuacan_1", "wh_tehuacan_2", "ALM-003"]);
+  });
+
+  it("collects the legacy single warehouse id as well", () => {
+    expect(
+      warehouseIdsInUse(
+        [],
+        [{ warehouseId: "ALM-004" }, { warehouseId: null }, { warehouseId: "" }],
+      ),
+    ).toEqual(["ALM-004"]);
+  });
+
+  it("collects both fields of a membership that carries both", () => {
+    // The rules grant a canonical warehouse from the legacy field and any id
+    // from the list: the guard must not depend on which one holds the grant.
+    expect(
+      warehouseIdsInUse([], [{ warehouseId: "wh_tehuacan_1", warehouseIds: ["ALM-003"] }]),
+    ).toEqual(["ALM-003", "wh_tehuacan_1"]);
+  });
+
+  it("keeps unknown ids: the frontend must not deny what the rules grant", () => {
+    expect(
+      warehouseIdsInUse([], [{ warehouseIds: ["warehouse-unknown", "wh_console_9"] }]),
+    ).toEqual(["warehouse-unknown", "wh_console_9"]);
+  });
+
+  it("does not throw on empty input", () => {
+    expect(warehouseIdsInUse([], [])).toEqual([]);
+    expect(warehouseIdsInUse([], [{}])).toEqual([]);
   });
 });

@@ -11,6 +11,7 @@ import {
   getWarehouseName,
   nextUserCreatedWarehouseId,
   normalizeWarehouseId,
+  warehouseIdsInUse,
 } from "@/config/warehouses";
 import { Panel } from "@/components/ui";
 import { MembershipRole, MembershipStatus, warehouseIdsMatch } from "@/schemas/membership";
@@ -1813,6 +1814,20 @@ function TabRoles({
     { value: "AUDITOR", label: "Auditor" },
   ] as const;
 
+  /**
+   * Label of a warehouse assignment.
+   *
+   * A permission without a catalog document is a dangling grant: it must be
+   * obvious to the admin who can still remove it.
+   */
+  function warehouseAssignmentLabel(whId: string): string {
+    const canonicalName = getWarehouseName(whId);
+    if (canonicalName) return canonicalName;
+    const catalogName = almacenes.find((a) => a.id === whId)?.nombre;
+    if (catalogName) return catalogName;
+    return `${whId} · sin catálogo`;
+  }
+
   const loadMembers = async () => {
     if (!firestoreReady || !fsServices || !canQuery) return;
     setLoading(true);
@@ -2232,7 +2247,7 @@ function TabRoles({
                               key={whId}
                               className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-[#e8f2f7] text-[#3276a8]"
                             >
-                              <span>{getWarehouseName(whId) || whId}</span>
+                              <span>{warehouseAssignmentLabel(whId)}</span>
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -2240,7 +2255,7 @@ function TabRoles({
                                   handleWarehouseChange(member.userId, whId, "remove");
                                 }}
                                 className="p-0.5 hover:bg-[#b6d4e7] rounded transition-colors"
-                                aria-label={`Eliminar almacén ${getWarehouseName(whId) || whId}`}
+                                aria-label={`Eliminar almacén ${warehouseAssignmentLabel(whId)}`}
                               >
                                 <svg
                                   width="10"
@@ -2328,7 +2343,7 @@ function TabRoles({
                           key={whId}
                           className="inline-flex items-center gap-1 px-2 py-0.5 rounded text-xs bg-[#e8f2f7] text-[#3276a8]"
                         >
-                          <span>{getWarehouseName(whId) || whId}</span>
+                          <span>{warehouseAssignmentLabel(whId)}</span>
                           <button
                             type="button"
                             onClick={(e) => {
@@ -2336,7 +2351,7 @@ function TabRoles({
                               handleWarehouseChange(member.userId, whId, "remove");
                             }}
                             className="p-0.5 hover:bg-[#b6d4e7] rounded transition-colors"
-                            aria-label={`Eliminar almacén ${getWarehouseName(whId) || whId}`}
+                            aria-label={`Eliminar almacén ${warehouseAssignmentLabel(whId)}`}
                           >
                             <svg
                               width="10"
@@ -2760,10 +2775,18 @@ export default function Configuracion({
     responsable: string;
   }) => {
     // The document key IS the warehouse identity. The minted code skips every
-    // id already used by the catalog and never returns the reserved legacy
-    // codes ALM-001/ALM-002.
+    // id already in use: the catalog documents AND every id a membership
+    // references, because a membership alone grants access. Minting over an
+    // existing permission would silently inherit an unapproved grant.
+    const catalogIds = almacenes.map((a) => a.id);
+    const members =
+      firestoreReady && fsServices ? (await fsServices.userMemberships.getAllMembers()).data : [];
+    // A failed membership read aborts the creation (the error propagates to
+    // the modal, which surfaces it): minting from the catalog alone could
+    // reuse an id that is already a permission, and a silent fallback is
+    // exactly the bug this guards against.
     const nuevo: Almacen = {
-      id: nextUserCreatedWarehouseId(almacenes.map((a) => a.id)),
+      id: nextUserCreatedWarehouseId(warehouseIdsInUse(catalogIds, members)),
       nombre: form.nombre,
       ubicacion: form.ubicacion,
       responsable: form.responsable,
