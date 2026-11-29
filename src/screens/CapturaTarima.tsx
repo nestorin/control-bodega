@@ -19,7 +19,7 @@ import { Timestamp } from "firebase/firestore";
 import { resolveCatalogProduct } from "@/services/domain/productMatching";
 import { palletRegistrationErrorMessage } from "@/services/palletRegistrationError";
 import { Panel } from "@/components/ui";
-import { parseTarimaQR, buildTarimaQR } from "@/types/qrcode";
+import { parseTarimaQR, buildTarimaQR, sameTarimaQr } from "@/types/qrcode";
 import type { PlannedReceptionPallet } from "@/services/firestore/types";
 import {
   getFirstIncompletePalletIndex,
@@ -519,7 +519,9 @@ export default function CapturaTarima({
         setTarimasList(workingList);
       }
 
-      const tarimaIndex = workingList.findIndex((pallet) => pallet.id === normalizedCode);
+      const tarimaIndex = workingList.findIndex((pallet) =>
+        sameTarimaQr(pallet.id, normalizedCode),
+      );
       const tarimaNum = String(parsed.tarimaIndex).padStart(3, "0");
 
       if (tarimaIndex < 0) {
@@ -534,8 +536,11 @@ export default function CapturaTarima({
         return;
       }
 
-      // Use the normalized code for downstream validation.
-      const validatedCode = normalizedCode;
+      // The plan owns the identifier: send exactly the one the backend issued,
+      // whatever the case the operator typed or the camera decoded. The
+      // backend matches the identifier literally, so an uppercased copy of a
+      // lowercase identifier would be rejected as "not in this reception".
+      const validatedCode = workingList[tarimaIndex].id;
       try {
         if (useFirestore) {
           if (!fsServices || !currentReception?.receptionId) {
@@ -954,7 +959,9 @@ export default function CapturaTarima({
               id="manual-pallet-id"
               type="text"
               value={manualPalletId}
-              onChange={(e) => setManualPalletId(e.target.value.toUpperCase())}
+              // The identifier is kept verbatim: the backend issued it with a
+              // lowercase suffix, so rewriting its case breaks the match.
+              onChange={(e) => setManualPalletId(e.target.value)}
               placeholder="TQR-24891-001"
               className="flex-1 px-4 py-3 border border-gray-300 rounded-lg text-lg font-mono focus:ring-2 focus:ring-[#16343f] focus:border-transparent"
               disabled={isValidatingManualId}

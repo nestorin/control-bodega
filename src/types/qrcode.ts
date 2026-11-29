@@ -12,6 +12,22 @@ export function parseTarimaQR(qr: string): ParsedQR | null {
   return { ocNumber: match[1], tarimaIndex: parseInt(match[2], 10) };
 }
 
+/**
+ * Canonical form used to COMPARE pallet identifiers.
+ *
+ * The backend issues identifiers whose suffix is the tail of the operation id,
+ * so they end in lowercase (for example `TQR-zwecewem-001`). A comparison that
+ * depends on the case rejects a perfectly valid code.
+ */
+export function normalizeTarimaQr(qr: string): string {
+  return qr.trim().toUpperCase();
+}
+
+/** True when two pallet identifiers denote the same pallet, ignoring case. */
+export function sameTarimaQr(left: string, right: string): boolean {
+  return normalizeTarimaQr(left) === normalizeTarimaQr(right);
+}
+
 export function isValidTarimaQR(qr: string): qr is TarimaQRCode {
   return parseTarimaQR(qr) !== null;
 }

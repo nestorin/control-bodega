@@ -128,7 +128,33 @@ function ActiveWarehouseProbe() {
   );
 }
 
-function renderCaptura(onAumentarInventario = vi.fn()) {
+/**
+ * The identifiers the backend issues end with the tail of the operation id, so
+ * they carry lowercase characters (`TQR-zwecewem-001`). The manual entry used
+ * to uppercase the operator's text and the match was case-sensitive: a valid
+ * code was reported as "not in this reception", and the backend would have
+ * rejected the uppercased copy too.
+ */
+const productionQr = "TQR-zwecewem-001";
+
+const productionReception = {
+  ...currentReception,
+  ocFolio: "REC-2026-0773",
+  plannedPallets: [
+    {
+      palletNumber: 1,
+      lineIndex: 0,
+      productId: "product-1",
+      productName: "Producto",
+      quantity: 6,
+      unit: "cajas",
+      qrIdentifier: productionQr,
+      status: "PLANNED" as const,
+    },
+  ],
+};
+
+function renderCaptura(onAumentarInventario = vi.fn(), reception = currentReception) {
   const result = renderWithAppProviders(
     <>
       <ActiveWarehouseProbe />
@@ -137,7 +163,7 @@ function renderCaptura(onAumentarInventario = vi.fn()) {
         onFinish={vi.fn()}
         onAumentarInventario={onAumentarInventario}
         catalogos={{ productos: [] }}
-        currentReception={currentReception}
+        currentReception={reception}
       />
     </>,
     { canQuery: true },
@@ -233,6 +259,33 @@ describe("CapturaTarima warehouse ownership", () => {
     expect(consoleError).toHaveBeenCalledWith("Reception QR validation failed:", denial);
     alert.mockRestore();
     consoleError.mockRestore();
+  });
+
+  it("matches the production identifier case and sends the canonical one", async () => {
+    renderCaptura(vi.fn(), productionReception);
+    await waitForActiveWarehouse();
+
+    // The operator types (or the camera decodes) the identifier in another
+    // case: the match must succeed and the backend must receive the exact
+    // identifier the plan issued.
+    fireEvent.change(screen.getByLabelText("Ingresar ID de tarima manualmente"), {
+      target: { value: productionQr.toUpperCase() },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Validar ID" }));
+
+    await waitFor(() =>
+      expect(harness.validatePalletScan).toHaveBeenCalledWith(
+        "reception-wh-1",
+        productionQr,
+        RECEPTION_WAREHOUSE,
+      ),
+    );
+    expect(harness.validatePalletScan).not.toHaveBeenCalledWith(
+      "reception-wh-1",
+      productionQr.toUpperCase(),
+      RECEPTION_WAREHOUSE,
+    );
+    expect(await screen.findByText("✓ QR Detectado")).toBeInTheDocument();
   });
 
   it("adds the received stock to the reception's warehouse", async () => {
