@@ -16,6 +16,21 @@ const FILE_NAMES: Record<Exclude<ShipmentEvidenceFileSlot, "loadedTrailer">, str
   invoice: "invoice",
 };
 
+/**
+ * How every evidence slot is named for the OPERATOR.
+ *
+ * The rejection messages are shown verbatim on the screen, so they must be
+ * written in the language the operator reads.
+ */
+const SLOT_LABELS: Record<ShipmentEvidenceFileSlot, string> = {
+  loadedTrailer: "La foto de la carga",
+  trailerBox: "El número de caja del tráiler",
+  internalSeal: "El sello interno",
+  externalSeal: "El sello externo",
+  signedDocument: "El documento firmado",
+  invoice: "La factura",
+};
+
 function imageExtension(file: File): "jpg" | "png" | "webp" {
   if (file.type === "image/png") return "png";
   if (file.type === "image/webp") return "webp";
@@ -43,10 +58,10 @@ export async function uploadShipmentEvidence(
   file: File,
 ): Promise<string> {
   if (!file.type.match(/^image\/(jpeg|png|webp)$/)) {
-    throw new Error("Evidence must be a JPG, PNG, or WebP image");
+    throw new Error(`${SLOT_LABELS[slot]} debe ser una imagen JPG, PNG o WebP`);
   }
   if (file.size > 10 * 1024 * 1024) {
-    throw new Error("Evidence image must be 10 MB or smaller");
+    throw new Error(`${SLOT_LABELS[slot]} no debe superar 10 MB`);
   }
   const path = shipmentEvidencePath(organizationId, warehouseId, shipmentId, slot, file);
   await uploadBytes(ref(storage, path), file, { contentType: file.type });

@@ -255,9 +255,23 @@ export interface ShipmentDoc extends BaseDoc {
 
 export interface ShipmentLine {
   productId: string;
+  /**
+   * The declared PALLET count. The backend contract requires
+   * `palletsScanned.length === quantity`.
+   */
   quantity: number;
   unit: string;
   palletsScanned: string[];
+  /**
+   * The operator-entered commercial quantity, expressed in `unit`.
+   * It is NOT the declared pallet count of `quantity`.
+   */
+  cantidad?: number;
+  /**
+   * The operator-entered unit price. It is NOT the declared pallet count of
+   * `quantity`.
+   */
+  precioUnitario?: number;
 }
 
 export interface AuditEventDoc extends BaseDoc {

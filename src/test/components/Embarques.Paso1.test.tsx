@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Paso1 } from "@/screens/Embarques";
 
@@ -96,5 +96,95 @@ describe("Embarques product selection", () => {
     expect(screen.getByRole("button", { name: /Continuar a carga/ })).not.toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: /Continuar a carga/ }));
     expect(onNext).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("Embarques shipment preparation", () => {
+  function embarque(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "EMB-1",
+      folio: "FAC-1",
+      cliente: "Cliente",
+      bodega: "Tehuacan-1",
+      productos: [state()],
+      tarimasEscaneadas: [],
+      evidencePhotos: {
+        loadedTrailer: [],
+        trailerBox: "",
+        internalSeal: "",
+        externalSeal: "",
+        signedDocument: "",
+        invoice: "factura.jpg",
+        carrier: "",
+      },
+      status: "programado" as const,
+      paso: 1 as const,
+      fechaCreacion: "2026-01-01",
+      ...overrides,
+    };
+  }
+
+  it("explains what is missing while the continue button is disabled", () => {
+    render(
+      <Paso1
+        embarque={embarque({
+          folio: "",
+          cliente: "",
+          evidencePhotos: {
+            loadedTrailer: [],
+            trailerBox: "",
+            internalSeal: "",
+            externalSeal: "",
+            signedDocument: "",
+            invoice: "",
+            carrier: "",
+          },
+        })}
+        onChange={vi.fn()}
+        onNext={vi.fn()}
+        catalogoProductos={catalog}
+        catalogoConversiones={[]}
+        conversionSource="fallback"
+        onInvoiceUpload={vi.fn(async () => {})}
+      />,
+    );
+
+    const button = screen.getByRole("button", { name: /Continuar a carga/ });
+    expect(button).toBeDisabled();
+    const notice = screen.getByTestId("shipment-missing-requirements");
+    expect(notice).toHaveTextContent("folio");
+    expect(notice).toHaveTextContent("cliente");
+    expect(notice).toHaveTextContent("factura");
+    expect(notice).toHaveTextContent("producto sin resolver");
+  });
+
+  it("shows a visible message when the invoice upload fails", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    const view = render(
+      <Paso1
+        embarque={embarque()}
+        onChange={vi.fn()}
+        onNext={vi.fn()}
+        catalogoProductos={catalog}
+        catalogoConversiones={[]}
+        conversionSource="fallback"
+        onInvoiceUpload={vi.fn(async () => {
+          throw new Error("La factura debe ser una imagen JPG, PNG o WebP");
+        })}
+      />,
+    );
+
+    const input = view.container.querySelector('input[type="file"]');
+    expect(input).not.toBeNull();
+    fireEvent.change(input as HTMLInputElement, {
+      target: { files: [new File(["invoice"], "invoice.png", { type: "image/png" })] },
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(
+        "La factura debe ser una imagen JPG, PNG o WebP",
+      );
+    });
+    consoleError.mockRestore();
   });
 });

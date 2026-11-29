@@ -21,6 +21,11 @@ import { mergeById } from "@/utils/mergeById";
 import { buildUpcomingExpiryAlert } from "@/services/expiryAlerts";
 import { mergeCanonicalConversions, type EmbarqueConversion } from "@/services/conversiones";
 import { normalizeShipmentProducts } from "@/services/domain/shipmentProductSelection";
+import {
+  normalizeShipmentUnit,
+  toDeclaredPalletCount,
+  toShipmentLines,
+} from "@/services/domain/shipmentLineSerialization";
 import { useQrScanner } from "@/hooks/useQrScanner";
 import { Panel } from "@/components/ui";
 import { uploadShipmentEvidence, type ShipmentEvidenceFileSlot } from "@/services/shipmentEvidence";
@@ -202,32 +207,6 @@ const EMBARQUES_INICIALES: Embarque[] = [
 ];
 
 /**
- * The declared pallet count is always an INTEGER.
- *
- * Documents written by older clients store `lines[].quantity` as a string
- * ("1"). The backend compares the value literally and rejects a string, so
- * the count is normalized at the boundary instead of travelling through the
- * UI as a string.
- *
- * A value that cannot be read as a number (a non-numeric string, null,
- * undefined, NaN) or a negative count is NOT turned into a plausible count:
- * it becomes 0, and the line cannot reach completion until the operator
- * declares the real number of pallets.
- */
-function toDeclaredPalletCount(value: unknown): number {
-  let numeric: number;
-  if (typeof value === "number") {
-    numeric = value;
-  } else if (typeof value === "string" && value.trim() !== "") {
-    numeric = Number(value.trim());
-  } else {
-    return 0;
-  }
-  if (!Number.isFinite(numeric)) return 0;
-  return Math.max(0, Math.trunc(numeric));
-}
-
-/**
  * Indexes of the lines that do not declare a POSITIVE integer pallet count.
  *
  * A shipment can only be completed when every line declares its count: the
@@ -245,17 +224,6 @@ function linesWithoutDeclaredCount(productos: Producto[]): number[] {
     .map(({ index }) => index);
 }
 
-// Convert local Embarque to Firestore ShipmentLine[]
-function toShipmentLines(productos: Producto[]): ShipmentLine[] {
-  return productos.map((p) => ({
-    productId: p.productId ?? p.id,
-    // The declared pallet count always travels as an integer.
-    quantity: toDeclaredPalletCount(p.tarimasDeclaradas),
-    unit: p.unidad,
-    palletsScanned: [],
-  }));
-}
-
 // Convert Firestore ShipmentDoc to local Embarque
 function fromFirestoreShipment(
   fs: FirestoreShipment,
@@ -271,9 +239,11 @@ function fromFirestoreShipment(
       id: line.productId,
       productId: line.productId,
       nombre: cat?.nombre || line.productId,
-      cantidad: declaredCount,
-      unidad: line.unit as Unidad,
-      precioUnitario: 0, // Not stored in Firestore
+      // Legacy documents have no commercial quantity: the declared pallet
+      // count is the only quantity they carry.
+      cantidad: typeof line.cantidad === "number" ? line.cantidad : declaredCount,
+      unidad: normalizeShipmentUnit(line.unit),
+      precioUnitario: typeof line.precioUnitario === "number" ? line.precioUnitario : 0,
       piezasPorCaja: "",
       cajasPorTarima: "",
       tarimasDeclaradas: declaredCount,
@@ -739,6 +709,9 @@ export function Paso1({
   const fileRef = useRef<HTMLInputElement>(null);
   const { runOcr, loading, result, error, clear } = useOcr();
   const catalogos = useOptionalCatalogosContext();
+  // The evidence upload is mandatory: a failed upload must be visible, or the
+  // operator cannot tell why the shipment refuses to advance.
+  const [uploadError, setUploadError] = useState<string | null>(null);
 
   // DOCUMENT OWNERSHIP: the shipment's warehouse is READ-ONLY. Its display
   // name is derived from the catalog entry of the id the document owns, so it
@@ -780,19 +753,48 @@ export function Paso1({
     });
   }
 
+  const unresolvedProduct =
+    normalizeShipmentProducts(embarque.productos, catalogoProductos) === null;
   const canContinue =
     embarque.folio.trim() &&
     embarque.cliente.trim() &&
     embarque.evidencePhotos.invoice &&
-    normalizeShipmentProducts(embarque.productos, catalogoProductos) !== null;
+    !unresolvedProduct;
+
+  // The operator must know WHAT is missing: a disabled button with no
+  // explanation is indistinguishable from a broken screen.
+  const missingRequirements: string[] = [];
+  if (!embarque.folio.trim()) missingRequirements.push("folio");
+  if (!embarque.cliente.trim()) missingRequirements.push("cliente");
+  if (!embarque.evidencePhotos.invoice) missingRequirements.push("factura");
+  if (unresolvedProduct) missingRequirements.push("producto sin resolver");
 
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    try {
-      await Promise.all([runOcr(file, "cfdi"), onInvoiceUpload(file)]);
-    } catch {
-      // error handled by hook
+    setUploadError(null);
+    // The OCR is an AUXILIARY convenience: it extracts the invoice fields,
+    // but it must never cancel the mandatory evidence upload. Both run
+    // independently and each one reports its own failure.
+    const [uploadResult, ocrResult] = await Promise.allSettled([
+      onInvoiceUpload(file),
+      runOcr(file, "cfdi"),
+    ]);
+    if (uploadResult.status === "rejected") {
+      console.error("Shipment invoice upload failed:", uploadResult.reason);
+      // The upload service rejects an invalid file with a message the
+      // operator can act on, so the reason is shown instead of a generic
+      // apology.
+      setUploadError(
+        uploadResult.reason instanceof Error
+          ? uploadResult.reason.message
+          : "No se pudo cargar la factura. Intentá de nuevo.",
+      );
+    }
+    if (ocrResult.status === "rejected") {
+      // The OCR hook owns its own error state, which is rendered next to the
+      // upload button. The upload already ran, so the evidence is not lost.
+      console.error("Shipment invoice OCR failed:", ocrResult.reason);
     }
   };
 
@@ -824,6 +826,15 @@ export function Paso1({
             style={{ fontFamily: "'Inter', sans-serif" }}
           >
             Error: {error}
+          </div>
+        )}
+        {uploadError && (
+          <div
+            role="alert"
+            className="bg-[#fce9e7] border border-[#f5c6c2] rounded-[10px] px-3 py-2 mb-3 text-[12px] text-[#c0392b]"
+            style={{ fontFamily: "'Inter', sans-serif" }}
+          >
+            {uploadError}
           </div>
         )}
         {result && (
@@ -1023,7 +1034,7 @@ export function Paso1({
                             nombre,
                             ...(cat
                               ? {
-                                  unidad: cat.unidad === "kg" ? "piezas" : cat.unidad,
+                                  unidad: normalizeShipmentUnit(cat.unidad),
                                 }
                               : {}),
                             ...(conversion
@@ -1191,38 +1202,49 @@ export function Paso1({
         )}
       </SectionCard>
 
-      <div className="flex justify-end gap-3">
-        <Btn
-          variant="primary"
-          onClick={() => {
-            const withTarimas = {
-              ...embarque,
-              productos: embarque.productos.map((p) => {
-                const auto = calcTarimasAuto(p, catalogoConversiones);
-                return auto !== null && p.tarimasDeclaradas === 0
-                  ? { ...p, tarimasDeclaradas: auto }
-                  : p;
-              }),
-            };
-            onChange(withTarimas);
-            onNext();
-          }}
-          disabled={!canContinue}
-        >
-          Continuar a carga de mercancía
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+      <div className="flex flex-col items-end gap-2">
+        <div className="flex justify-end gap-3">
+          <Btn
+            variant="primary"
+            onClick={() => {
+              const withTarimas = {
+                ...embarque,
+                productos: embarque.productos.map((p) => {
+                  const auto = calcTarimasAuto(p, catalogoConversiones);
+                  return auto !== null && p.tarimasDeclaradas === 0
+                    ? { ...p, tarimasDeclaradas: auto }
+                    : p;
+                }),
+              };
+              onChange(withTarimas);
+              onNext();
+            }}
+            disabled={!canContinue}
           >
-            <polyline points="9 18 15 12 9 6" />
-          </svg>
-        </Btn>
+            Continuar a carga de mercancía
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </Btn>
+        </div>
+        {!canContinue && missingRequirements.length > 0 && (
+          <p
+            data-testid="shipment-missing-requirements"
+            className="text-right text-[12px] font-semibold text-[#c0392b]"
+            style={{ fontFamily: "'Inter', sans-serif" }}
+          >
+            Para continuar falta: {missingRequirements.join(", ")}.
+          </p>
+        )}
       </div>
     </div>
   );
