@@ -1,10 +1,11 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach } from "vitest";
 import "@testing-library/jest-dom";
 
 const harness = vi.hoisted(() => ({
   getByWarehouse: vi.fn(),
   importInventory: vi.fn(),
+  getWarehouses: vi.fn(),
   warehouseIds: ["wh_tehuacan_1", "wh_tehuacan_2"] as string[],
 }));
 
@@ -23,6 +24,10 @@ vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
     lotesCaducidades: { getByWarehouse: harness.getByWarehouse },
     inventory: { importInventory: harness.importInventory },
+    warehouses: { getAll: harness.getWarehouses },
+    products: { getAll: vi.fn().mockResolvedValue({ data: [] }) },
+    suppliers: { getAll: vi.fn().mockResolvedValue({ data: [] }) },
+    conversions: { getAll: vi.fn().mockResolvedValue({ data: [] }) },
   }),
 }));
 
@@ -43,12 +48,29 @@ function uploadCsv() {
 }
 
 describe("inventory CSV import", () => {
-  it("parses rows without a warehouse column using the selected warehouse", async () => {
-    harness.warehouseIds = ["wh_tehuacan_1", "wh_tehuacan_2"];
+  beforeEach(() => {
+    harness.getWarehouses.mockReset();
+    harness.getWarehouses.mockResolvedValue({ data: [] });
+    harness.getByWarehouse.mockReset();
     harness.getByWarehouse.mockResolvedValue([]);
+    harness.importInventory.mockReset();
+    harness.warehouseIds = ["wh_tehuacan_1", "wh_tehuacan_2"];
+  });
+
+  it("parses rows without a warehouse column using the selected warehouse", async () => {
     renderWithAppProviders(<LotesCaducidades />);
 
     uploadCsv();
+
+    // The destination is the WORKING warehouse and it is never guessed: the
+    // operator chooses it, and the file is parsed against that choice.
+    const select = await screen.findByLabelText("Almacén destino para importación");
+    expect(select).toHaveValue("");
+    expect(
+      screen.getByText("Elegí el almacén de destino para validar las filas del archivo."),
+    ).toBeInTheDocument();
+
+    fireEvent.change(select, { target: { value: WAREHOUSE_IDS.NORTH } });
 
     // Regression: parseInventoryImport was called without warehouseId, so every
     // row failed with "Almacén no especificado" and validRows stayed empty.
@@ -59,16 +81,64 @@ describe("inventory CSV import", () => {
     expect(screen.getByText("CB0301 BEBIDA SABOR COLA 235ML C/24 PZS")).toBeInTheDocument();
   });
 
+  it("never guesses the destination from the membership order", async () => {
+    // Two active warehouses: the working context is ambiguous, so the import
+    // target starts empty. The membership order is NOT the working context:
+    // a global admin used to import the stock of Tehuacan-2 into Alta
+    // Servicios, because the first membership entry was picked silently.
+    harness.getWarehouses.mockResolvedValue({
+      data: [
+        { id: WAREHOUSE_IDS.NORTH, name: "Tehuacan-1", active: true },
+        { id: WAREHOUSE_IDS.SOUTH, name: "Tehuacan-2", active: true },
+      ],
+    });
+
+    renderWithAppProviders(<LotesCaducidades />, { canQuery: true });
+
+    uploadCsv();
+
+    const select = await screen.findByLabelText("Almacén destino para importación");
+    await waitFor(() => {
+      expect(
+        screen.getByText("Elegí el almacén de destino para validar las filas del archivo."),
+      ).toBeInTheDocument();
+    });
+    expect(select).toHaveValue("");
+    expect(select).not.toHaveValue(WAREHOUSE_IDS.NORTH);
+  });
+
+  it("defaults the destination to the unique active working warehouse", async () => {
+    // The catalog publishes exactly ONE active warehouse and the operator may
+    // access it: that is the working context, so it is the import target.
+    harness.getWarehouses.mockResolvedValue({
+      data: [
+        { id: WAREHOUSE_IDS.SOUTH, name: "Tehuacan-2", active: true },
+        { id: WAREHOUSE_IDS.NORTH, name: "Tehuacan-1", active: false },
+      ],
+    });
+
+    renderWithAppProviders(<LotesCaducidades />, { canQuery: true });
+
+    uploadCsv();
+
+    const select = await screen.findByLabelText("Almacén destino para importación");
+    await waitFor(() => {
+      expect(select).toHaveValue(WAREHOUSE_IDS.SOUTH);
+    });
+  });
+
   it("re-parses the stored file when the destination warehouse changes", async () => {
-    harness.warehouseIds = ["wh_tehuacan_1", "wh_tehuacan_2"];
-    harness.getByWarehouse.mockResolvedValue([]);
     renderWithAppProviders(<LotesCaducidades />);
 
     uploadCsv();
-    await screen.findByText(/2 filas válidas/);
+    await screen.findByText("Elegí el almacén de destino para validar las filas del archivo.");
 
     const select = screen.getByLabelText("Almacén destino para importación");
-    expect(select).toHaveValue(WAREHOUSE_IDS.NORTH);
+    fireEvent.change(select, { target: { value: WAREHOUSE_IDS.NORTH } });
+
+    await waitFor(() => {
+      expect(screen.getAllByText(WAREHOUSE_IDS.NORTH)).toHaveLength(2);
+    });
 
     fireEvent.change(select, { target: { value: WAREHOUSE_IDS.SOUTH } });
 

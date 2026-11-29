@@ -14,6 +14,7 @@ import { createFirestoreServices } from "@/services/firestore";
 import { useAuthorization, isPermissionDenied } from "@/hooks/useAuthorization";
 import { useWarehouseScope } from "@/hooks/useWarehouseScope";
 import { useUIContext } from "@/context";
+import { defaultWorkingWarehouseId } from "@/context/CatalogosContext";
 import { InventoryGridTab } from "@/components/inventario/InventoryGridTab";
 import { WarehouseSelector } from "@/components/inventario/WarehouseSelector";
 import type { LotCaducidadDoc } from "@/services/firestore/types";
@@ -96,7 +97,7 @@ export default function LotesCaducidades() {
   // New Architecture Hooks
   // ============================================
   const { user, canQuery } = useAuthorization();
-  const { accessibleWarehouseIds, warehouseScopeKey, primaryWarehouseId } = useWarehouseScope();
+  const { accessibleWarehouseIds, warehouseScopeKey, catalogWarehouseIds } = useWarehouseScope();
   const { closeSidebarOnMobile } = useUIContext();
 
   // The selector lives at screen level so it is visible on both tabs.
@@ -115,11 +116,17 @@ export default function LotesCaducidades() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedWarehouse, scopedSelection, warehouseScopeKey]);
 
-  // Single warehouse id used as the default target of the inventory import.
-  // The import target is a warehouse the operator may work in. There is NO
-  // fallback: without an accessible warehouse there is no honest import
-  // target, and Tehuacan-1 must never receive another site's stock.
-  const importDefaultWarehouseId = primaryWarehouseId ?? "";
+  // Default target of the inventory import: the WORKING warehouse.
+  //
+  // The default is only set when the working context is unambiguous - exactly
+  // one active catalog warehouse the operator may access. With several active
+  // warehouses there is no honest default and the operator must choose: the
+  // permission record never decides where the stock lands, and neither does
+  // the membership order.
+  const importDefaultWarehouseId = useMemo(
+    () => defaultWorkingWarehouseId(catalogWarehouseIds, accessibleWarehouseIds),
+    [catalogWarehouseIds, accessibleWarehouseIds],
+  );
 
   const scopeLabel =
     selectedWarehouse === "all"
@@ -346,10 +353,13 @@ export default function LotesCaducidades() {
       return;
     }
     if (!importPreview || !fsServices || !user) return;
-    // No accessible warehouse: there is no target to write into.
+    // No target to write into: either the operator has no accessible
+    // warehouse, or the working context is ambiguous and nobody chose.
     if (!importWarehouseId) {
       setImportError(
-        "No tenés almacenes disponibles para importar el inventario. Asigná un almacén o activá uno en Configuración.",
+        accessibleWarehouseIds.length === 0
+          ? "No tenés almacenes disponibles para importar el inventario. Asigná un almacén o activá uno en Configuración."
+          : "Elegí el almacén de destino antes de importar el inventario.",
       );
       return;
     }
@@ -587,8 +597,9 @@ export default function LotesCaducidades() {
             <div>
               <h2 className="font-bold text-[#16343f]">Vista previa: {importFileName}</h2>
               <p className="text-sm text-[#607078]">
-                {importPreview.validRows.length} filas válidas · {importPreview.errors.length} con
-                error
+                {importWarehouseId
+                  ? `${importPreview.validRows.length} filas válidas · ${importPreview.errors.length} con error`
+                  : "Elegí el almacén de destino para validar las filas del archivo."}
               </p>
             </div>
             <div className="flex gap-2">
@@ -620,7 +631,7 @@ export default function LotesCaducidades() {
               {importError}
             </p>
           )}
-          {importPreview.errors.length > 0 && (
+          {importWarehouseId && importPreview.errors.length > 0 && (
             <ul className="text-sm text-[#b91c1c] max-h-24 overflow-auto">
               {importPreview.errors.slice(0, 20).map((error) => (
                 <li key={error.rowNumber}>
@@ -756,6 +767,9 @@ export default function LotesCaducidades() {
             >
               {accessibleWarehouseIds.length === 0 && (
                 <option value="">Sin almacenes disponibles</option>
+              )}
+              {accessibleWarehouseIds.length > 0 && !importWarehouseId && (
+                <option value="">Elegí el almacén de destino</option>
               )}
               {accessibleWarehouseIds.map((warehouseId) => (
                 <option key={warehouseId} value={warehouseId}>
