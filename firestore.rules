@@ -673,7 +673,12 @@ service cloud.firestore {
               'evidencia', 'paso', 'fechaProgramada', 'updatedAt'
             ])) ||
            (hasOnlyChanged(['status', 'lines', 'updatedAt']) &&
-             (resource.data.status == 'PROGRAMMED' && request.resource.data.status == 'IN_PROGRESS')));
+             (resource.data.status == 'PROGRAMMED' && request.resource.data.status == 'IN_PROGRESS')) ||
+           (resource.data.status == 'IN_PROGRESS' && request.resource.data.status == 'IN_PROGRESS' &&
+            hasOnlyChanged([
+              'folio', 'cliente', 'lines', 'tarimasEscaneadas',
+              'evidencePhotos', 'paso', 'fechaProgramada', 'updatedAt'
+            ])));
         allow delete: if isOrgAdmin(orgId);
       }
 

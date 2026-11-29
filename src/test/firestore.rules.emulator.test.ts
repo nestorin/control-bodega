@@ -1147,6 +1147,111 @@ describe("Firestore security rules (emulator)", () => {
     );
   });
 
+  rulesTest("allows an in-progress shipment to keep being worked on", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), `organizations/${orgId}/shipments/shipment-in-progress`),
+        {
+          id: "shipment-in-progress",
+          organizationId: orgId,
+          warehouseId: wh1,
+          status: "IN_PROGRESS",
+          lines: [{ productId: "CB0301", quantity: 1, unit: "pallet", palletsScanned: [] }],
+          paso: 2,
+        },
+      );
+    });
+
+    const db = testEnv.authenticatedContext("operator-1").firestore();
+    await assertSucceeds(
+      updateDoc(doc(db, `organizations/${orgId}/shipments/shipment-in-progress`), {
+        lines: [
+          {
+            productId: "CB0301",
+            quantity: 1,
+            unit: "pallet",
+            palletsScanned: ["TQR-zwecewem-001"],
+          },
+        ],
+        paso: 3,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  rulesTest("denies an in-progress shipment from changing its warehouse ownership", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), `organizations/${orgId}/shipments/shipment-in-progress`),
+        {
+          id: "shipment-in-progress",
+          organizationId: orgId,
+          warehouseId: wh1,
+          status: "IN_PROGRESS",
+          lines: [],
+          paso: 2,
+        },
+      );
+    });
+
+    const db = testEnv.authenticatedContext("operator-1").firestore();
+    await assertFails(
+      updateDoc(doc(db, `organizations/${orgId}/shipments/shipment-in-progress`), {
+        warehouseId: wh2,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  rulesTest("denies an in-progress shipment from changing its display name", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), `organizations/${orgId}/shipments/shipment-in-progress`),
+        {
+          id: "shipment-in-progress",
+          organizationId: orgId,
+          warehouseId: wh1,
+          status: "IN_PROGRESS",
+          lines: [],
+          bodega: "Tehuacan-1",
+          paso: 2,
+        },
+      );
+    });
+
+    const db = testEnv.authenticatedContext("operator-1").firestore();
+    await assertFails(
+      updateDoc(doc(db, `organizations/${orgId}/shipments/shipment-in-progress`), {
+        bodega: "Tehuacan-2",
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
+  rulesTest("denies an in-progress shipment from changing its status", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), `organizations/${orgId}/shipments/shipment-in-progress`),
+        {
+          id: "shipment-in-progress",
+          organizationId: orgId,
+          warehouseId: wh1,
+          status: "IN_PROGRESS",
+          lines: [],
+          paso: 2,
+        },
+      );
+    });
+
+    const db = testEnv.authenticatedContext("operator-1").firestore();
+    await assertFails(
+      updateDoc(doc(db, `organizations/${orgId}/shipments/shipment-in-progress`), {
+        status: "COMPLETED",
+        updatedAt: serverTimestamp(),
+      }),
+    );
+  });
+
   rulesTest("accepts legacy scalar warehouse membership aliases for shipment create", async () => {
     await testEnv!.withSecurityRulesDisabled(async (context) => {
       await setDoc(doc(context.firestore(), `organizations/${orgId}/users/legacy-create`), {
