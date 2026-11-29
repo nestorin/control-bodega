@@ -11,7 +11,13 @@ const { createReception } = vi.hoisted(() => ({
 }));
 
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ user: { uid: "user-1" }, canQuery: true }),
+  useAuthorization: () => ({
+    user: { uid: "user-1" },
+    canQuery: true,
+    // The membership grants access to one warehouse. It does NOT decide the
+    // write target: the operator picks the working warehouse explicitly.
+    warehouseIds: ["wh_tehuacan_1"],
+  }),
 }));
 
 vi.mock("@/hooks/useOcr", () => ({
@@ -87,10 +93,13 @@ describe("NuevaRecepcionStep1 resume behavior", () => {
     );
 
     await waitFor(() => expect(screen.getByRole("button", { name: "Continuar" })).toBeEnabled());
+    fireEvent.change(screen.getByLabelText("Almacén destino"), {
+      target: { value: "wh_tehuacan_1" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
     await waitFor(() => expect(createReception).toHaveBeenCalledTimes(1));
     expect(onContinue).toHaveBeenCalledWith(
-      expect.objectContaining({ receptionId: "reception-1" }),
+      expect.objectContaining({ receptionId: "reception-1", warehouseId: "wh_tehuacan_1" }),
     );
     firstMount.unmount();
 
@@ -105,6 +114,7 @@ describe("NuevaRecepcionStep1 resume behavior", () => {
           proveedor: "Proveedor Norte",
           proveedorLogistico: "Transportes",
           receptionId: "reception-1",
+          warehouseId: "wh_tehuacan_1",
           productos: [],
           conversionesTabla: [],
         }}
@@ -118,6 +128,7 @@ describe("NuevaRecepcionStep1 resume behavior", () => {
           tarimas: 2,
           proveedor: "Proveedor Norte",
           proveedorLogistico: "Transportes",
+          warehouseId: "wh_tehuacan_1",
         },
       },
     );
@@ -126,6 +137,10 @@ describe("NuevaRecepcionStep1 resume behavior", () => {
     expect(screen.getByRole("combobox", { name: "Proveedor logístico" })).toHaveValue(
       "Transportes",
     );
+    // The reception that already exists owns its warehouse: the selection is
+    // pinned to it and cannot be moved from this screen.
+    expect(screen.getByLabelText("Almacén destino")).toHaveValue("wh_tehuacan_1");
+    expect(screen.getByLabelText("Almacén destino")).toBeDisabled();
     fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
 
     expect(createReception).toHaveBeenCalledTimes(1);
@@ -134,6 +149,7 @@ describe("NuevaRecepcionStep1 resume behavior", () => {
         receptionId: "reception-1",
         ocFolio: "OC-1",
         tarimas: "2",
+        warehouseId: "wh_tehuacan_1",
       }),
     );
     resumed.unmount();

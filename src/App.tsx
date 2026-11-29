@@ -714,8 +714,6 @@ function AppLayout() {
     });
   }
 
-  const almacenActivo = catalogoAlmacenes.find((a) => a.activo);
-
   const handleActivarAlmacen = (almacenId: string) => {
     setCatalogoAlmacenes((prev) => prev.map((a) => ({ ...a, activo: a.id === almacenId })));
     inicializarInventarioAlmacen(almacenId);
@@ -1363,11 +1361,18 @@ function AppLayout() {
                   console.error("Reception session requires a stable receptionId");
                   return;
                 }
+                // The reception owns its warehouse. The session and the
+                // in-app reception follow the document, never the permission
+                // record and never a hardcoded default.
+                if (!data.warehouseId) {
+                  console.error("Reception session requires the warehouse of the saved reception");
+                  return;
+                }
                 receptionSession.startSession(
                   {
                     receptionId: data.recepcionId,
                     folio: data.folio,
-                    warehouseId: profile?.warehouseId || "wh_tehuacan_1",
+                    warehouseId: data.warehouseId,
                     provider: data.proveedor,
                     logisticsProvider: data.proveedorLogistico,
                     productIds: (data.productos ?? [])
@@ -1382,7 +1387,7 @@ function AppLayout() {
                   tarimas: data.tarimas,
                   proveedor: data.proveedor,
                   proveedorLogistico: data.proveedorLogistico,
-                  warehouseId: profile?.warehouseId || "wh_tehuacan_1",
+                  warehouseId: data.warehouseId,
                   receptionId: data.recepcionId,
                   productos: appReception.lineas,
                   fechaRecepcion: data.fechaRecepcion,

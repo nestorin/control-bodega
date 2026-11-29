@@ -295,7 +295,6 @@ export default function ImpresionEtiquetas() {
     catalogoConversiones,
     catalogosLoading,
     catalogosError,
-    getAlmacenActivo,
   } = useCatalogos();
 
   const { closeSidebarOnMobile, isMobile } = useUIContext();

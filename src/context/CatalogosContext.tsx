@@ -93,6 +93,58 @@ function catalogosReducer(state: CatalogosState, action: CatalogosAction): Catal
 }
 
 // ============================================
+// Working warehouse resolution
+// ============================================
+
+/**
+ * The working warehouse is the ONLY active warehouse.
+ *
+ * Production can publish more than one warehouse with `active: true`, so in
+ * that case there is NO single working warehouse: picking the first one would
+ * be an alphabetical accident and the operator would be told the wrong place.
+ * The caller must ask the operator instead.
+ */
+export function resolveWorkingWarehouse<T extends { id: string; activo?: boolean }>(
+  warehouses: readonly T[],
+): T | undefined {
+  const active = warehouses.filter((warehouse) => warehouse.activo === true);
+  return active.length === 1 ? active[0] : undefined;
+}
+
+/**
+ * The warehouses the operator may work in: the accessible scope (membership
+ * INTERSECT active catalog), with the catalog name when it is known.
+ *
+ * A warehouse outside the scope is never offered: the scope is the
+ * operational gate, not a preference.
+ */
+export function buildWorkingWarehouseOptions(
+  accessibleWarehouseIds: readonly string[],
+  catalogNames: ReadonlyMap<string, string>,
+): Array<{ value: string; label: string }> {
+  return accessibleWarehouseIds.map((id) => ({
+    value: id,
+    label: catalogNames.get(id) ?? id,
+  }));
+}
+
+/**
+ * The default working warehouse of a selection.
+ *
+ * Only a UNIQUE active warehouse can be the default. When several are active
+ * there is no unambiguous answer, so the selection starts empty and the
+ * operator has to choose.
+ */
+export function defaultWorkingWarehouseId(
+  activeWarehouseIds: readonly string[],
+  accessibleWarehouseIds: readonly string[],
+): string {
+  if (activeWarehouseIds.length !== 1) return "";
+  const [onlyActive] = activeWarehouseIds;
+  return accessibleWarehouseIds.includes(onlyActive) ? onlyActive : "";
+}
+
+// ============================================
 // Context & Provider
 // ============================================
 
@@ -105,6 +157,8 @@ interface CatalogosContextValue extends CatalogosState {
   getConversion: (id: string) => Conversion | undefined;
   getAlmacen: (id: string) => Almacen | undefined;
   getAlmacenActivo: () => Almacen | undefined;
+  /** Every warehouse published as active: the working context candidates. */
+  getActiveWarehouses: () => Almacen[];
 }
 
 const CatalogosContext = createContext<CatalogosContextValue | null>(null);
@@ -265,8 +319,18 @@ export function CatalogosProvider({ children, canQuery }: CatalogosProviderProps
     [state.catalogoAlmacenes],
   );
 
+  /**
+   * The working warehouse is the ONLY active warehouse.
+   *
+   * With several active warehouses there is no single working warehouse: the
+   * ambiguity is exposed instead of resolved by accident.
+   */
   const getAlmacenActivo = useCallback(() => {
-    return state.catalogoAlmacenes.find((a) => a.activo);
+    return resolveWorkingWarehouse(state.catalogoAlmacenes);
+  }, [state.catalogoAlmacenes]);
+
+  const getActiveWarehouses = useCallback(() => {
+    return state.catalogoAlmacenes.filter((a) => a.activo === true);
   }, [state.catalogoAlmacenes]);
 
   const value = useMemo<CatalogosContextValue>(
@@ -279,6 +343,7 @@ export function CatalogosProvider({ children, canQuery }: CatalogosProviderProps
       getConversion,
       getAlmacen,
       getAlmacenActivo,
+      getActiveWarehouses,
     }),
     [
       state,
@@ -289,6 +354,7 @@ export function CatalogosProvider({ children, canQuery }: CatalogosProviderProps
       getConversion,
       getAlmacen,
       getAlmacenActivo,
+      getActiveWarehouses,
     ],
   );
 

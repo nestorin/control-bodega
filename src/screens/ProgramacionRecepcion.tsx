@@ -14,7 +14,7 @@ import {
 import { validateReceptionLine } from "@/services/domain/validation";
 import type { ReceptionLineState } from "@/types/domain";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { WAREHOUSE_IDS } from "@/config/warehouses";
+import { useWorkingWarehouseSelection } from "@/hooks/useWorkingWarehouseSelection";
 import { CANONICAL_SUPPLIER_SEED, mergeSupplierCatalog } from "@/config/supplierCatalog";
 import { buildTarimaQR } from "@/types/qrcode";
 import { generateReceptionQrPngs } from "@/services/receptionQr";
@@ -425,6 +425,8 @@ interface Props {
   onBack: () => void;
   onFinish: (data: {
     recepcionId: string;
+    /** The warehouse that owns the reception. */
+    warehouseId: string;
     folio: string;
     proveedor: string;
     proveedorLogistico: string;
@@ -531,12 +533,22 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
     : null;
 
   // Firestore
-  const { user, profile, canQuery } = useAuthorization();
+  const { user, canQuery } = useAuthorization();
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_RECEPCIONES") && !!db && canQuery;
   const [fsServices, setFsServices] = useState<ReturnType<typeof createFirestoreServices> | null>(
     null,
   );
   const [firestoreReady, setFirestoreReady] = useState(false);
+
+  // Working context: the warehouse the operator is working in right now. It is
+  // chosen by the operator and never inherited from the permission record.
+  const workingWarehouse = useWorkingWarehouseSelection();
+  const selectedWarehouseLabel = useMemo(
+    () =>
+      workingWarehouse.options.find((option) => option.value === workingWarehouse.warehouseId)
+        ?.label ?? "",
+    [workingWarehouse.options, workingWarehouse.warehouseId],
+  );
 
   // Estados UI
   const [showNoOCNotice, setShowNoOCNotice] = useState(false);
@@ -544,6 +556,7 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
   const [saved, setSaved] = useState(false);
   const [isEditingSavedReception, setIsEditingSavedReception] = useState(false);
   const [savedReceptionId, setSavedReceptionId] = useState<string | null>(null);
+  const [savedReceptionWarehouseId, setSavedReceptionWarehouseId] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
 
   // Códigos QR generados
@@ -908,6 +921,12 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
     if (!proveedor.trim()) missing.push("Proveedor");
     if (!proveedorLogistico.trim()) missing.push("Proveedor Logístico");
     if (productos.length === 0) missing.push("Al menos un producto");
+    // The working warehouse is the target of the reception. Without it there
+    // is no honest document to create: no permission record and no hardcoded
+    // default may decide where the stock lands.
+    if (!workingWarehouse.warehouseId) {
+      missing.push("Elegí el almacén donde vas a trabajar antes de guardar la recepción.");
+    }
 
     if (missing.length > 0) {
       setNotices(missing);
@@ -970,7 +989,7 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
             importe: line.importe,
             estadoMatch: line.estadoMatch,
           })),
-          warehouseId: profile?.warehouseId || WAREHOUSE_IDS.NORTH,
+          warehouseId: workingWarehouse.warehouseId,
           supplierId: catalogos.proveedores.find((item) => item.nombre === proveedor)?.id,
           supplierName: proveedor,
           logisticsProvider: proveedorLogistico,
@@ -1007,6 +1026,9 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
                   operationId,
                 );
           receptionId = reception.id;
+          // The persisted document owns the reception: its warehouse is the
+          // source of truth for every later operation on it.
+          setSavedReceptionWarehouseId(reception.warehouseId || null);
           if (showCodes && !reception.plannedPallets?.length)
             throw new Error("El servidor no devolvió el plan canónico de tarimas");
           const canonicalPlan = reception.plannedPallets ?? [];
@@ -1528,6 +1550,7 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
   function handleContinuarRecepcion() {
     onFinish({
       recepcionId: savedReceptionId || `temp-${Date.now()}`,
+      warehouseId: savedReceptionWarehouseId || workingWarehouse.warehouseId,
       folio,
       proveedor,
       proveedorLogistico,
@@ -2219,7 +2242,7 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
 
           {/* Info cabecera */}
           <div className="bg-[#e7f0f2] rounded-[12px] p-4 w-full">
-            <div className="grid grid-cols-2 md:grid-cols-4 gap-3 text-sm">
+            <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 text-sm">
               <div>
                 <p className="text-[#607078]" style={{ fontFamily: "'Inter', sans-serif" }}>
                   Folio
@@ -2264,7 +2287,54 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
                   {proveedorLogistico}
                 </p>
               </div>
+              <div>
+                <p className="text-[#607078]" style={{ fontFamily: "'Inter', sans-serif" }}>
+                  Almacén destino
+                </p>
+                <p
+                  className="font-bold text-[#172126] truncate"
+                  style={{ fontFamily: "'Inter', sans-serif" }}
+                >
+                  {selectedWarehouseLabel || "Sin seleccionar"}
+                </p>
+              </div>
             </div>
+          </div>
+
+          {/* Working context: where this reception is going */}
+          <div className="flex flex-col gap-2 w-full">
+            <label
+              className="text-[12px] font-bold text-[#607078] uppercase tracking-wide"
+              htmlFor="programming-review-warehouse"
+              style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
+            >
+              Almacén destino
+            </label>
+            <Select
+              id="programming-review-warehouse"
+              name="warehouse"
+              value={workingWarehouse.warehouseId}
+              onChange={workingWarehouse.setWarehouseId}
+              options={workingWarehouse.options}
+              placeholder="Seleccionar almacén"
+            />
+            {workingWarehouse.hasAmbiguousActiveWarehouses && (
+              <p
+                className="text-[12px] text-[#9a6b00]"
+                style={{ fontFamily: "'Inter', sans-serif" }}
+              >
+                Hay {workingWarehouse.activeWarehouseIds.length} almacenes marcados como activos.
+                Elegí en cuál vas a trabajar.
+              </p>
+            )}
+            {workingWarehouse.options.length === 0 && (
+              <p
+                className="text-[12px] text-[#9a6b00]"
+                style={{ fontFamily: "'Inter', sans-serif" }}
+              >
+                No tenés almacenes disponibles para trabajar.
+              </p>
+            )}
           </div>
 
           {/* Proveedores */}

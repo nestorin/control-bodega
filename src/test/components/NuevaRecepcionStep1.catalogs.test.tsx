@@ -7,7 +7,13 @@ import { InventoryProvider } from "@/context/InventoryContext";
 import { UIProvider } from "@/context/UIContext";
 
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ user: null, canQuery: false }),
+  useAuthorization: () => ({
+    user: null,
+    canQuery: false,
+    // The membership grants access to one warehouse. It does NOT decide the
+    // write target: the operator picks the working warehouse explicitly.
+    warehouseIds: ["wh_tehuacan_1"],
+  }),
 }));
 
 vi.mock("@/hooks/useOcr", () => ({
@@ -142,11 +148,18 @@ describe("NuevaRecepcionStep1 catalog loading contract", () => {
     fireEvent.click(screen.getByRole("button", { name: "No tengo OC" }));
     expect(screen.getByText(/Sin OC, la recepción se registrará sin folio/)).toBeInTheDocument();
 
+    // The working warehouse is the target of the reception: the operator
+    // chooses it, the membership never decides it.
+    fireEvent.change(screen.getByLabelText("Almacén destino"), {
+      target: { value: "wh_tehuacan_1" },
+    });
+
     fireEvent.click(screen.getByRole("button", { name: /Continuar/i }));
     expect(onContinue).toHaveBeenCalledWith(
       expect.objectContaining({
         hasOC: false,
         proveedor: "Proveedor Norte",
+        warehouseId: "wh_tehuacan_1",
       }),
     );
   });

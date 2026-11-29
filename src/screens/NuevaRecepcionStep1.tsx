@@ -21,7 +21,7 @@ import {
   mapReceptionFormToPersistence,
 } from "@/services/receptionMappers";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { WAREHOUSE_IDS } from "@/config/warehouses";
+import { useWorkingWarehouseSelection } from "@/hooks/useWorkingWarehouseSelection";
 import {
   ReceptionSubmission,
   type ReceptionSubmissionStatus,
@@ -69,6 +69,8 @@ interface Props {
     proveedor: string;
     proveedorLogistico: string;
     receptionId?: string;
+    /** The warehouse the reception belongs to. */
+    warehouseId?: string;
     productos?: Array<{
       productId: string | null;
       codigo: string | null;
@@ -98,6 +100,8 @@ interface Props {
     proveedor: string;
     proveedorLogistico: string;
     receptionId?: string;
+    /** The warehouse the reception belongs to. */
+    warehouseId?: string;
     conversionesTabla?: Array<{
       producto: string;
       productId?: string | null;
@@ -160,7 +164,6 @@ function NuevaRecepcionStep1Form({
     catalogoConversiones,
     catalogosLoading,
     catalogosError,
-    getAlmacenActivo,
   } = useCatalogos();
 
   const { closeSidebarOnMobile, isMobile } = useUIContext();
@@ -169,6 +172,17 @@ function NuevaRecepcionStep1Form({
   // Legacy Props Fallback (for migration period)
   // ============================================
   const currentReception = ctxCurrentReception;
+
+  // Working context: the warehouse the operator is working in right now. It is
+  // chosen by the operator and never inherited from the permission record.
+  // A reception that already exists owns its warehouse: the selection is
+  // pinned to it.
+  const workingWarehouse = useWorkingWarehouseSelection(
+    initialData?.receptionId
+      ? (initialData.warehouseId ?? currentReception?.warehouseId ?? undefined)
+      : undefined,
+  );
+
   const onBackLegacy = onBack ?? (() => navigate("home"));
   const onContinueLegacy =
     onContinue ??
@@ -181,6 +195,8 @@ function NuevaRecepcionStep1Form({
         proveedor: data.proveedor,
         proveedorLogistico: data.proveedorLogistico,
         receptionId: data.receptionId,
+        // The reception owns its warehouse: the capture flow targets it.
+        warehouseId: data.warehouseId || currentReception?.warehouseId,
         productos: (data.productos ?? []).map((product) => ({
           ...product,
           precio: 0,
@@ -383,6 +399,13 @@ function NuevaRecepcionStep1Form({
       setSubmissionError("Selecciona una orden de compra antes de continuar.");
       return;
     }
+    // The reception belongs to a warehouse. Without a working warehouse there
+    // is no honest document to create: no permission record and no hardcoded
+    // default may decide where the stock lands.
+    if (!workingWarehouse.warehouseId) {
+      setSubmissionError("Elegí el almacén donde vas a trabajar antes de guardar la recepción.");
+      return;
+    }
     setSubmissionError(null);
     const matchedProducts = matchProducts();
     // Calcular conversiones y stickers antes de continuar
@@ -398,6 +421,7 @@ function NuevaRecepcionStep1Form({
       tarimas: tarimasFinal,
       proveedor,
       proveedorLogistico,
+      warehouseId: workingWarehouse.warehouseId,
       productos: matchedProducts,
       conversionesTabla: tablaConversiones,
     };
@@ -416,7 +440,7 @@ function NuevaRecepcionStep1Form({
       const operationId = getOperationId();
       const supplierId =
         catalogosLegacy.proveedores.find((p) => p.nombre === proveedor)?.id || "prov_norte";
-      const warehouseId = WAREHOUSE_IDS.NORTH;
+      const warehouseId = workingWarehouse.warehouseId;
       try {
         if (!user) {
           throw new Error("Authenticated user required to create a reception");
@@ -623,6 +647,41 @@ function NuevaRecepcionStep1Form({
           )}
 
           <div className="flex flex-col gap-3 md:gap-4 w-full">
+            <div className="flex flex-col gap-2 md:gap-3 w-full">
+              <label
+                htmlFor="reception-warehouse"
+                className="font-bold text-[#607078] text-sm md:text-base"
+                style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
+              >
+                Almacén destino
+              </label>
+              <Select
+                value={workingWarehouse.warehouseId}
+                onChange={workingWarehouse.setWarehouseId}
+                options={workingWarehouse.options}
+                placeholder="Seleccionar almacén"
+                id="reception-warehouse"
+                name="warehouse"
+                disabled={workingWarehouse.isLocked}
+              />
+              {workingWarehouse.hasAmbiguousActiveWarehouses && (
+                <p
+                  className="text-[#8e592e] text-xs md:text-[13px]"
+                  style={{ fontFamily: "'Inter', sans-serif" }}
+                >
+                  Hay {workingWarehouse.activeWarehouseIds.length} almacenes marcados como activos.
+                  Elegí en cuál vas a trabajar.
+                </p>
+              )}
+              {workingWarehouse.options.length === 0 && (
+                <p
+                  className="text-[#8e592e] text-xs md:text-[13px]"
+                  style={{ fontFamily: "'Inter', sans-serif" }}
+                >
+                  No tenés almacenes disponibles para trabajar.
+                </p>
+              )}
+            </div>
             <div className="flex flex-col gap-2 md:gap-3 w-full">
               <label
                 htmlFor="reception-supplier"

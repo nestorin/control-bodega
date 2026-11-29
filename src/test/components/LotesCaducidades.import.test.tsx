@@ -2,7 +2,11 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import "@testing-library/jest-dom";
 
-const getByWarehouse = vi.hoisted(() => vi.fn());
+const harness = vi.hoisted(() => ({
+  getByWarehouse: vi.fn(),
+  importInventory: vi.fn(),
+  warehouseIds: ["wh_tehuacan_1", "wh_tehuacan_2"] as string[],
+}));
 
 vi.mock("@/config/featureFlags", () => ({ isFeatureEnabled: () => true }));
 vi.mock("@/lib/firebase", () => ({ db: {} }));
@@ -11,14 +15,14 @@ vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({
     user: { uid: "user-1" },
     canQuery: true,
-    warehouseIds: ["wh_tehuacan_1", "wh_tehuacan_2"],
+    warehouseIds: harness.warehouseIds,
   }),
   isPermissionDenied: () => false,
 }));
 vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
-    lotesCaducidades: { getByWarehouse },
-    inventory: { importInventory: vi.fn() },
+    lotesCaducidades: { getByWarehouse: harness.getByWarehouse },
+    inventory: { importInventory: harness.importInventory },
   }),
 }));
 
@@ -40,7 +44,8 @@ function uploadCsv() {
 
 describe("inventory CSV import", () => {
   it("parses rows without a warehouse column using the selected warehouse", async () => {
-    getByWarehouse.mockResolvedValue([]);
+    harness.warehouseIds = ["wh_tehuacan_1", "wh_tehuacan_2"];
+    harness.getByWarehouse.mockResolvedValue([]);
     renderWithAppProviders(<LotesCaducidades />);
 
     uploadCsv();
@@ -55,7 +60,8 @@ describe("inventory CSV import", () => {
   });
 
   it("re-parses the stored file when the destination warehouse changes", async () => {
-    getByWarehouse.mockResolvedValue([]);
+    harness.warehouseIds = ["wh_tehuacan_1", "wh_tehuacan_2"];
+    harness.getByWarehouse.mockResolvedValue([]);
     renderWithAppProviders(<LotesCaducidades />);
 
     uploadCsv();
@@ -70,5 +76,28 @@ describe("inventory CSV import", () => {
       expect(screen.getAllByText(WAREHOUSE_IDS.SOUTH)).toHaveLength(2);
     });
     expect(screen.getByText(/2 filas válidas/)).toBeInTheDocument();
+  });
+
+  it("never imports into Tehuacan-1 when the operator has no accessible warehouse", async () => {
+    // The operator has no warehouse to work in: there is no import target.
+    harness.warehouseIds = [];
+    harness.getByWarehouse.mockResolvedValue([]);
+    harness.importInventory.mockReset();
+    renderWithAppProviders(<LotesCaducidades />);
+
+    uploadCsv();
+
+    const select = await screen.findByLabelText("Almacén destino para importación");
+    expect(select).toHaveValue("");
+    expect(screen.getByRole("option", { name: "Sin almacenes disponibles" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Sustituir" }));
+
+    expect(
+      await screen.findByText(
+        "No tenés almacenes disponibles para importar el inventario. Asigná un almacén o activá uno en Configuración.",
+      ),
+    ).toBeInTheDocument();
+    expect(harness.importInventory).not.toHaveBeenCalled();
   });
 });

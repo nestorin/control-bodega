@@ -3,7 +3,14 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import ProgramacionRecepcion from "@/screens/ProgramacionRecepcion";
 
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ user: null, profile: null, canQuery: false }),
+  useAuthorization: () => ({
+    user: null,
+    profile: null,
+    canQuery: false,
+    // The membership grants access to one warehouse. It does NOT decide the
+    // write target: the operator picks the working warehouse explicitly.
+    warehouseIds: ["wh_tehuacan_1"],
+  }),
 }));
 
 vi.mock("@/hooks/useOcr", () => ({
@@ -50,6 +57,11 @@ const catalogsWithoutLogistics = {
   proveedores: catalogs.proveedores.filter((supplier) => supplier.tipo === "mercancia"),
 };
 
+/** The operator says where they are working: the membership never decides it. */
+function selectWorkingWarehouse(warehouseId = "wh_tehuacan_1") {
+  fireEvent.change(screen.getByLabelText("Almacén destino"), { target: { value: warehouseId } });
+}
+
 describe("ProgramacionRecepcion controlled inputs", () => {
   it("uses the manually entered purchase order number as the reception folio", () => {
     render(<ProgramacionRecepcion onBack={vi.fn()} onFinish={vi.fn()} catalogos={catalogs} />);
@@ -68,12 +80,13 @@ describe("ProgramacionRecepcion controlled inputs", () => {
       "name",
       "logisticsSupplier",
     );
-    const selects = screen.getAllByRole("combobox");
     expect(screen.getByRole("option", { name: "Logística Remota" })).toBeInTheDocument();
-    fireEvent.change(selects[1], { target: { value: "Logística Remota" } });
+    fireEvent.change(screen.getByLabelText("Proveedor logístico"), {
+      target: { value: "Logística Remota" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
 
-    expect(screen.getAllByRole("combobox")[1]).toHaveValue("Logística Remota");
+    expect(screen.getByLabelText("Proveedor logístico")).toHaveValue("Logística Remota");
   });
 
   it("does not invent logistics providers when the remote catalog has none", () => {
@@ -103,6 +116,7 @@ describe("ProgramacionRecepcion controlled inputs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /No tengo Orden de Compra/ }));
     fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    selectWorkingWarehouse();
     fireEvent.click(screen.getByRole("button", { name: "Agregar primer producto" }));
     const productInputs = screen.getAllByPlaceholderText("Escribe para buscar...");
     expect(productInputs[0]).toHaveAttribute("name", expect.stringContaining("[name]"));
@@ -121,6 +135,7 @@ describe("ProgramacionRecepcion controlled inputs", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /No tengo Orden de Compra/ }));
     fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    selectWorkingWarehouse();
     fireEvent.click(screen.getByRole("button", { name: "Agregar primer producto" }));
 
     const productInput = screen.getAllByPlaceholderText("Escribe para buscar...")[0];
@@ -156,6 +171,7 @@ describe("ProgramacionRecepcion controlled inputs", () => {
       target: { value: "Logística Remota" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    selectWorkingWarehouse();
     fireEvent.click(screen.getByRole("button", { name: "Agregar primer producto" }));
 
     const productInput = screen.getAllByPlaceholderText("Escribe para buscar...")[0];
@@ -184,6 +200,7 @@ describe("ProgramacionRecepcion controlled inputs", () => {
       target: { value: "Logística Remota" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
+    selectWorkingWarehouse();
     fireEvent.click(screen.getByRole("button", { name: "Agregar primer producto" }));
 
     const productInput = screen.getAllByPlaceholderText("Escribe para buscar...")[0];
@@ -217,6 +234,7 @@ describe("ProgramacionRecepcion controlled inputs", () => {
         target: { value: "Logística Remota" },
       });
       fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
+      selectWorkingWarehouse();
       fireEvent.click(screen.getByRole("button", { name: "Agregar primer producto" }));
 
       const productInput = screen.getAllByPlaceholderText("Escribe para buscar...")[0];

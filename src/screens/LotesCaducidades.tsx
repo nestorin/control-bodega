@@ -17,7 +17,7 @@ import { useUIContext } from "@/context";
 import { InventoryGridTab } from "@/components/inventario/InventoryGridTab";
 import { WarehouseSelector } from "@/components/inventario/WarehouseSelector";
 import type { LotCaducidadDoc } from "@/services/firestore/types";
-import { getWarehouseName, WAREHOUSE_IDS } from "@/config/warehouses";
+import { getWarehouseName } from "@/config/warehouses";
 import {
   buildInventoryImportRows,
   parseInventoryImport,
@@ -116,7 +116,10 @@ export default function LotesCaducidades() {
   }, [selectedWarehouse, scopedSelection, warehouseScopeKey]);
 
   // Single warehouse id used as the default target of the inventory import.
-  const importDefaultWarehouseId = primaryWarehouseId ?? WAREHOUSE_IDS.NORTH;
+  // The import target is a warehouse the operator may work in. There is NO
+  // fallback: without an accessible warehouse there is no honest import
+  // target, and Tehuacan-1 must never receive another site's stock.
+  const importDefaultWarehouseId = primaryWarehouseId ?? "";
 
   const scopeLabel =
     selectedWarehouse === "all"
@@ -343,6 +346,13 @@ export default function LotesCaducidades() {
       return;
     }
     if (!importPreview || !fsServices || !user) return;
+    // No accessible warehouse: there is no target to write into.
+    if (!importWarehouseId) {
+      setImportError(
+        "No tenés almacenes disponibles para importar el inventario. Asigná un almacén o activá uno en Configuración.",
+      );
+      return;
+    }
     const rows = buildInventoryImportRows(importPreview);
     if (!rows.length) return;
     setImporting(true);
@@ -744,8 +754,14 @@ export default function LotesCaducidades() {
               className="px-3 py-2 bg-[#f4f7f8] border border-[#dce4e7] rounded-[10px] text-[12px] focus:border-[#f2b84b] focus:outline-none focus:ring-1 focus:ring-[#f2b84b]"
               style={{ fontFamily: "'Inter',sans-serif", minWidth: "200px" }}
             >
-              <option value={WAREHOUSE_IDS.NORTH}>Tehuacan-1</option>
-              <option value={WAREHOUSE_IDS.SOUTH}>Tehuacan-2</option>
+              {accessibleWarehouseIds.length === 0 && (
+                <option value="">Sin almacenes disponibles</option>
+              )}
+              {accessibleWarehouseIds.map((warehouseId) => (
+                <option key={warehouseId} value={warehouseId}>
+                  {getWarehouseName(warehouseId) ?? warehouseId}
+                </option>
+              ))}
             </select>
           )}
         </div>

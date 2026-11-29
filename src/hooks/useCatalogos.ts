@@ -32,6 +32,8 @@ interface UseCatalogosReturn {
   getConversion: (id: string) => Conversion | undefined;
   getAlmacen: (id: string) => Almacen | undefined;
   getAlmacenActivo: () => Almacen | undefined;
+  /** Every warehouse published as active: the working context candidates. */
+  getActiveWarehouses: () => Almacen[];
 }
 
 // ============================================
@@ -53,6 +55,7 @@ export function useCatalogos(): UseCatalogosReturn {
     getConversion: ctxGetConversion,
     getAlmacen: ctxGetAlmacen,
     getAlmacenActivo: ctxGetAlmacenActivo,
+    getActiveWarehouses: ctxGetActiveWarehouses,
   } = useCatalogosContext();
 
   // Wrap async functions to ensure they return void promise
@@ -83,6 +86,7 @@ export function useCatalogos(): UseCatalogosReturn {
     getConversion: ctxGetConversion,
     getAlmacen: ctxGetAlmacen,
     getAlmacenActivo: ctxGetAlmacenActivo,
+    getActiveWarehouses: ctxGetActiveWarehouses,
   };
 }
 

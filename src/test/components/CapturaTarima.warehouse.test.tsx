@@ -16,6 +16,8 @@
  * The fixture below reproduces that production state exactly: three active
  * warehouses, with the active one DIFFERENT from the reception's warehouse
  * and from the NORTH fallback, so every wrong target is distinguishable.
+ * With three active warehouses there is no single working warehouse: the
+ * catalog now says so instead of picking one alphabetically.
  */
 import { fireEvent, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -109,10 +111,21 @@ const currentReception = {
 };
 
 /** Exposes the working warehouse the catalog resolves, so the test proves the
- *  scenario it reproduces instead of assuming it. */
+ *  scenario it reproduces instead of assuming it.
+ *
+ *  With several active warehouses there is NO single working warehouse: the
+ *  catalog exposes the whole active set and `getAlmacenActivo()` refuses to
+ *  pick one by accident. The probe therefore publishes the active ids. */
 function ActiveWarehouseProbe() {
-  const { getAlmacenActivo } = useCatalogos();
-  return <div data-testid="active-warehouse">{getAlmacenActivo()?.id ?? "none"}</div>;
+  const { getActiveWarehouses, getAlmacenActivo } = useCatalogos();
+  return (
+    <div data-testid="active-warehouse">
+      {getActiveWarehouses()
+        .map((warehouse) => warehouse.id)
+        .join(",")}
+      {getAlmacenActivo() ? "" : "|ambiguous"}
+    </div>
+  );
 }
 
 function renderCaptura(onAumentarInventario = vi.fn()) {
@@ -132,11 +145,15 @@ function renderCaptura(onAumentarInventario = vi.fn()) {
   return { ...result, onAumentarInventario };
 }
 
-/** Waits until the catalog is loaded and the active warehouse is the wrong one. */
+/** Waits until the catalog is loaded and the active set contains the
+ *  warehouse the buggy code used to pick by accident. */
 async function waitForActiveWarehouse() {
-  await waitFor(() =>
-    expect(screen.getByTestId("active-warehouse")).toHaveTextContent(ACTIVE_WAREHOUSE),
-  );
+  await waitFor(() => {
+    const probe = screen.getByTestId("active-warehouse").textContent ?? "";
+    expect(probe).toContain(ACTIVE_WAREHOUSE);
+    // Several active warehouses: the working context is ambiguous.
+    expect(probe).toContain("|ambiguous");
+  });
 }
 
 async function scanReceptionQr() {

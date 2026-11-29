@@ -82,7 +82,6 @@ export default function NuevaRecepcionStep2({
     catalogoConversiones,
     catalogosLoading,
     catalogosError,
-    getAlmacenActivo,
   } = useCatalogos();
 
   const { closeSidebarOnMobile, isMobile } = useUIContext();

@@ -4,6 +4,7 @@ import { isFeatureEnabled } from "@/config/featureFlags";
 import { createFirestoreServices } from "@/services/firestore";
 import { db } from "@/lib/firebase";
 import { useAuthorization, isPermissionDenied } from "@/hooks/useAuthorization";
+import { resolveWorkingWarehouse } from "@/context/CatalogosContext";
 import {
   WAREHOUSE_IDS,
   WAREHOUSES,
@@ -2740,7 +2741,11 @@ export default function Configuracion({
       });
   }, [canQuery, firestoreReady, fsServices]);
 
-  const almacenActivo = almacenes.find((a) => a.activo);
+  // The working warehouse only exists when exactly ONE warehouse is active.
+  // With several active warehouses there is no single working warehouse: the
+  // banner says so instead of naming one by accident.
+  const almacenesActivos = almacenes.filter((a) => a.activo === true);
+  const almacenActivo = resolveWorkingWarehouse(almacenes);
 
   // Dual-write handlers
   const handleCreateAlmacen = async (form: {
@@ -3132,7 +3137,7 @@ export default function Configuracion({
 
       {/* Content */}
       <div className="flex min-w-0 flex-1 flex-col gap-5 overflow-auto p-4 lg:p-7">
-        {/* Active warehouse banner */}
+        {/* Working warehouse banner */}
         {almacenActivo && tab !== "almacenes" && (
           <div className="bg-[#e8f2f7] border border-[#b6d4e7] rounded-[12px] px-4 py-[10px] flex items-center gap-3">
             <svg
@@ -3153,6 +3158,33 @@ export default function Configuracion({
               style={{ fontFamily: "'Inter',sans-serif" }}
             >
               Almacén activo: <strong>{almacenActivo.nombre}</strong>
+            </p>
+          </div>
+        )}
+
+        {/* Several active warehouses: there is no single working warehouse. */}
+        {almacenesActivos.length > 1 && tab !== "almacenes" && (
+          <div className="bg-[#fff6e5] border border-[#f2c66d] rounded-[12px] px-4 py-[10px] flex items-center gap-3">
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="#9a6b00"
+              strokeWidth="2"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <path d="M12 9v4" />
+              <path d="M12 17h.01" />
+              <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z" />
+            </svg>
+            <p
+              className="text-[12px] text-[#9a6b00] font-semibold"
+              style={{ fontFamily: "'Inter',sans-serif" }}
+            >
+              Hay {almacenesActivos.length} almacenes marcados como activos. Activá uno para definir
+              el almacén de trabajo.
             </p>
           </div>
         )}

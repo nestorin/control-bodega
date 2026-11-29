@@ -90,7 +90,6 @@ export default function TarimaDetalle({
     catalogoConversiones,
     catalogosLoading,
     catalogosError,
-    getAlmacenActivo,
   } = useCatalogos();
 
   const { closeSidebarOnMobile, isMobile } = useUIContext();
