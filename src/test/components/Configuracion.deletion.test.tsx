@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => {
   const services = {
     warehouses: {
       getCanonical: vi.fn().mockResolvedValue({ data: [] }),
+      getAll: vi.fn().mockResolvedValue({ data: [] }),
     },
     products: {
       getAll: vi.fn().mockResolvedValue({

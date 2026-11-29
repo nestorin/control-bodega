@@ -27,6 +27,55 @@ const imgIndicadorRed = "/assets/9d6fd.svg";
 
 const ORG_ID = "org_exepa_001";
 
+/**
+ * The cause of a failed reception resume. Every cause has its own message:
+ * a missing data service is not a permissions problem, and a Firestore denial
+ * is not a warehouse-scope problem.
+ */
+export type ResumeFailureSource = "service" | "warehouse" | "read" | "update";
+
+/** The user-facing message for a failed reception resume. */
+export function describeResumeFailure(source: ResumeFailureSource): string {
+  switch (source) {
+    case "service":
+      return "El servicio de datos no está disponible. Recargá la página e intentá de nuevo.";
+    case "warehouse":
+      return "Conectate con permisos de almacén para continuar una recepción.";
+    case "update":
+      return "No pudiste avanzar esta recepción: tus permisos no permiten modificarla. Pedile a un administrador que revise tu acceso.";
+    case "read":
+      return "No pudiste consultar esta recepción: tus permisos no permiten leerla. Pedile a un administrador que revise tu acceso.";
+  }
+}
+
+const RESUME_FAILURE_SOURCE = "resumeFailureSource";
+
+/** An error that carries the cause of the failure to the message mapper. */
+function resumeFailure(source: ResumeFailureSource): Error {
+  return Object.assign(new Error(describeResumeFailure(source)), {
+    [RESUME_FAILURE_SOURCE]: source,
+  });
+}
+
+/**
+ * Maps a failure to the message shown to the user. A Firestore permission
+ * denial is reported against the operation that caused it; every other error
+ * keeps its own message.
+ */
+export function describeResumeError(error: unknown, fallbackSource: ResumeFailureSource): string {
+  const source = (error as Record<string, unknown> | null | undefined)?.[RESUME_FAILURE_SOURCE];
+  if (typeof source === "string") {
+    return describeResumeFailure(source as ResumeFailureSource);
+  }
+  if (isPermissionDenied(error)) {
+    return describeResumeFailure(fallbackSource);
+  }
+  if (error instanceof Error) {
+    return error.message;
+  }
+  return "No se pudo continuar la recepción.";
+}
+
 interface ReceptionView {
   id: string;
   displayId?: string;
@@ -495,7 +544,7 @@ export default function Recepciones({
   const { navigate, editReception, setCurrentReception, transition } = useReceptionContext();
   const { closeSidebarOnMobile } = useUIContext();
 
-  const { canQuery, canAccessWarehouse, hasAnyRole } = useAuthorization();
+  const { canQuery, canAccessWarehouse, hasAnyRole, user, profile } = useAuthorization();
   const { accessibleWarehouseIds, warehouseScopeKey } = useWarehouseScope();
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_RECEPCIONES") && !!db && canQuery;
   const canManage = useFirestore && hasAnyRole(["ADMIN", "SUPER_ADMIN"]);
@@ -681,13 +730,16 @@ export default function Recepciones({
     recId: string,
     intent: ResumeTargetScreen | "resume",
   ): Promise<void> {
-    const permissionError = "Conectate con permisos de almacén para continuar una recepción.";
     setResumeBusyId(recId);
     setResumeError(null);
 
+    // Tracks the operation that failed so a permission denial is reported
+    // against the operation that actually caused it.
+    let failureSource: ResumeFailureSource = "read";
+
     try {
       if (!fsServices) {
-        throw new Error(permissionError);
+        throw resumeFailure("service");
       }
 
       const doc = await fsServices.receptions.getById(recId);
@@ -697,7 +749,7 @@ export default function Recepciones({
       const receptionWarehouseId = doc.warehouseId;
       const canAccessReceptionWarehouse = canAccessWarehouse(receptionWarehouseId);
       if (!canAccessReceptionWarehouse) {
-        throw new Error(permissionError);
+        throw resumeFailure("warehouse");
       }
 
       const target = intent === "resume" ? resolveResumeTarget(doc.status) : intent;
@@ -710,12 +762,21 @@ export default function Recepciones({
       } else {
         // Only advance to IN_PROGRESS if still DRAFT (rules require DRAFT -> IN_PROGRESS transition)
         if (doc.status === "DRAFT") {
+          // The actor is the signed-in user. The membership record carries the
+          // same uid, so it is the fallback when the auth state has not
+          // resolved the Firebase user yet.
+          const actorUserId = user?.uid ?? profile?.userId ?? "";
+          if (!actorUserId) {
+            throw new Error("No hay una sesión iniciada para continuar la recepción.");
+          }
+          failureSource = "update";
           await fsServices.receptions.advanceToInProgress(
             doc.id,
-            "user",
+            actorUserId,
             `op-resume-${Date.now()}`,
           );
         }
+        failureSource = "read";
         const mergedData = await loadReceptionDataForResume(fsServices, recId, [
           receptionWarehouseId,
         ]);
@@ -727,13 +788,10 @@ export default function Recepciones({
       routerNavigate(`/${target}`, { replace: true });
       closeSidebarOnMobile();
     } catch (error) {
-      setResumeError(
-        isPermissionDenied(error)
-          ? permissionError
-          : error instanceof Error
-            ? error.message
-            : "No se pudo continuar la recepción.",
-      );
+      // The original error is always logged: the message shown to the user is
+      // a summary, the console keeps the cause.
+      console.error("[Recepciones] No se pudo continuar la recepción", error);
+      setResumeError(describeResumeError(error, failureSource));
     } finally {
       setResumeBusyId((currentId) => (currentId === recId ? null : currentId));
     }

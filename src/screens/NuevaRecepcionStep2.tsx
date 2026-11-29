@@ -125,7 +125,7 @@ export default function NuevaRecepcionStep2({
     .filter((p) => p.tipo === "logistica")
     .map((p) => ({ value: p.nombre, label: p.nombre }));
 
-  const { canQuery } = useAuthorization();
+  const { canQuery, user } = useAuthorization();
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_RECEPCIONES") && !!db && canQuery;
   const [fsServices, setFsServices] = useState<ReturnType<typeof createFirestoreServices> | null>(
     null,
@@ -215,7 +215,7 @@ export default function NuevaRecepcionStep2({
       try {
         await fsServices.receptions.advanceToInProgress(
           initialData.receptionId,
-          "user",
+          user?.uid ?? "",
           `op-${Date.now()}`,
         );
       } catch (e) {

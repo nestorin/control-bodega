@@ -189,6 +189,16 @@ describe("reception preview rules contract", () => {
     expect(previewRule).toContain(
       "invoicePreviewPath.matches('^receptions/' + receptionId + '/invoice-preview\\\\.(jpg|jpeg)$')",
     );
-    expect(rules.match(/isValidReception\(request\.resource\.data\)/g)).toHaveLength(2);
+    // The reception schema is enforced where the fields are written: the whole
+    // document on create, and the written values on every update branch. The
+    // update branches cannot re-validate the whole document: the rules engine
+    // caps a request at 1000 expression evaluations and a production-shaped
+    // reception does not fit in that budget (the request was denied with
+    // "maximum of 1000 expressions" before the document could be validated).
+    expect(rules.match(/isValidReception\(request\.resource\.data\)/g)).toHaveLength(1);
+    expect(rules).toContain("isValidReception(request.resource.data);");
+    expect(rules).toContain("isValidLifecycleWrite() &&");
+    expect(rules).toContain("hasOnlyChanged(['status', 'updatedAt'])");
+    expect(rules).toContain("hasOnlyChanged(['status', 'receivedAt', 'updatedAt'])");
   });
 });

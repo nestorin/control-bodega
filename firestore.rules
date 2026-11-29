@@ -40,8 +40,15 @@ service cloud.firestore {
     // Warehouse IDs are stable references. Display names must not be used as IDs.
     function isCanonicalWarehouseId(warehouseId) {
       return warehouseId is string && warehouseId in [
-        'wh_tehuacan_1', 'wh_tehuacan_2', 'piloto-1'
+        'wh_tehuacan_1', 'wh_tehuacan_2', 'piloto-1', 'wh_alta_servicios'
       ];
+    }
+
+    // ALM-001 and ALM-002 are historical aliases of the canonical Tehuacan
+    // warehouses inside membership records. They are reserved: they can never
+    // identify a warehouse document.
+    function isReservedLegacyWarehouseCode(warehouseId) {
+      return warehouseId is string && warehouseId in ['ALM-001', 'ALM-002'];
     }
 
     // Membership records written by older clients may still contain display
@@ -65,18 +72,38 @@ service cloud.firestore {
       );
     }
 
+    // Warehouses created from the application live in the ALM-### namespace.
+    // The reserved legacy codes are excluded: they keep their historical
+    // meaning inside membership records and can never identify a warehouse
+    // document.
     function isUserCreatedWarehouseId(warehouseId) {
-      return warehouseId is string && warehouseId.matches('^ALM-\\d{3}$');
+      return warehouseId is string
+        && warehouseId.matches('^ALM-\\d{3}$')
+        && !isReservedLegacyWarehouseCode(warehouseId);
     }
 
-    function isValidWarehouseId(warehouseId) {
-      return isCanonicalWarehouseId(warehouseId) || isUserCreatedWarehouseId(warehouseId);
+    // A warehouse identity is valid when the organization owns a document for
+    // it. The canonical ids and the application namespace are a fast path; the
+    // existence check covers every warehouse created from the console,
+    // whatever key shape it uses. The existence branch resolves a DOCUMENT
+    // KEY: it only rescues documents whose key equals their internal id, so
+    // `piloto-1` is covered by the canonical fast path instead.
+    function isValidWarehouseId(orgId, warehouseId) {
+      return isCanonicalWarehouseId(warehouseId)
+        || isUserCreatedWarehouseId(warehouseId)
+        || (warehouseId is string
+          && exists(/databases/$(database)/documents/organizations/$(orgId)/warehouses/$(warehouseId)));
     }
 
     // Check warehouse access (null warehouseId = access to all)
     function canAccessWarehouse(orgId, warehouseId) {
       let membership = getUserMembership(orgId);
-      return isValidWarehouseId(warehouseId) && isMemberOf(orgId) && (
+      // The membership assignment is the authority for data access. An
+      // id-shape predicate cannot be proven from a `where("warehouseId", ...)`
+      // constraint, so it would silently reject the operational queries of
+      // every id the rules cannot classify. A missing warehouse id stays
+      // denied to everyone.
+      return warehouseId is string && isMemberOf(orgId) && (
         membership.data.role in ['SUPER_ADMIN', 'ADMIN'] ||
         (membership.data.warehouseId != null &&
           membershipWarehouseMatches(membership.data.warehouseId, warehouseId)) ||
@@ -112,6 +139,31 @@ service cloud.firestore {
       return !('warehouseId' in resource.data) ||
         ('warehouseId' in request.resource.data &&
           request.resource.data.warehouseId == resource.data.warehouseId);
+    }
+
+    // An optional field may be ABSENT or explicitly NULL.
+    //
+    // The application and the backend legitimately persist `null` for the
+    // references that are not set yet (purchaseOrderId, supplierId, ...): the
+    // backend writes those keys unconditionally and the domain layer starts
+    // every reception with a null supplier. A rule that treats a present null
+    // as invalid makes every such document PERMANENTLY UNWRITABLE - the
+    // client cannot even move it from DRAFT to IN_PROGRESS.
+    //
+    // `map.get(key, null)` is the documented way to read an optional field:
+    // reading a missing property (`data.foo`) raises an evaluation error and
+    // denies the request, while `get` with a default returns null for BOTH
+    // "absent" and "present but null".
+    //
+    // A real value keeps its type and its size limit: a number where a string
+    // is expected and an over-long string are still rejected.
+    function isNullableString(value, maxSize) {
+      return value == null || (value is string && value.size() <= maxSize);
+    }
+
+    // The same contract for the optional timestamps.
+    function isNullableTimestamp(value) {
+      return value == null || value is timestamp;
     }
 
     // A role check alone is not an integrity check. Every state transition
@@ -160,17 +212,29 @@ service cloud.firestore {
 
       // ===== WAREHOUSES =====
       match /warehouses/{warehouseId} {
-        allow read: if isValidWarehouseId(warehouseId) && isMemberOf(orgId);
-        allow create: if isValidWarehouseId(warehouseId) &&
-          isOrgAdmin(orgId) &&
+        // The warehouse catalog is organization-wide metadata: every member
+        // may read it, while the operational data stays scoped by
+        // canAccessWarehouse. A member-scoped read with an id-shape predicate
+        // denies the whole collection query, which empties every warehouse
+        // selector and the membership assignment dropdown.
+        allow read: if isMemberOf(orgId);
+        // Only an admin may mutate the catalog. The document keeps its own id
+        // field aligned with the document key; the key shape itself is not
+        // restricted so a console-created warehouse can be maintained. The
+        // reserved legacy codes can never identify a warehouse document.
+        allow create: if isOrgAdmin(orgId) &&
           request.resource.data.id == warehouseId &&
-          request.resource.data.organizationId == orgId;
-        allow update: if isValidWarehouseId(warehouseId) &&
-          isOrgAdmin(orgId) &&
-          resource.data.id == warehouseId &&
+          request.resource.data.organizationId == orgId &&
+          !isReservedLegacyWarehouseCode(warehouseId);
+        // The identity field of a warehouse document is immutable, but the key
+        // shape must not gate maintenance: a document may keep a legacy key
+        // that differs from its internal id (production: key `wh_piloto_1`,
+        // internal id `piloto-1`), so the update is checked against the
+        // document's own id and never against the document key.
+        allow update: if isOrgAdmin(orgId) &&
           request.resource.data.id == resource.data.id &&
           request.resource.data.organizationId == orgId;
-        allow delete: if isValidWarehouseId(warehouseId) && isOrgAdmin(orgId);
+        allow delete: if isOrgAdmin(orgId);
       }
 
       // ===== USERS (MEMBERSHIPS) =====
@@ -267,21 +331,50 @@ service cloud.firestore {
 
       // ===== RECEPTIONS (CORE) =====
       match /receptions/{receptionId} {
+        // The fields a reception document may carry.
+        function receptionSchemaKeys() {
+          return [
+            'id', 'organizationId', 'warehouseId', 'evidenceId', 'folio',
+            'scheduledDate', 'purchaseOrderId', 'purchaseOrderNumber',
+            'supplierId', 'supplierCode', 'supplierName', 'logisticsProvider',
+            'productName', 'palletCount', 'plannedPallets', 'version',
+            'status', 'operationId', 'receivedAt', 'actorUserId',
+            'evidencePhotos', 'invoicePreviewPath', 'invoicePreviewUrl',
+            'draftExpiresAt', 'createdAt', 'updatedAt',
+            'cancelledFromStatus', 'cancelledAt', 'cancelledBy', 'hiddenAt', 'hiddenBy'
+          ];
+        }
+
+        // The schema of a reception document.
+        //
+        // An OPTIONAL field may be ABSENT or explicitly NULL.
+        //
+        // The backend writes the optional references unconditionally and the
+        // domain layer starts every reception with a null supplier, so
+        // `purchaseOrderId`, `supplierId`, ... are legitimately present and
+        // null while the reception is still a draft. A schema that treats a
+        // present null as invalid makes those documents PERMANENTLY
+        // UNWRITABLE: the operator cannot even move them from DRAFT to
+        // IN_PROGRESS.
+        //
+        // `map.get(key, null)` is the documented way to read an optional
+        // field: reading a missing property (`data.foo`) raises an evaluation
+        // error that denies the request, while `get` with a default returns
+        // null for BOTH "absent" and "present but null".
+        //
+        // A real value keeps its type and its size limit: a number where a
+        // string is expected and an over-long string are still rejected.
+        //
+        // The optional fields the application never persists as null
+        // (`palletCount`, `version`, `plannedPallets`, `evidencePhotos`,
+        // `cancelledFromStatus`, `cancelledBy`, `hiddenBy`) keep the strict
+        // `field in data` form: absent is accepted, null is not.
+        //
+        // The required fields stay strict. Their presence is enforced by the
+        // direct reads below - reading a missing property denies the request
+        // - so the redundant `hasAll` check is not needed.
         function isValidReception(data) {
-          return data.keys().hasAll([
-              'id', 'organizationId', 'warehouseId', 'status', 'operationId',
-              'actorUserId', 'createdAt', 'updatedAt'
-            ]) &&
-            data.keys().hasOnly([
-              'id', 'organizationId', 'warehouseId', 'evidenceId', 'folio',
-              'scheduledDate', 'purchaseOrderId', 'purchaseOrderNumber',
-              'supplierId', 'supplierCode', 'supplierName', 'logisticsProvider',
-              'productName', 'palletCount', 'plannedPallets', 'version',
-              'status', 'operationId', 'receivedAt', 'actorUserId',
-              'evidencePhotos', 'invoicePreviewPath', 'invoicePreviewUrl',
-              'draftExpiresAt', 'createdAt', 'updatedAt',
-              'cancelledFromStatus', 'cancelledAt', 'cancelledBy', 'hiddenAt', 'hiddenBy'
-            ]) &&
+          return data.keys().hasOnly(receptionSchemaKeys()) &&
             data.id == receptionId &&
             data.organizationId == orgId &&
             data.warehouseId is string && data.warehouseId.size() > 0 &&
@@ -292,48 +385,64 @@ service cloud.firestore {
             data.actorUserId is string && data.actorUserId.size() > 0 &&
             data.actorUserId.size() <= 128 &&
             data.createdAt is timestamp && data.updatedAt is timestamp &&
-            (!('evidenceId' in data) || (data.evidenceId is string && data.evidenceId.size() <= 160)) &&
-            (!('folio' in data) || (data.folio is string && data.folio.size() <= 160)) &&
-            (!('scheduledDate' in data) || (data.scheduledDate is string && data.scheduledDate.size() <= 64)) &&
-            (!('purchaseOrderId' in data) ||
-              (data.purchaseOrderId is string && data.purchaseOrderId.size() <= 128)) &&
-            (!('purchaseOrderNumber' in data) ||
-              (data.purchaseOrderNumber is string && data.purchaseOrderNumber.size() <= 128)) &&
-            (!('supplierId' in data) ||
-              (data.supplierId is string && data.supplierId.size() <= 128)) &&
-            (!('supplierCode' in data) || (data.supplierCode is string && data.supplierCode.size() <= 128)) &&
-            (!('supplierName' in data) || (data.supplierName is string && data.supplierName.size() <= 256)) &&
-            (!('logisticsProvider' in data) ||
-              (data.logisticsProvider is string && data.logisticsProvider.size() <= 256)) &&
-            (!('productName' in data) || (data.productName is string && data.productName.size() <= 256)) &&
-            (!('palletCount' in data) || (data.palletCount is number && data.palletCount >= 0 && data.palletCount <= 500)) &&
+            isNullableString(data.get('evidenceId', null), 160) &&
+            isNullableString(data.get('folio', null), 160) &&
+            isNullableString(data.get('scheduledDate', null), 64) &&
+            isNullableString(data.get('purchaseOrderId', null), 128) &&
+            isNullableString(data.get('purchaseOrderNumber', null), 128) &&
+            isNullableString(data.get('supplierId', null), 128) &&
+            isNullableString(data.get('supplierCode', null), 128) &&
+            isNullableString(data.get('supplierName', null), 256) &&
+            isNullableString(data.get('logisticsProvider', null), 256) &&
+            isNullableString(data.get('productName', null), 256) &&
+            isNullableString(data.get('invoicePreviewPath', null), 512) &&
+            isNullableString(data.get('invoicePreviewUrl', null), 2048) &&
+            (!('palletCount' in data) ||
+              (data.palletCount is number && data.palletCount >= 0 && data.palletCount <= 500)) &&
             (!('version' in data) || (data.version is number && data.version >= 0)) &&
-            (!('receivedAt' in data) || data.receivedAt is timestamp) &&
-            (!('draftExpiresAt' in data) || data.draftExpiresAt is timestamp) &&
+            isNullableTimestamp(data.get('receivedAt', null)) &&
+            isNullableTimestamp(data.get('draftExpiresAt', null)) &&
+            isNullableTimestamp(data.get('cancelledAt', null)) &&
+            isNullableTimestamp(data.get('hiddenAt', null)) &&
             (!('plannedPallets' in data) ||
               (data.plannedPallets is list && data.plannedPallets.size() <= 500)) &&
-            (!('evidencePhotos' in data) ||
-              (data.evidencePhotos is map &&
-               data.evidencePhotos.keys().hasOnly(['trailer', 'product', 'documentation', 'purchaseOrder', 'supplierInvoice']) &&
-               (!('trailer' in data.evidencePhotos) ||
-                 (data.evidencePhotos.trailer is string && data.evidencePhotos.trailer.size() <= 2048)) &&
-               (!('product' in data.evidencePhotos) ||
-                 (data.evidencePhotos.product is string && data.evidencePhotos.product.size() <= 2048)) &&
-               (!('documentation' in data.evidencePhotos) ||
-                 (data.evidencePhotos.documentation is string && data.evidencePhotos.documentation.size() <= 2048)) &&
-               (!('purchaseOrder' in data.evidencePhotos) ||
-                 (data.evidencePhotos.purchaseOrder is string && data.evidencePhotos.purchaseOrder.size() <= 2048)) &&
-               (!('supplierInvoice' in data.evidencePhotos) ||
-                 (data.evidencePhotos.supplierInvoice is string && data.evidencePhotos.supplierInvoice.size() <= 2048)))) &&
-            (!('invoicePreviewPath' in data) ||
-              (data.invoicePreviewPath is string && data.invoicePreviewPath.size() <= 512)) &&
-            (!('invoicePreviewUrl' in data) ||
-              (data.invoicePreviewUrl is string && data.invoicePreviewUrl.size() <= 2048)) &&
+            (!('evidencePhotos' in data) || isValidEvidencePhotos(data.evidencePhotos)) &&
             (!('cancelledFromStatus' in data) || data.cancelledFromStatus == 'DRAFT') &&
-            (!('cancelledAt' in data) || data.cancelledAt is timestamp) &&
             (!('cancelledBy' in data) || (data.cancelledBy is string && data.cancelledBy.size() <= 128)) &&
-            (!('hiddenAt' in data) || data.hiddenAt is timestamp) &&
             (!('hiddenBy' in data) || (data.hiddenBy is string && data.hiddenBy.size() <= 128));
+        }
+
+        // The evidence photos of a reception: a map of protected storage paths.
+        function isValidEvidencePhotos(value) {
+          return value is map &&
+            value.keys().hasOnly(['trailer', 'product', 'documentation', 'purchaseOrder', 'supplierInvoice']) &&
+            (!('trailer' in value) ||
+              (value.trailer is string && value.trailer.size() <= 2048)) &&
+            (!('product' in value) ||
+              (value.product is string && value.product.size() <= 2048)) &&
+            (!('documentation' in value) ||
+              (value.documentation is string && value.documentation.size() <= 2048)) &&
+            (!('purchaseOrder' in value) ||
+              (value.purchaseOrder is string && value.purchaseOrder.size() <= 2048)) &&
+            (!('supplierInvoice' in value) ||
+              (value.supplierInvoice is string && value.supplierInvoice.size() <= 2048));
+        }
+
+        // The values written by a lifecycle transition.
+        //
+        // The WHOLE document is deliberately NOT re-validated on update: the
+        // rules engine caps a request at 1000 expression evaluations, and a
+        // production-shaped reception (21+ fields) does not fit in that
+        // budget together with the rest of the update rule. Re-validating the
+        // unchanged fields would also be redundant: every branch below
+        // restricts the change set with `hasOnlyChanged`, so a client can
+        // never write a field the branch did not validate, and the unchanged
+        // fields were already validated when the document was created.
+        function isValidLifecycleWrite() {
+          return request.resource.data.status in ['IN_PROGRESS', 'CONFIRMED'] &&
+            request.resource.data.status != 'CANCELLED' &&
+            request.resource.data.updatedAt is timestamp &&
+            isNullableTimestamp(request.resource.data.get('receivedAt', null));
         }
 
         function isValidDraftPreviewUpdate() {
@@ -342,15 +451,21 @@ service cloud.firestore {
             request.auth.uid == resource.data.actorUserId &&
             request.resource.data.diff(resource.data).affectedKeys()
               .hasOnly(['invoicePreviewPath', 'invoicePreviewUrl', 'updatedAt']) &&
+            // A present null means "no preview yet", exactly like an absent
+            // field: the schema accepts it, so this patch validator must too.
             (!('invoicePreviewPath' in request.resource.data) ||
+              request.resource.data.invoicePreviewPath == null ||
               request.resource.data.invoicePreviewPath.matches('^receptions/' + receptionId + '/invoice-preview\\.(jpg|jpeg)$')) &&
             (!('invoicePreviewUrl' in request.resource.data) ||
+              request.resource.data.invoicePreviewUrl == null ||
               request.resource.data.invoicePreviewUrl.matches('^https://firebasestorage\\.googleapis\\.com/.*'));
         }
 
         allow read: if isMemberOf(orgId) && canAccessWarehouse(orgId, resource.data.warehouseId);
 
-        // Create: operators can create draft receptions
+        // Create: operators can create draft receptions.
+        // The whole document is validated here: this is the only write that
+        // can introduce the optional fields of the schema.
         allow create: if isMemberOf(orgId) &&
           canAccessWarehouse(orgId, request.resource.data.warehouseId) &&
           isOperatorOrAbove(orgId) &&
@@ -363,18 +478,16 @@ service cloud.firestore {
           canAccessWarehouse(orgId, resource.data.warehouseId) &&
           warehouseAssignmentUnchanged() &&
           (
-            // Schema-validated lifecycle and draft-preview updates.
-            (isValidReception(request.resource.data) &&
-             ((isOperatorOrAbove(orgId) && isValidDraftPreviewUpdate()) ||
-              // Operators can advance: DRAFT -> IN_PROGRESS -> CONFIRMED
-              (isOperatorOrAbove(orgId) &&
-               request.resource.data.status in ['IN_PROGRESS', 'CONFIRMED'] &&
-               request.resource.data.status != 'CANCELLED' &&
-               // Can't go backwards
-               ((resource.data.status == 'DRAFT' && request.resource.data.status == 'IN_PROGRESS' &&
-                 hasOnlyChanged(['status', 'updatedAt'])) ||
-                (resource.data.status == 'IN_PROGRESS' && request.resource.data.status == 'CONFIRMED' &&
-                 hasOnlyChanged(['status', 'receivedAt', 'updatedAt'])))))) ||
+            // The creator may attach the invoice preview to a draft.
+            (isOperatorOrAbove(orgId) && isValidDraftPreviewUpdate()) ||
+            // Operators can advance: DRAFT -> IN_PROGRESS -> CONFIRMED
+            (isOperatorOrAbove(orgId) &&
+             isValidLifecycleWrite() &&
+             // Can't go backwards
+             ((resource.data.status == 'DRAFT' && request.resource.data.status == 'IN_PROGRESS' &&
+               hasOnlyChanged(['status', 'updatedAt'])) ||
+              (resource.data.status == 'IN_PROGRESS' && request.resource.data.status == 'CONFIRMED' &&
+               hasOnlyChanged(['status', 'receivedAt', 'updatedAt'])))) ||
             // Operators can update plannedPallets when capturing pallets during IN_PROGRESS.
             // This branch intentionally validates only the capture patch so legacy reception
             // documents with fields outside the current schema remain writable.
@@ -468,11 +581,11 @@ service cloud.firestore {
       // for a warehouse/product pair. They contain no business inventory data.
       match /inventory_locks/{lockId} {
         allow read: if isMemberOf(orgId) &&
-          isValidWarehouseId(resource.data.warehouseId);
+          isValidWarehouseId(orgId, resource.data.warehouseId);
         allow create: if isSupervisorOrAdmin(orgId) &&
-          isValidWarehouseId(request.resource.data.warehouseId);
+          isValidWarehouseId(orgId, request.resource.data.warehouseId);
         allow update: if isSupervisorOrAdmin(orgId) &&
-          isValidWarehouseId(resource.data.warehouseId) &&
+          isValidWarehouseId(orgId, resource.data.warehouseId) &&
           warehouseAssignmentUnchanged();
         allow delete: if isOrgAdmin(orgId);
       }
@@ -481,7 +594,7 @@ service cloud.firestore {
       match /inventory/{inventoryId} {
         allow read: if isMemberOf(orgId) && canAccessWarehouse(orgId, resource.data.warehouseId);
         allow create: if isSupervisorOrAdmin(orgId) &&
-          isValidWarehouseId(request.resource.data.warehouseId);
+          isValidWarehouseId(orgId, request.resource.data.warehouseId);
         allow update: if isSupervisorOrAdmin(orgId) &&
           canAccessWarehouse(orgId, resource.data.warehouseId) &&
           warehouseAssignmentUnchanged();

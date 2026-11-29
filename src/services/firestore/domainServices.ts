@@ -11,7 +11,6 @@ import {
   writeBatch,
   runTransaction,
   collectionGroup,
-  documentId,
   updateDoc,
   setDoc,
   deleteDoc,
@@ -53,16 +52,114 @@ export class WarehouseService extends BaseService<WarehouseDoc> {
     return "warehouse";
   }
 
+  /**
+   * The canonical warehouses of the organization.
+   *
+   * The filter runs on the warehouse's INTERNAL id - the identity the app and
+   * the operational data use - not on the document key: production keeps
+   * `piloto-1` under the `wh_piloto_1` document key.
+   *
+   * The read is a FULL collection read (`orderBy: null`): Firestore drops the
+   * documents missing the ordered field, so ordering by `code` would hide a
+   * legacy warehouse that has no code.
+   */
   async getCanonical(): Promise<{ data: WarehouseDoc[] }> {
-    const q = query(
-      this.getCollectionRef(),
-      where(documentId(), "in", Object.values(WAREHOUSE_IDS)),
-    );
-    const snap = await getDocs(q);
-    const data = snap.docs
-      .map((warehouse) => this.fromFirestore(warehouse))
-      .sort((left, right) => (left.code ?? "").localeCompare(right.code ?? ""));
-    return { data };
+    const { data } = await this.getAll({ orderBy: null });
+    const canonical = new Set<string>(Object.values(WAREHOUSE_IDS));
+    return {
+      data: data
+        .filter((warehouse) => canonical.has(warehouse.id))
+        .sort((left, right) => (left.code ?? "").localeCompare(right.code ?? "")),
+    };
+  }
+
+  /**
+   * Creates a warehouse under an explicit document key.
+   *
+   * The document key IS the warehouse identity. The write is create-only: the
+   * transaction reads the key first and refuses to continue when the document
+   * already exists, so an already used key can never be overwritten. The
+   * Firebase web SDK has no `Transaction.create()` primitive, the existence
+   * check inside the transaction is its equivalent (and it is atomic).
+   */
+  async createWithId(
+    id: string,
+    data: {
+      code: string;
+      name: string;
+      location?: string;
+      manager?: string;
+      active?: boolean;
+    },
+    actorUserId: string,
+    operationId: string,
+  ): Promise<WarehouseDoc> {
+    const now = serverTimestamp();
+    const docData = this.toFirestore({
+      id,
+      organizationId: this.orgId,
+      code: data.code,
+      name: data.name,
+      ...(data.location === undefined ? {} : { location: data.location }),
+      ...(data.manager === undefined ? {} : { manager: data.manager }),
+      ...(data.active === undefined ? {} : { active: data.active }),
+      createdAt: now,
+      updatedAt: now,
+    } as Partial<WarehouseDoc> & {
+      createdAt: any;
+      updatedAt: any;
+    });
+
+    await runTransaction(this.db, async (tx) => {
+      const ref = this.getDocRef(id);
+      const existing = await tx.get(ref);
+      if (existing.exists()) {
+        throw new Error(`Warehouse ${id} already exists.`);
+      }
+      tx.set(ref, docData);
+    });
+
+    return this.getById(id) as Promise<WarehouseDoc>;
+  }
+
+  /**
+   * Activates one warehouse and deactivates the others.
+   *
+   * The write addresses every warehouse by its DOCUMENT KEY, so a document
+   * that keeps a legacy key different from its internal id (for example
+   * `wh_piloto_1` / `piloto-1`) is still maintained in place. The identity
+   * field itself is immutable, which the security rules enforce.
+   *
+   * The read is a FULL collection read: a document without a `code` would be
+   * dropped by an ordered query and would stay active forever.
+   */
+  async activateWarehouse(
+    warehouseId: string,
+    actorUserId: string,
+    operationId: string,
+  ): Promise<void> {
+    const snapshot = await getDocs(this.getCollectionRef());
+    const batch = writeBatch(this.db);
+    const now = serverTimestamp();
+    let activatesSelected = false;
+
+    for (const warehouseDoc of snapshot.docs) {
+      const data = warehouseDoc.data();
+      // The internal id is the identity; a document without one is addressed
+      // by its key.
+      const internalId = typeof data.id === "string" ? data.id : warehouseDoc.id;
+      if (internalId === warehouseId) activatesSelected = true;
+      batch.update(warehouseDoc.ref, {
+        active: internalId === warehouseId,
+        updatedAt: now,
+      });
+    }
+
+    if (!activatesSelected) {
+      throw new Error(`Warehouse ${warehouseId} does not exist in the catalog.`);
+    }
+
+    await batch.commit();
   }
 }
 

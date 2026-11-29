@@ -8,6 +8,7 @@ import {
   WAREHOUSE_IDS,
   WAREHOUSES,
   getWarehouseName,
+  nextUserCreatedWarehouseId,
   normalizeWarehouseId,
 } from "@/config/warehouses";
 import { Panel } from "@/components/ui";
@@ -605,10 +606,23 @@ function TabAlmacenes({
   }
 
   async function save() {
-    if (editing) {
-      await onUpdate(editing, form);
-    } else {
-      await onCreate(form);
+    setNotice(null);
+    setError(null);
+    try {
+      if (editing) {
+        await onUpdate(editing, form);
+      } else {
+        await onCreate(form);
+        setNotice("Almacén creado correctamente.");
+      }
+    } catch (e) {
+      console.error("Error guardando almacén:", e);
+      setError(
+        editing
+          ? "No se pudo actualizar el almacén. Intentá de nuevo."
+          : "No se pudo crear el almacén. Intentá de nuevo.",
+      );
+      return;
     }
     setForm({ nombre: "", ubicacion: "", responsable: "" });
     setModal(false);
@@ -624,13 +638,8 @@ function TabAlmacenes({
     try {
       if (fsServices && actorUserId) {
         // Persistir en Firestore: desactivar todos, activar el seleccionado
-        const operations = almacenes.map((a) => ({
-          type: "update" as const,
-          id: a.id,
-          data: { active: a.id === id },
-        }));
-        await fsServices.warehouses.batchWrite(
-          operations,
+        await fsServices.warehouses.activateWarehouse(
+          id,
           actorUserId,
           `op-activate-${id}-${Date.now()}`,
         );
@@ -2643,9 +2652,13 @@ export default function Configuracion({
   useEffect(() => {
     if (!canQuery || !firestoreReady || !fsServices) return;
 
-    // Load almacenes
+    // Load almacenes. The catalog is organization-wide metadata: every
+    // warehouse the organization publishes must be listed here, including the
+    // ones created from the app (ALM-###) and the ones created from the
+    // Firestore console. A warehouse missing from this list can never be
+    // activated nor assigned to a member.
     fsServices.warehouses
-      .getCanonical()
+      .getAll({ orderBy: ["code", "asc"] })
       .then(({ data }) => {
         setAlmacenes(
           data.map((w) => ({
@@ -2735,8 +2748,11 @@ export default function Configuracion({
     ubicacion: string;
     responsable: string;
   }) => {
+    // The document key IS the warehouse identity. The minted code skips every
+    // id already used by the catalog and never returns the reserved legacy
+    // codes ALM-001/ALM-002.
     const nuevo: Almacen = {
-      id: `ALM-${String(almacenes.length + 1).padStart(3, "0")}`,
+      id: nextUserCreatedWarehouseId(almacenes.map((a) => a.id)),
       nombre: form.nombre,
       ubicacion: form.ubicacion,
       responsable: form.responsable,
@@ -2745,19 +2761,33 @@ export default function Configuracion({
     };
     setAlmacenes((prev) => [...prev, nuevo]);
 
-    if (firestoreReady && fsServices) {
-      try {
-        await fsServices.warehouses.create(
-          {
-            code: nuevo.id,
-            name: nuevo.nombre,
-          },
-          "user",
-          `op-${Date.now()}`,
-        );
-      } catch (e) {
-        console.error("Firestore create almacén failed:", e);
-      }
+    if (!firestoreReady || !fsServices) return;
+
+    const actorUserId = user?.uid;
+    if (!actorUserId) {
+      setAlmacenes((prev) => prev.filter((a) => a.id !== nuevo.id));
+      throw new Error("No se identificó al usuario actual.");
+    }
+
+    try {
+      await fsServices.warehouses.createWithId(
+        nuevo.id,
+        {
+          code: nuevo.id,
+          name: form.nombre,
+          location: form.ubicacion,
+          manager: form.responsable,
+          active: false,
+        },
+        actorUserId,
+        `op-create-${nuevo.id}-${Date.now()}`,
+      );
+    } catch (e) {
+      console.error("Firestore create almacén failed:", e);
+      // Roll the optimistic entry back: a warehouse that was not persisted
+      // must never show up in the catalog nor in the assignment dropdown.
+      setAlmacenes((prev) => prev.filter((a) => a.id !== nuevo.id));
+      throw e;
     }
   };
 

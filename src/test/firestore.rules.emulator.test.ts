@@ -23,12 +23,20 @@ import {
   collection,
   serverTimestamp,
 } from "firebase/firestore";
-import { afterAll, afterEach, beforeAll, describe, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 
 const orgId = "org_exepa_001";
 const wh1 = "wh_tehuacan_1";
 const wh2 = "wh_tehuacan_2";
 const pilotWarehouse = "piloto-1";
+/** Warehouse created from the application: the document key is its identity. */
+const userCreatedWarehouse = "ALM-003";
+/** Warehouse created from the console: a key the rules cannot classify by shape. */
+const consoleWarehouse = "wh_alta_servicios";
+/** A warehouse document whose key differs from its internal id. */
+const pilotWarehouseKey = "wh_piloto_1";
+/** An assigned id with no warehouse document at all. */
+const unclassifiedWarehouse = "wh_consola_9";
 const rules = readFileSync(resolve(process.cwd(), "firestore.rules"), "utf8");
 
 let testEnv: RulesTestEnvironment | undefined;
@@ -57,6 +65,20 @@ async function seedFixtures() {
         id: wh2,
         organizationId: orgId,
         name: "Tehuacan-2",
+      }),
+      setDoc(doc(db, `organizations/${orgId}/warehouses/${consoleWarehouse}`), {
+        id: consoleWarehouse,
+        organizationId: orgId,
+        code: "WH-ALTA-SERVICIOS",
+        name: "Alta-Servicios",
+        active: true,
+      }),
+      setDoc(doc(db, `organizations/${orgId}/warehouses/${pilotWarehouseKey}`), {
+        id: pilotWarehouse,
+        organizationId: orgId,
+        code: "PILOTO-1",
+        name: "piloto-1",
+        active: true,
       }),
       setDoc(
         doc(db, `organizations/${orgId}/users/supervisor-1`),
@@ -419,8 +441,6 @@ describe("Firestore security rules (emulator)", () => {
     // A warehouse created by an admin carries a user-created id. The generic
     // `membership.data.warehouseIds.hasAny([warehouseId])` clause must grant
     // it, without opening the other warehouses of the organization.
-    const userCreatedWarehouse = "ALM-001";
-
     await testEnv!.withSecurityRulesDisabled(async (context) => {
       const db = context.firestore();
       await setDoc(doc(db, `organizations/${orgId}/warehouses/${userCreatedWarehouse}`), {
@@ -452,6 +472,222 @@ describe("Firestore security rules (emulator)", () => {
     );
     // Another warehouse of the organization stays out of scope.
     await assertFails(getDoc(doc(db, `organizations/${orgId}/lotes_caducidades/lot-wh2`)));
+  });
+
+  rulesTest(
+    "lets an admin create a user-created warehouse and grants it to the member",
+    async () => {
+      const adminDb = testEnv!.authenticatedContext("admin-1").firestore();
+      // The document key IS the identity of an app-created warehouse.
+      await assertSucceeds(
+        setDoc(doc(adminDb, `organizations/${orgId}/warehouses/${userCreatedWarehouse}`), {
+          id: userCreatedWarehouse,
+          organizationId: orgId,
+          code: userCreatedWarehouse,
+          name: "Almacén nuevo",
+          location: "Av. Industrial 450",
+          manager: "Responsable de Almacén",
+          active: false,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+
+      await testEnv!.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        await setDoc(doc(db, `organizations/${orgId}/users/member-created-1`), {
+          userId: "member-created-1",
+          organizationId: orgId,
+          role: "ALMACENISTA",
+          status: "ACTIVE",
+          warehouseId: null,
+          warehouseIds: [userCreatedWarehouse],
+        });
+        await setDoc(doc(db, `organizations/${orgId}/lotes_caducidades/lot-created-warehouse`), {
+          warehouseId: userCreatedWarehouse,
+          productId: "CB0302",
+          cantidadCajas: 3,
+        });
+      });
+
+      const memberDb = testEnv!.authenticatedContext("member-created-1").firestore();
+      // The member reads the warehouse document and its operational records.
+      await assertSucceeds(
+        getDoc(doc(memberDb, `organizations/${orgId}/warehouses/${userCreatedWarehouse}`)),
+      );
+      await assertSucceeds(
+        getDoc(doc(memberDb, `organizations/${orgId}/lotes_caducidades/lot-created-warehouse`)),
+      );
+      // The member runs the operational QUERY of that warehouse: the rule must
+      // be provable from the membership, not from the shape of the id.
+      const snapshot = await getDocs(
+        query(
+          collection(memberDb, `organizations/${orgId}/lotes_caducidades`),
+          where("warehouseId", "==", userCreatedWarehouse),
+        ),
+      );
+      expect(snapshot.docs.map((lot) => lot.id)).toContain("lot-created-warehouse");
+      // The member writes an operational record scoped to that warehouse.
+      await assertSucceeds(
+        setDoc(doc(memberDb, `organizations/${orgId}/lotes_caducidades/lot-created-write`), {
+          warehouseId: userCreatedWarehouse,
+          productId: "CB0302",
+          cantidadCajas: 1,
+        }),
+      );
+      // Another warehouse of the organization stays out of scope.
+      await assertFails(getDoc(doc(memberDb, `organizations/${orgId}/lotes_caducidades/lot-wh2`)));
+    },
+  );
+
+  rulesTest("denies creating a warehouse with a reserved legacy code", async () => {
+    const adminDb = testEnv!.authenticatedContext("admin-1").firestore();
+    for (const reserved of ["ALM-001", "ALM-002"]) {
+      await assertFails(
+        setDoc(doc(adminDb, `organizations/${orgId}/warehouses/${reserved}`), {
+          id: reserved,
+          organizationId: orgId,
+          code: reserved,
+          name: "Reservado",
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        }),
+      );
+    }
+  });
+
+  rulesTest("lets a member list the warehouse catalog", async () => {
+    // The catalog query must not be denied: a member-scoped read with an
+    // id-shape predicate rejects the whole collection query.
+    const db = testEnv!.authenticatedContext("operator-1").firestore();
+    const snapshot = await getDocs(collection(db, `organizations/${orgId}/warehouses`));
+    const keys = snapshot.docs.map((warehouse) => warehouse.id);
+    expect(keys).toContain(consoleWarehouse);
+    expect(keys).toContain(wh1);
+  });
+
+  rulesTest("denies the warehouse catalog to unauthenticated and non-member callers", async () => {
+    const unauthenticatedDb = testEnv!.unauthenticatedContext().firestore();
+    await assertFails(getDoc(doc(unauthenticatedDb, `organizations/${orgId}/warehouses/${wh1}`)));
+    await assertFails(getDocs(collection(unauthenticatedDb, `organizations/${orgId}/warehouses`)));
+
+    const nonMemberDb = testEnv!.authenticatedContext("unknown-user").firestore();
+    await assertFails(getDoc(doc(nonMemberDb, `organizations/${orgId}/warehouses/${wh1}`)));
+    await assertFails(getDocs(collection(nonMemberDb, `organizations/${orgId}/warehouses`)));
+  });
+
+  rulesTest("lets an admin update a warehouse whose key is not classifiable by shape", async () => {
+    // The activation flow writes `active` on a console-created warehouse.
+    const adminDb = testEnv!.authenticatedContext("admin-1").firestore();
+    await assertSucceeds(
+      updateDoc(doc(adminDb, `organizations/${orgId}/warehouses/${consoleWarehouse}`), {
+        active: false,
+      }),
+    );
+  });
+
+  rulesTest("lets an admin update a warehouse whose key differs from its internal id", async () => {
+    // Production keeps the pilot warehouse under the `wh_piloto_1` key with
+    // the internal id `piloto-1`. The document key must not gate maintenance:
+    // the identity field stays immutable, the key shape is irrelevant.
+    const adminDb = testEnv!.authenticatedContext("admin-1").firestore();
+    await assertSucceeds(
+      updateDoc(doc(adminDb, `organizations/${orgId}/warehouses/${pilotWarehouseKey}`), {
+        active: false,
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    // The internal id is immutable: it cannot be repointed to the key.
+    await assertFails(
+      updateDoc(doc(adminDb, `organizations/${orgId}/warehouses/${pilotWarehouseKey}`), {
+        id: pilotWarehouseKey,
+      }),
+    );
+  });
+
+  rulesTest("grants the operational query of an assigned console-created warehouse", async () => {
+    await testEnv!.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, `organizations/${orgId}/users/member-console-1`), {
+        userId: "member-console-1",
+        organizationId: orgId,
+        role: "ALMACENISTA",
+        status: "ACTIVE",
+        warehouseId: null,
+        warehouseIds: [consoleWarehouse],
+      });
+      await setDoc(doc(db, `organizations/${orgId}/lotes_caducidades/lot-console`), {
+        warehouseId: consoleWarehouse,
+        productId: "CB0302",
+        cantidadCajas: 2,
+      });
+    });
+
+    const db = testEnv!.authenticatedContext("member-console-1").firestore();
+    // The decisive case: the app queries by field constraint, so the rule must
+    // be provable from the membership, not from the shape of the id.
+    const snapshot = await getDocs(
+      query(
+        collection(db, `organizations/${orgId}/lotes_caducidades`),
+        where("warehouseId", "==", consoleWarehouse),
+      ),
+    );
+    expect(snapshot.docs.map((lot) => lot.id)).toContain("lot-console");
+  });
+
+  rulesTest(
+    "grants the operational query of an assigned id the rules cannot classify",
+    async () => {
+      await testEnv!.withSecurityRulesDisabled(async (context) => {
+        const db = context.firestore();
+        await setDoc(doc(db, `organizations/${orgId}/users/member-unclassified-1`), {
+          userId: "member-unclassified-1",
+          organizationId: orgId,
+          role: "ALMACENISTA",
+          status: "ACTIVE",
+          warehouseId: null,
+          warehouseIds: [unclassifiedWarehouse],
+        });
+        await setDoc(doc(db, `organizations/${orgId}/lotes_caducidades/lot-unclassified`), {
+          warehouseId: unclassifiedWarehouse,
+          productId: "CB0302",
+          cantidadCajas: 4,
+        });
+      });
+
+      const db = testEnv!.authenticatedContext("member-unclassified-1").firestore();
+      // No warehouse document exists for this id: the membership alone grants
+      // the query. A shape gate would have rejected it silently.
+      const snapshot = await getDocs(
+        query(
+          collection(db, `organizations/${orgId}/lotes_caducidades`),
+          where("warehouseId", "==", unclassifiedWarehouse),
+        ),
+      );
+      expect(snapshot.docs.map((lot) => lot.id)).toContain("lot-unclassified");
+    },
+  );
+
+  rulesTest("denies the operational query to non-member and unauthenticated callers", async () => {
+    const nonMemberDb = testEnv!.authenticatedContext("unknown-user").firestore();
+    await assertFails(
+      getDocs(
+        query(
+          collection(nonMemberDb, `organizations/${orgId}/lotes_caducidades`),
+          where("warehouseId", "==", unclassifiedWarehouse),
+        ),
+      ),
+    );
+
+    const unauthenticatedDb = testEnv!.unauthenticatedContext().firestore();
+    await assertFails(
+      getDocs(
+        query(
+          collection(unauthenticatedDb, `organizations/${orgId}/lotes_caducidades`),
+          where("warehouseId", "==", unclassifiedWarehouse),
+        ),
+      ),
+    );
   });
 
   rulesTest("scopes monthly aggregate queries to the member warehouse", async () => {
@@ -637,6 +873,197 @@ describe("Firestore security rules (emulator)", () => {
         palletsCreated: 0,
         createdAt: Timestamp.now(),
         updatedAt: Timestamp.now(),
+      }),
+    );
+  });
+
+  rulesTest("advances a production-shaped draft with null references to IN_PROGRESS", async () => {
+    // MXC958 (production): the backend writes the optional references
+    // unconditionally, so `purchaseOrderId` and `supplierId` are PRESENT and
+    // null. A schema that rejects a present null makes the document
+    // permanently unwritable: the operator cannot even resume it.
+    const receptionId = "reception-op-reception-1795715804738";
+    await testEnv!.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, `organizations/${orgId}/receptions/${receptionId}`), {
+        id: receptionId,
+        organizationId: orgId,
+        warehouseId: wh1,
+        status: "DRAFT",
+        operationId: "op-reception-1795715804738",
+        actorUserId: "admin-1",
+        purchaseOrderId: null,
+        supplierId: null,
+        purchaseOrderNumber: "PO-000123",
+        folio: "MXC958",
+        scheduledDate: "2026-11-26",
+        evidenceId: "EV-20261126-A1B2C3",
+        supplierCode: "SUP-001",
+        supplierName: "Proveedor SA",
+        logisticsProvider: "Transportes del Sur",
+        productName: "Coca Cola 600ml c/24",
+        palletCount: 1,
+        plannedPallets: [
+          {
+            palletNumber: 1,
+            lineIndex: 0,
+            productId: "CB0301",
+            productName: "Coca Cola 600ml c/24",
+            quantity: 24,
+            unit: "cajas",
+            qrIdentifier: "TAR-0001-MXC958",
+            status: "PLANNED",
+          },
+        ],
+        evidencePhotos: {
+          trailer: `organizations/${orgId}/warehouses/${wh1}/receptions/${receptionId}/evidence/trailer.jpg`,
+        },
+        version: 0,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+    });
+
+    const db = testEnv!.authenticatedContext("admin-1").firestore();
+    await assertSucceeds(
+      updateDoc(doc(db, `organizations/${orgId}/receptions/${receptionId}`), {
+        status: "IN_PROGRESS",
+        updatedAt: serverTimestamp(),
+      }),
+    );
+    const snapshot = await getDoc(doc(db, `organizations/${orgId}/receptions/${receptionId}`));
+    expect(snapshot.data()?.status).toBe("IN_PROGRESS");
+    // The null references survive the update: a null is a value, not a
+    // missing field.
+    expect(snapshot.data()?.purchaseOrderId).toBeNull();
+    expect(snapshot.data()?.supplierId).toBeNull();
+  });
+
+  rulesTest("creates a production-shaped draft with null references", async () => {
+    // MXC958 (production): the backend writes the optional references
+    // unconditionally, so `purchaseOrderId` and `supplierId` are PRESENT and
+    // null. A schema that rejects a present null makes the document
+    // permanently unwritable: the operator cannot even resume it.
+    const receptionId = "reception-create-production-shape";
+    const db = testEnv!.authenticatedContext("admin-1").firestore();
+    await assertSucceeds(
+      setDoc(doc(db, `organizations/${orgId}/receptions/${receptionId}`), {
+        id: receptionId,
+        organizationId: orgId,
+        warehouseId: wh1,
+        status: "DRAFT",
+        operationId: "op-create-production-shape",
+        actorUserId: "admin-1",
+        purchaseOrderId: null,
+        supplierId: null,
+        purchaseOrderNumber: "PO-000123",
+        folio: "MXC958",
+        scheduledDate: "2026-11-26",
+        evidenceId: "EV-20261126-A1B2C3",
+        supplierCode: "SUP-001",
+        supplierName: "Proveedor SA",
+        logisticsProvider: "Transportes del Sur",
+        productName: "Coca Cola 600ml c/24",
+        palletCount: 1,
+        plannedPallets: [
+          {
+            palletNumber: 1,
+            lineIndex: 0,
+            productId: "CB0301",
+            productName: "Coca Cola 600ml c/24",
+            quantity: 24,
+            unit: "cajas",
+            qrIdentifier: "TAR-0001-MXC958",
+            status: "PLANNED",
+          },
+        ],
+        evidencePhotos: {
+          trailer: `organizations/${orgId}/warehouses/${wh1}/receptions/${receptionId}/evidence/trailer.jpg`,
+        },
+        version: 0,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      }),
+    );
+    const snapshot = await getDoc(doc(db, `organizations/${orgId}/receptions/${receptionId}`));
+    expect(snapshot.data()?.purchaseOrderId).toBeNull();
+    expect(snapshot.data()?.supplierId).toBeNull();
+    expect(snapshot.data()?.folio).toBe("MXC958");
+  });
+
+  rulesTest("denies a reception create when an optional string has the wrong type", async () => {
+    // A null is accepted, but a number where a string is expected is not.
+    const db = testEnv!.authenticatedContext("admin-1").firestore();
+    await assertFails(
+      setDoc(doc(db, `organizations/${orgId}/receptions/reception-invalid-folio-type`), {
+        id: "reception-invalid-folio-type",
+        organizationId: orgId,
+        warehouseId: wh1,
+        status: "DRAFT",
+        operationId: "op-invalid-folio-type",
+        actorUserId: "admin-1",
+        purchaseOrderId: null,
+        supplierId: null,
+        folio: 123,
+        version: 0,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      }),
+    );
+  });
+
+  rulesTest(
+    "denies a reception create when an optional string exceeds its size limit",
+    async () => {
+      // A null is accepted, but an over-long string is still rejected.
+      const db = testEnv!.authenticatedContext("admin-1").firestore();
+      await assertFails(
+        setDoc(doc(db, `organizations/${orgId}/receptions/reception-invalid-folio-size`), {
+          id: "reception-invalid-folio-size",
+          organizationId: orgId,
+          warehouseId: wh1,
+          status: "DRAFT",
+          operationId: "op-invalid-folio-size",
+          actorUserId: "admin-1",
+          purchaseOrderId: null,
+          supplierId: null,
+          folio: "X".repeat(200),
+          version: 0,
+          createdAt: Timestamp.now(),
+          updatedAt: Timestamp.now(),
+        }),
+      );
+    },
+  );
+
+  rulesTest("denies a reception update that smuggles an invalid optional string", async () => {
+    // The lifecycle branches only allow `status`/`updatedAt` to change, so an
+    // invalid value can never reach a reception through an update either.
+    const receptionId = "reception-smuggled-folio";
+    await testEnv!.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await setDoc(doc(db, `organizations/${orgId}/receptions/${receptionId}`), {
+        id: receptionId,
+        organizationId: orgId,
+        warehouseId: wh1,
+        status: "DRAFT",
+        operationId: "op-smuggled-folio",
+        actorUserId: "admin-1",
+        purchaseOrderId: null,
+        supplierId: null,
+        folio: "MXC959",
+        version: 0,
+        createdAt: Timestamp.now(),
+        updatedAt: Timestamp.now(),
+      });
+    });
+
+    const db = testEnv!.authenticatedContext("admin-1").firestore();
+    await assertFails(
+      updateDoc(doc(db, `organizations/${orgId}/receptions/${receptionId}`), {
+        status: "IN_PROGRESS",
+        folio: "X".repeat(200),
+        updatedAt: serverTimestamp(),
       }),
     );
   });

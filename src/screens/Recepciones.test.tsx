@@ -1,6 +1,6 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ComponentProps } from "react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ReceptionProvider, UIProvider, useReceptionContext } from "@/context";
 import { mergePalletStatuses } from "@/domains/reception/receptionResume";
 import type { PalletDoc } from "@/services/firestore/types";
@@ -12,6 +12,8 @@ const firestoreScenario = vi.hoisted(() => ({
   reception: null as any,
   pallets: [] as any[],
   admin: false,
+  servicesAvailable: true,
+  userId: "user-uid-1",
   mutationOptions: {
     canDelete: false,
     canCancel: false,
@@ -41,18 +43,21 @@ vi.mock("@/config/featureFlags", () => ({
 vi.mock("@/lib/firebase", () => ({ db: {} }));
 
 vi.mock("@/services/firestore", () => ({
-  createFirestoreServices: () => ({
-    receptions: {
-      getByWarehouse: vi.fn(async (warehouseId: string) =>
-        warehouseId === "wh_tehuacan_1" ? firestoreScenario.receptions : [],
-      ),
-      getById: vi.fn(async () => firestoreScenario.reception),
-      mutationOptions: vi.fn(async () => firestoreScenario.mutationOptions),
-      mutateReception,
-      advanceToInProgress,
-    },
-    pallets: { getByReception: vi.fn(async () => firestoreScenario.pallets) },
-  }),
+  createFirestoreServices: () =>
+    firestoreScenario.servicesAvailable
+      ? {
+          receptions: {
+            getByWarehouse: vi.fn(async (warehouseId: string) =>
+              warehouseId === "wh_tehuacan_1" ? firestoreScenario.receptions : [],
+            ),
+            getById: vi.fn(async () => firestoreScenario.reception),
+            mutationOptions: vi.fn(async () => firestoreScenario.mutationOptions),
+            mutateReception,
+            advanceToInProgress,
+          },
+          pallets: { getByReception: vi.fn(async () => firestoreScenario.pallets) },
+        }
+      : undefined,
 }));
 
 vi.mock("@/services/tarimaQrDownload", () => ({ downloadTarimaQrBatch }));
@@ -64,8 +69,16 @@ vi.mock("@/hooks/useAuthorization", () => ({
     canAccessWarehouse: (warehouseId: string) =>
       ["wh_tehuacan_1", "wh_tehuacan_2"].includes(warehouseId),
     hasAnyRole: () => firestoreScenario.admin,
+    // The signed-in user is part of the authorization state: the reception
+    // advance must record it as the actor.
+    user: { uid: firestoreScenario.userId },
+    profile: { userId: firestoreScenario.userId },
   }),
-  isPermissionDenied: () => false,
+  isPermissionDenied: (error: unknown) =>
+    typeof error === "object" &&
+    error !== null &&
+    "code" in error &&
+    String((error as { code?: unknown }).code).includes("permission-denied"),
 }));
 
 // Helper function to map reception data for useCollection
@@ -116,7 +129,7 @@ vi.mock("@/hooks/useFirestore", async () => {
   };
 });
 
-import Recepciones from "./Recepciones";
+import Recepciones, { describeResumeFailure } from "./Recepciones";
 
 function ReceptionStateProbe() {
   const { currentScreen, currentReception, editReceptionData, sessionState } =
@@ -336,6 +349,8 @@ describe("Recepciones presentation", () => {
     firestoreScenario.reception = null;
     firestoreScenario.pallets = [];
     firestoreScenario.admin = false;
+    firestoreScenario.servicesAvailable = true;
+    firestoreScenario.userId = "user-uid-1";
     firestoreScenario.mutationOptions = {
       canDelete: false,
       canCancel: false,
@@ -346,6 +361,8 @@ describe("Recepciones presentation", () => {
     routerNavigate.mockClear();
     downloadTarimaQrBatch.mockClear();
     mutateReception.mockClear();
+    advanceToInProgress.mockClear();
+    advanceToInProgress.mockResolvedValue(undefined);
   });
   it("renders local reception cards and keeps selection wired", () => {
     const onSelectTarima = vi.fn();
@@ -691,5 +708,140 @@ describe("Recepciones presentation", () => {
     );
     expect(screen.getByTestId("current-screen")).toHaveTextContent("recepciones");
     expect(routerNavigate).not.toHaveBeenCalled();
+  });
+});
+
+describe("Recepciones resume failures", () => {
+  // The setup file replaces `console.error` in `beforeAll`, so the spy has to
+  // be installed per test, after that hook has run.
+  let consoleError: ReturnType<typeof vi.spyOn>;
+
+  function draftReception(overrides: Record<string, unknown> = {}) {
+    return {
+      id: "reception-draft",
+      folio: "REC-RESUME-4",
+      supplierName: "El Florido",
+      warehouseId: "wh_tehuacan_1",
+      status: "DRAFT",
+      scheduledDate: "2026-09-19",
+      plannedPallets: [
+        {
+          qrIdentifier: "TQR-4-001",
+          palletNumber: 1,
+          productName: "Agua",
+          quantity: 10,
+          unit: "cajas",
+          lineIndex: 0,
+          status: "PLANNED",
+        },
+      ],
+      ...overrides,
+    };
+  }
+
+  beforeEach(() => {
+    firestoreScenario.enabled = true;
+    firestoreScenario.servicesAvailable = true;
+    firestoreScenario.userId = "user-uid-1";
+    firestoreScenario.admin = false;
+    firestoreScenario.receptions = [];
+    firestoreScenario.reception = null;
+    firestoreScenario.pallets = [];
+    firestoreScenario.mutationOptions = {
+      canDelete: false,
+      canCancel: false,
+      canRestore: false,
+      canHide: false,
+      canShow: false,
+    };
+    routerNavigate.mockClear();
+    advanceToInProgress.mockClear();
+    advanceToInProgress.mockResolvedValue(undefined);
+    consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    consoleError.mockClear();
+  });
+
+  afterEach(() => {
+    firestoreScenario.enabled = false;
+    firestoreScenario.receptions = [];
+    firestoreScenario.reception = null;
+  });
+
+  it("advances a draft with the signed-in user as the actor", async () => {
+    const reception = draftReception();
+    firestoreScenario.receptions = [reception];
+    firestoreScenario.reception = reception;
+
+    renderRecepciones();
+    fireEvent.click(await screen.findByRole("button", { name: "Reanudar recepción REC-RESUME-4" }));
+
+    await waitFor(() => {
+      expect(advanceToInProgress).toHaveBeenCalledWith(
+        "reception-draft",
+        "user-uid-1",
+        expect.stringMatching(/^op-resume-/),
+      );
+    });
+  });
+
+  it("names the real problem when Firestore denies the advance", async () => {
+    const denial = Object.assign(new Error("Missing or insufficient permissions."), {
+      code: "permission-denied",
+    });
+    advanceToInProgress.mockRejectedValueOnce(denial);
+    const reception = draftReception();
+    firestoreScenario.receptions = [reception];
+    firestoreScenario.reception = reception;
+
+    renderRecepciones();
+    fireEvent.click(await screen.findByRole("button", { name: "Reanudar recepción REC-RESUME-4" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "No pudiste avanzar esta recepción: tus permisos no permiten modificarla.",
+    );
+    // The original error is always logged.
+    expect(consoleError).toHaveBeenCalledWith(
+      "[Recepciones] No se pudo continuar la recepción",
+      denial,
+    );
+  });
+
+  it("keeps the warehouse-scope message for a reception outside the member warehouses", async () => {
+    const reception = draftReception({ warehouseId: "wh_otra_1" });
+    firestoreScenario.receptions = [reception];
+    firestoreScenario.reception = reception;
+
+    renderRecepciones();
+    fireEvent.click(await screen.findByRole("button", { name: "Reanudar recepción REC-RESUME-4" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "Conectate con permisos de almacén para continuar una recepción.",
+    );
+    expect(advanceToInProgress).not.toHaveBeenCalled();
+  });
+});
+
+describe("describeResumeFailure", () => {
+  it("does not blame the permissions when the data service is missing", () => {
+    const message = describeResumeFailure("service");
+    expect(message).toBe(
+      "El servicio de datos no está disponible. Recargá la página e intentá de nuevo.",
+    );
+    expect(message).not.toContain("permisos de almacén");
+  });
+
+  it("keeps the warehouse-scope message for the explicit warehouse check", () => {
+    expect(describeResumeFailure("warehouse")).toBe(
+      "Conectate con permisos de almacén para continuar una recepción.",
+    );
+  });
+
+  it("names the real problem for a denied write and for a denied read", () => {
+    expect(describeResumeFailure("update")).toBe(
+      "No pudiste avanzar esta recepción: tus permisos no permiten modificarla. Pedile a un administrador que revise tu acceso.",
+    );
+    expect(describeResumeFailure("read")).toBe(
+      "No pudiste consultar esta recepción: tus permisos no permiten leerla. Pedile a un administrador que revise tu acceso.",
+    );
   });
 });

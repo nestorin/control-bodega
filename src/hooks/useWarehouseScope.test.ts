@@ -34,7 +34,8 @@ function catalog(warehouses: Array<Pick<Almacen, "id" | "nombre" | "activo">>) {
 const WH1 = "wh_tehuacan_1";
 const WH2 = "wh_tehuacan_2";
 const WH3 = "piloto-1";
-const CANONICAL_IDS = [WH1, WH2, WH3];
+const WH4 = "wh_alta_servicios";
+const CANONICAL_IDS = [WH1, WH2, WH3, WH4];
 
 describe("useWarehouseScope", () => {
   it("expands a global role to every active catalog warehouse", () => {
@@ -149,14 +150,30 @@ describe("useWarehouseScope", () => {
   it("keeps a user-created warehouse that the catalog publishes", () => {
     authState.current = {
       canQuery: true,
-      warehouseIds: ["ALM-001"],
+      warehouseIds: ["ALM-003"],
       hasAnyRole: () => false,
     };
-    catalog([{ id: "ALM-001", nombre: "Almacén nuevo", activo: true }]);
+    catalog([{ id: "ALM-003", nombre: "Almacén nuevo", activo: true }]);
 
     const { result } = renderHook(() => useWarehouseScope());
 
-    expect(result.current.accessibleWarehouseIds).toEqual(["ALM-001"]);
+    expect(result.current.accessibleWarehouseIds).toEqual(["ALM-003"]);
+  });
+
+  it("resolves a reserved legacy code to its canonical warehouse", () => {
+    authState.current = {
+      canQuery: true,
+      // ALM-001 is a legacy alias of the first Tehuacan warehouse: it can
+      // never identify a warehouse document, so it resolves to the canonical
+      // id even when the catalog does not publish it.
+      warehouseIds: ["ALM-001"],
+      hasAnyRole: () => false,
+    };
+    catalog([{ id: WH1, nombre: "Tehuacan-1", activo: true }]);
+
+    const { result } = renderHook(() => useWarehouseScope());
+
+    expect(result.current.accessibleWarehouseIds).toEqual([WH1]);
   });
 
   it("keeps an empty scope empty without falling back to a default warehouse", () => {
