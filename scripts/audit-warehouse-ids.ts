@@ -38,7 +38,7 @@ import {
 } from "../src/config/warehouses";
 
 const ORG_ID = process.env.FIREBASE_ORG_ID ?? "org_exepa_001";
-const PROJECT_ID = process.env.FIREBASE_PROJECT_ID ?? process.env.GCLOUD_PROJECT;
+const PROJECT_ID = process.env.FIREBASE_PROJECT_ID || "exepa-almacen-safe";
 
 type Finding = {
   key: string;
@@ -48,7 +48,7 @@ type Finding = {
 };
 
 function getDb() {
-  const app = getApps()[0] ?? initializeApp(PROJECT_ID ? { projectId: PROJECT_ID } : {});
+  const app = getApps()[0] ?? initializeApp({ projectId: PROJECT_ID });
   return getFirestore(app);
 }
 
@@ -110,10 +110,22 @@ async function main() {
   const blocking = findings.filter((finding) => finding.blocking);
 
   console.log("warehouse-id audit");
+  console.log(`project: ${PROJECT_ID}`);
   console.log(`org: ${ORG_ID}`);
   console.log(`scanned: ${snapshot.size}`);
   console.log(`valid: ${valid}`);
   console.log(`findings: ${findings.length} (blocking: ${blocking.length})`);
+
+  // An empty scan is NOT a clean result: it means the project or the
+  // organization path is wrong, and reporting "OK" would hide it.
+  if (snapshot.size === 0) {
+    console.log(
+      `result: FAIL (no warehouse documents found in ${PROJECT_ID}/${ORG_ID}; ` +
+        "check the project id and the organization id)",
+    );
+    process.exitCode = 1;
+    return;
+  }
 
   for (const [index, finding] of findings.entries()) {
     console.log(
