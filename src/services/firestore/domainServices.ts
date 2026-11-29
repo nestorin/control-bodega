@@ -1086,7 +1086,11 @@ export class ShipmentService extends BaseService<ShipmentDoc> {
     }
     return this.getById(shipmentId) as Promise<ShipmentDoc>;
 
-    /* istanbul ignore next -- retained only as migration reference; unreachable by design. */
+    /* istanbul ignore next -- retained only as migration reference; unreachable by design.
+       WARNING: this legacy path writes the OUT movement with the declared PALLET COUNT
+       and the line unit, while the inventory ledger is unit-blind and the reception
+       writes BOXES into it. The authorized callable (confirm_shipment) now writes the
+       scanned pallets' boxes and unit instead. Do NOT revive this block. */
     const shipmentRef = doc(this.db, `organizations/${this.orgId}/shipments/${shipmentId}`);
     const shipmentBeforeTransaction = await getDoc(shipmentRef);
     if (!shipmentBeforeTransaction.exists()) throw new Error("Embarque no encontrado");

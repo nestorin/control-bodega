@@ -27,6 +27,7 @@ const harness = vi.hoisted(() => ({
   savePalletCapture: vi.fn(),
   createPalletsForReception: vi.fn(),
   warehousesGetAll: vi.fn(),
+  refreshInventarioAlmacen: vi.fn(),
 }));
 
 /** The reception belongs to this warehouse: it owns every write. */
@@ -53,6 +54,20 @@ vi.mock("@/hooks/useAuthorization", () => ({
     accessStatus: "ACTIVE",
     profile: { userId: "user-uid-1", role: "ALMACENISTA", warehouseId: RECEPTION_WAREHOUSE },
     canQuery: true,
+  }),
+}));
+vi.mock("@/hooks/useInventory", () => ({
+  useInventory: () => ({
+    inventario: {},
+    almacenActivo: null,
+    loading: false,
+    error: null,
+    inicializarInventario: vi.fn(),
+    activarAlmacen: vi.fn(),
+    aumentarInventario: vi.fn(),
+    reducirInventario: vi.fn(),
+    getInventarioAlmacen: vi.fn(() => ({})),
+    refreshInventarioAlmacen: harness.refreshInventarioAlmacen,
   }),
 }));
 vi.mock("@/services/firestore", () => ({
@@ -207,6 +222,8 @@ describe("CapturaTarima warehouse ownership", () => {
     harness.savePalletCapture.mockResolvedValue(undefined);
     harness.createPalletsForReception.mockReset();
     harness.createPalletsForReception.mockResolvedValue(undefined);
+    harness.refreshInventarioAlmacen.mockReset();
+    harness.refreshInventarioAlmacen.mockResolvedValue(undefined);
   });
 
   it("validates the QR against the reception's warehouse", async () => {
@@ -288,7 +305,7 @@ describe("CapturaTarima warehouse ownership", () => {
     expect(await screen.findByText("✓ QR Detectado")).toBeInTheDocument();
   });
 
-  it("adds the received stock to the reception's warehouse", async () => {
+  it("refreshes the reception's warehouse instead of writing a second movement", async () => {
     const { onAumentarInventario } = renderCaptura();
     await waitForActiveWarehouse();
 
@@ -297,12 +314,26 @@ describe("CapturaTarima warehouse ownership", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Guardar y siguiente/ }));
 
+    // The backend callable committed the RECEIPT movement, the lot projection
+    // and the pallet document in one transaction.
+    await waitFor(() => expect(harness.createPalletsForReception).toHaveBeenCalledTimes(1));
+
+    // The ledger is the sum of its movements: a client movement would count
+    // the same physical boxes twice.
+    expect(onAumentarInventario).not.toHaveBeenCalled();
+
+    // The stale cache is re-read from the ledger of the RECEPTION's warehouse:
+    // neither the globally active warehouse nor the hardcoded NORTH fallback.
     await waitFor(() =>
-      expect(onAumentarInventario).toHaveBeenCalledWith(RECEPTION_WAREHOUSE, [
-        { productoId: "product-1", cajas: 10 },
-      ]),
+      expect(harness.refreshInventarioAlmacen).toHaveBeenCalledWith(RECEPTION_WAREHOUSE),
     );
-    expect(onAumentarInventario).not.toHaveBeenCalledWith(ACTIVE_WAREHOUSE, expect.anything());
-    expect(onAumentarInventario).not.toHaveBeenCalledWith(NORTH_FALLBACK, expect.anything());
+    expect(harness.refreshInventarioAlmacen).not.toHaveBeenCalledWith(
+      ACTIVE_WAREHOUSE,
+      expect.anything(),
+    );
+    expect(harness.refreshInventarioAlmacen).not.toHaveBeenCalledWith(
+      NORTH_FALLBACK,
+      expect.anything(),
+    );
   });
 });

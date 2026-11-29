@@ -164,7 +164,7 @@ export default function CapturaTarima({
   const { catalogoProductos, catalogoConversiones, catalogosLoading, refreshCatalogos } =
     useCatalogos();
 
-  const { aumentarInventario, getInventarioAlmacen } = useInventory();
+  const { aumentarInventario, getInventarioAlmacen, refreshInventarioAlmacen } = useInventory();
 
   const { closeSidebarOnMobile, isMobile } = useUIContext();
 
@@ -692,14 +692,34 @@ export default function CapturaTarima({
         prev.map((pallet, index) => (index === currentIndex ? updatedTarima : pallet)),
       );
 
+      // ── Inventory ownership ────────────────────────────────────────────────
+      // The backend owns the inventory movement exactly when it owns the
+      // capture write: `createPalletsForReception` commits the RECEIPT
+      // movement, the lot projection and the pallet document in ONE Firestore
+      // transaction. The inventory ledger is the SUM of its movements, so a
+      // SECOND movement written by the client would count the same physical
+      // boxes twice: the stock would read 12 boxes while the lot projection
+      // (written by the same backend transaction) reads 6.
+      // When the backend owns the write, the client only refreshes its cache
+      // from the ledger. The client-side increase stays for the local-only
+      // path, where no backend wrote anything and the client owns the stock.
+      // The ownership is resolved ONCE, so the persist block and the inventory
+      // block can never disagree about who writes the movement.
+      const backendCapture =
+        useFirestore && fsServices && currentReception?.receptionId
+          ? {
+              services: fsServices,
+              reception: currentReception,
+              receptionId: currentReception.receptionId,
+            }
+          : null;
+
       // Persist to Firestore
-      if (useFirestore && fsServices && currentReception?.receptionId) {
-        const operationId = checkpointOperationId(
-          currentReception.receptionId,
-          currentTarima.numero,
-        );
-        await fsServices.receptions.savePalletCapture(
-          currentReception.receptionId,
+      if (backendCapture) {
+        const { services, reception, receptionId } = backendCapture;
+        const operationId = checkpointOperationId(receptionId, currentTarima.numero);
+        await services.receptions.savePalletCapture(
+          receptionId,
           currentTarima.id,
           lotToSave,
           expiryToSave,
@@ -710,16 +730,16 @@ export default function CapturaTarima({
         // with the server-owned capture state and is rejected for legacy docs by
         // Firestore Rules. Activate the validated checkpoint through the callable
         // that atomically updates the plan, pallet, inventory movement and lot.
-        if (!profile?.userId || !currentTarima.productId || !currentReception.warehouseId) {
+        if (!profile?.userId || !currentTarima.productId || !reception.warehouseId) {
           throw new Error(
             "No se pudo identificar la tarima, el usuario o el almacén de la recepción.",
           );
         }
-        await fsServices.pallets.createPalletsForReception(
-          currentReception.receptionId,
+        await services.pallets.createPalletsForReception(
+          receptionId,
           [
             {
-              warehouseId: currentReception.warehouseId,
+              warehouseId: reception.warehouseId,
               productId: currentTarima.productId,
               qrIdentifier: currentTarima.id,
               quantity: currentTarima.cajas,
@@ -732,12 +752,12 @@ export default function CapturaTarima({
           profile.userId,
           `${operationId}-activate`,
         );
-        const updatedPlannedPallets = (currentReception.plannedPallets ?? []).map((pallet) =>
+        const updatedPlannedPallets = (reception.plannedPallets ?? []).map((pallet) =>
           pallet.qrIdentifier === currentTarima.id
             ? { ...pallet, status: "RECEIVED" as const, activated: true }
             : pallet,
         );
-        setCurrentReception({ ...currentReception, plannedPallets: updatedPlannedPallets });
+        setCurrentReception({ ...reception, plannedPallets: updatedPlannedPallets });
       }
 
       // Update inventory. The stock belongs to the RECEPTION's warehouse: the
@@ -750,9 +770,19 @@ export default function CapturaTarima({
         );
         if (producto?.productId) {
           if (receptionWarehouseId) {
-            onAumentarInventario(receptionWarehouseId, [
-              { productoId: producto.productId, cajas: currentTarima.cajas },
-            ]);
+            if (backendCapture) {
+              // The backend already committed the RECEIPT movement, so the
+              // client must NOT write another one: the ledger is a sum and a
+              // second movement would double count the stock. The cache is
+              // stale instead, so it is re-read from the ledger.
+              await refreshInventarioAlmacen(receptionWarehouseId);
+            } else {
+              // Local-only path: no backend wrote anything, so the client
+              // owns the stock and must record it. Fire-and-forget, as before.
+              onAumentarInventario(receptionWarehouseId, [
+                { productoId: producto.productId, cajas: currentTarima.cajas },
+              ]);
+            }
           } else {
             setCaptureError(
               "No se pudo actualizar el inventario: la recepción no tiene almacén asignado.",
