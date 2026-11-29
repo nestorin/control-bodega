@@ -2440,7 +2440,13 @@ export default function Embarques({
     // (an explicit screen selection, otherwise the unique active warehouse).
     const newShipmentWarehouseId = activeWarehouseId;
     if (!newShipmentWarehouseId) {
-      setErrorFs("Selecciona el almacén de salida del embarque");
+      // A catalog that is still loading is not an ambiguous working context:
+      // say which one it is, so the operator knows whether to wait or choose.
+      setErrorFs(
+        catalogos?.catalogosLoading
+          ? "Cargando almacenes…"
+          : "Selecciona el almacén de salida del embarque",
+      );
       return;
     }
     const warehouseName = warehouseNameFor(newShipmentWarehouseId);

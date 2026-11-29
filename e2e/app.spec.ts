@@ -171,6 +171,13 @@ test.describe("Embarque Flow", () => {
 
   test("Nuevo embarque - Step 1: Datos generales", async ({ page }) => {
     await page.getByRole("button", { name: "Embarques", exact: true }).first().click();
+    // The shipment belongs to ONE warehouse, and the operator chooses it. Wait
+    // for the catalog to publish its warehouses and pick one explicitly, so
+    // the test never depends on the catalog being loaded before the click.
+    const warehouseFilter = page.getByLabel("Filtrar por almacén");
+    await expect(warehouseFilter.locator("option", { hasText: "Tehuacan-1" })).toHaveCount(1);
+    await warehouseFilter.selectOption({ label: "Tehuacan-1" });
+
     await page.getByRole("button", { name: "Nuevo embarque", exact: true }).click();
     await expect(page.getByText("Datos del embarque")).toBeVisible({
       timeout: 10000,
