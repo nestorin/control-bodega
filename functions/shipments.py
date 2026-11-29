@@ -23,8 +23,59 @@ WAREHOUSE_ALIASES = {
 # memberships carry it.
 ALLOWED_ROLES = {"OPERATOR", "SUPERVISOR", "AUDITOR", "ADMIN", "SUPER_ADMIN"}
 
+# The evidence slots a shipment accepts. An incremental patch may carry any
+# subset of them, but never a slot outside this set.
+SHIPMENT_EVIDENCE_SLOTS = frozenset({
+    "loadedTrailer",
+    "trailerBox",
+    "internalSeal",
+    "externalSeal",
+    "signedDocument",
+    "invoice",
+    "carrier",
+})
+# `carrier` holds the carrier name, not a storage path. Every other slot holds
+# one (or a list of) storage paths under the shipment's own warehouse.
+SHIPMENT_EVIDENCE_PATH_SLOTS = frozenset(SHIPMENT_EVIDENCE_SLOTS - {"carrier"})
+
 def _error(message: str) -> https_fn.HttpsError:
     return https_fn.HttpsError("failed-precondition", message)
+
+
+def _shipment_evidence_prefix(warehouse_id: str, shipment_id: str) -> str:
+    return f"organizations/{ORG_ID}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
+
+
+def _validate_shipment_evidence_patch(evidence: dict, shipment_id: str, warehouse_id: str) -> None:
+    """Validate an INCREMENTAL evidence patch.
+
+    Only the slots present in the patch are validated: the shipment may still
+    be missing the rest of its evidence while it is being prepared. The
+    completeness of the whole set is the completion operation's business
+    (`_validate_shipment_evidence`).
+    """
+    unknown = sorted(set(evidence) - SHIPMENT_EVIDENCE_SLOTS)
+    if unknown:
+        raise _error(f"Shipment evidence slot is not supported: {unknown[0]}")
+    if not evidence:
+        raise _error("Shipment evidence patch is empty")
+
+    prefix = _shipment_evidence_prefix(warehouse_id, shipment_id)
+    for field, value in evidence.items():
+        if field == "loadedTrailer":
+            if (
+                not isinstance(value, list)
+                or not value
+                or any(not isinstance(path, str) or not path for path in value)
+            ):
+                raise _error("Loaded trailer evidence is required")
+            paths = list(value)
+        else:
+            if not isinstance(value, str) or not value:
+                raise _error(f"Shipment evidence slot {field} is invalid")
+            paths = [value] if field in SHIPMENT_EVIDENCE_PATH_SLOTS else []
+        if any(not path.startswith(prefix) or path.startswith("blob:") for path in paths):
+            raise _error("Shipment evidence path is invalid")
 
 
 def _lot_projection_id(warehouse_id, product_id, lot, expiry_date):
@@ -48,7 +99,7 @@ def _validate_shipment_evidence(shipment: dict, shipment_id: str, warehouse_id: 
     loaded = evidence.get("loadedTrailer")
     if not isinstance(loaded, list) or not loaded or any(not isinstance(path, str) for path in loaded):
         raise _error("Loaded trailer evidence is required")
-    prefix = f"organizations/{ORG_ID}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
+    prefix = _shipment_evidence_prefix(warehouse_id, shipment_id)
     image_paths = [*loaded, *(evidence[field] for field in required if field != "carrier")]
     if any(not path.startswith(prefix) or path.startswith("blob:") for path in image_paths):
         raise _error("Shipment evidence path is invalid")
@@ -318,6 +369,8 @@ def confirm_shipment(req: https_fn.CallableRequest):
         })
         return {"shipmentId": shipment_id, "status": "COMPLETED", "idempotent": False}
 
+    return _transaction(db.transaction())
+
 
 @https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
 def save_shipment_evidence(req: https_fn.CallableRequest):
@@ -369,17 +422,9 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
         if not _warehouse_allowed(member, warehouse_id):
             raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
 
-        # Validate evidence paths
-        required = {"trailerBox", "internalSeal", "externalSeal", "signedDocument", "invoice", "carrier"}
-        if any(not isinstance(evidence.get(field), str) or not evidence.get(field) for field in required):
-            raise _error("Shipment evidence is incomplete")
-        loaded = evidence.get("loadedTrailer")
-        if not isinstance(loaded, list) or not loaded or any(not isinstance(path, str) for path in loaded):
-            raise _error("Loaded trailer evidence is required")
-        prefix = f"organizations/{ORG_ID}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
-        image_paths = [*loaded, *(evidence[field] for field in required if field != "carrier")]
-        if any(not path.startswith(prefix) or path.startswith("blob:") for path in image_paths):
-            raise _error("Shipment evidence path is invalid")
+        # Validate the INCREMENTAL patch: only the supplied slots are checked,
+        # and every supplied path must live under the shipment's own warehouse.
+        _validate_shipment_evidence_patch(evidence, shipment_id, warehouse_id)
 
         previous = read_document(transaction, operation_ref)
         if previous is not None and previous.exists:
@@ -388,7 +433,14 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
                 return {"shipmentId": shipment_id, "idempotent": True}
             raise _error("Shipment evidence already has another operation")
 
-        transaction.update(shipment_ref, {"evidencePhotos": evidence, "updatedAt": firestore.SERVER_TIMESTAMP})
+        # MERGE the patch over the evidence already stored. A supplied slot
+        # REPLACES the stored value; `loadedTrailer` is replaced by the list the
+        # client sends, never appended to.
+        stored_evidence = shipment.get("evidencePhotos")
+        merged_evidence = dict(stored_evidence) if isinstance(stored_evidence, dict) else {}
+        merged_evidence.update(evidence)
+
+        transaction.update(shipment_ref, {"evidencePhotos": merged_evidence, "updatedAt": firestore.SERVER_TIMESTAMP})
         audit_ref = db.collection(f"organizations/{ORG_ID}/audit_events").document()
         transaction.set(audit_ref, {"organizationId": ORG_ID, "warehouseId": warehouse_id,
             "entityType": "shipment", "entityId": shipment_id, "action": "SAVE_EVIDENCE",

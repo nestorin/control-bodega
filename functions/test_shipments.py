@@ -28,6 +28,35 @@ def _shipment_evidence(org_id, warehouse_id, shipment_id):
     }
 
 
+# The completion operation decrements the lot projection of every scanned
+# pallet, so a realistic pallet carries its lot traceability and the lot
+# projection it belongs to exists.
+PALLET_LOT = "LOT-1"
+PALLET_EXPIRY = "2027-01-01"
+
+
+def _pallet_snapshot(org_id, warehouse_id, pallet_id, product_id):
+    return _Snapshot(
+        {
+            "id": pallet_id,
+            "organizationId": org_id,
+            "warehouseId": warehouse_id,
+            "productId": product_id,
+            "lot": PALLET_LOT,
+            "expiryDate": PALLET_EXPIRY,
+            "quantity": 1,
+        },
+        _Reference(f"organizations/{org_id}/receptions/reception-1/pallets/{pallet_id}"),
+    )
+
+
+def _lot_projection_document(org_id, warehouse_id, product_id, boxes=10):
+    projection_id = shipments._lot_projection_id(
+        warehouse_id, product_id, PALLET_LOT, PALLET_EXPIRY
+    )
+    return f"organizations/{org_id}/lotes_caducidades/{projection_id}", _Snapshot({"cajas": boxes})
+
+
 class _Snapshot:
     def __init__(self, data=None, reference=None):
         self.exists = data is not None
@@ -199,6 +228,7 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
         warehouse_id = "wh_tehuacan_1"
         product_id = "product-1"
         pallet_id = "pallet-1"
+        lot_path, lot_snapshot = _lot_projection_document(org_id, warehouse_id, product_id)
         documents = {
             f"organizations/{org_id}/users/operator-1": _Snapshot({
                 "userId": "operator-1",
@@ -219,17 +249,13 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
                     "palletsScanned": [pallet_id],
                 }],
             }),
+            lot_path: lot_snapshot,
         }
         queries = {
             f"organizations/{org_id}/inventory_movements": [
                 _Snapshot({"direction": "IN", "quantity": 5}),
             ],
-            "pallets": [
-                _Snapshot(
-                    {"id": pallet_id, "productId": product_id},
-                    _Reference(f"organizations/{org_id}/pallets/{pallet_id}"),
-                ),
-            ],
+            "pallets": [_pallet_snapshot(org_id, warehouse_id, pallet_id, product_id)],
         }
         transaction = _Transaction(documents, queries)
         request = SimpleNamespace(
@@ -273,6 +299,7 @@ class ShipmentMovementTimestampTests(unittest.TestCase):
         warehouse_id = "wh_tehuacan_1"
         product_id = "product-1"
         pallet_id = "pallet-1"
+        lot_path, lot_snapshot = _lot_projection_document(org_id, warehouse_id, product_id)
         documents = {
             f"organizations/{org_id}/users/operator-1": _Snapshot({
                 "userId": "operator-1",
@@ -293,17 +320,13 @@ class ShipmentMovementTimestampTests(unittest.TestCase):
                     "palletsScanned": [pallet_id],
                 }],
             }),
+            lot_path: lot_snapshot,
         }
         queries = {
             f"organizations/{org_id}/inventory_movements": [
                 _Snapshot({"direction": "IN", "quantity": 5}),
             ],
-            "pallets": [
-                _Snapshot(
-                    {"id": pallet_id, "productId": product_id},
-                    _Reference(f"organizations/{org_id}/pallets/{pallet_id}"),
-                ),
-            ],
+            "pallets": [_pallet_snapshot(org_id, warehouse_id, pallet_id, product_id)],
         }
         transaction = _Transaction(documents, queries)
         request = SimpleNamespace(
@@ -340,6 +363,7 @@ class ShipmentSuperAdminMembershipTests(unittest.TestCase):
         shipment_id = "shipment-1"
         product_id = "product-1"
         pallet_id = "pallet-1"
+        lot_path, lot_snapshot = _lot_projection_document(org_id, warehouse_id, product_id)
         documents = {
             f"organizations/{org_id}/users/{uid}": _Snapshot({
                 "userId": uid,
@@ -359,17 +383,13 @@ class ShipmentSuperAdminMembershipTests(unittest.TestCase):
                     "palletsScanned": [pallet_id],
                 }],
             }),
+            lot_path: lot_snapshot,
         }
         queries = {
             f"organizations/{org_id}/inventory_movements": [
                 _Snapshot({"direction": "IN", "quantity": 5}),
             ],
-            "pallets": [
-                _Snapshot(
-                    {"id": pallet_id, "productId": product_id},
-                    _Reference(f"organizations/{org_id}/pallets/{pallet_id}"),
-                ),
-            ],
+            "pallets": [_pallet_snapshot(org_id, warehouse_id, pallet_id, product_id)],
         }
         transaction = _Transaction(documents, queries)
         request = SimpleNamespace(
@@ -448,6 +468,206 @@ class ShipmentSuperAdminMembershipTests(unittest.TestCase):
         self.assertEqual(result["shipmentId"], "shipment-1")
         self.assertEqual(result["status"], "COMPLETED")
         self.assertFalse(result["idempotent"])
+
+
+class ShipmentEvidencePatchTests(unittest.TestCase):
+    """The evidence callable accepts an INCREMENTAL patch, not a full set."""
+
+    def _save_evidence(self, evidence, stored_evidence=None, warehouse_id="wh_tehuacan_2"):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-evidence-1"
+        operation_id = "shipment-evidence-operation-1"
+        documents = {
+            f"organizations/{org_id}/users/operator-1": _Snapshot({
+                "userId": "operator-1",
+                "organizationId": org_id,
+                "status": "ACTIVE",
+                "role": "OPERATOR",
+                "warehouseId": warehouse_id,
+            }),
+            f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
+                "organizationId": org_id,
+                "warehouseId": warehouse_id,
+                "status": "PROGRAMMED",
+                "evidencePhotos": stored_evidence if stored_evidence is not None else {},
+            }),
+        }
+        transaction = _Transaction(documents, {})
+        request = SimpleNamespace(
+            auth=SimpleNamespace(uid="operator-1"),
+            data={
+                "shipmentId": shipment_id,
+                "operationId": operation_id,
+                "evidencePhotos": evidence,
+            },
+        )
+
+        with (
+            patch.object(shipments.firestore, "client", return_value=_Database(transaction)),
+            patch.object(shipments.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            result = inspect.unwrap(shipments.save_shipment_evidence)(request)
+
+        return result, transaction, org_id, shipment_id, warehouse_id
+
+    def test_an_invoice_only_patch_is_accepted_and_merged(self):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-evidence-1"
+        warehouse_id = "wh_tehuacan_2"
+        prefix = f"organizations/{org_id}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
+        stored = {
+            "loadedTrailer": [prefix + "loaded-one.jpg"],
+            "carrier": "Carrier",
+        }
+
+        result, transaction, org_id, shipment_id, warehouse_id = self._save_evidence(
+            {"invoice": prefix + "invoice.jpg"}, stored_evidence=stored
+        )
+
+        self.assertFalse(result["idempotent"])
+        shipment_path = f"organizations/{org_id}/shipments/{shipment_id}"
+        updates = {write[0].path: write[1] for write in transaction.updates}
+        self.assertIn(shipment_path, updates)
+        self.assertEqual(
+            updates[shipment_path]["evidencePhotos"],
+            {
+                "loadedTrailer": [prefix + "loaded-one.jpg"],
+                "carrier": "Carrier",
+                "invoice": prefix + "invoice.jpg",
+            },
+        )
+        self.assertIs(updates[shipment_path]["updatedAt"], firestore.SERVER_TIMESTAMP)
+
+    def test_an_unknown_evidence_slot_is_rejected(self):
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._save_evidence({"unexpectedSlot": "value"})
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertIn("not supported", raised.exception.message)
+
+    def test_an_empty_evidence_patch_is_rejected(self):
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._save_evidence({})
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.message, "Shipment evidence patch is empty")
+
+    def test_an_evidence_path_outside_the_shipment_warehouse_is_rejected(self):
+        org_id = shipments.ORG_ID
+        foreign_prefix = (
+            f"organizations/{org_id}/warehouses/wh_tehuacan_1/shipments/other-shipment/evidence/"
+        )
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._save_evidence({"invoice": foreign_prefix + "invoice.jpg"})
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.message, "Shipment evidence path is invalid")
+
+    def test_the_carrier_name_is_accepted_because_it_is_not_a_storage_path(self):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-evidence-1"
+        warehouse_id = "wh_tehuacan_2"
+
+        result, transaction, org_id, shipment_id, warehouse_id = self._save_evidence(
+            {"carrier": "Transportista Exepa"}
+        )
+
+        self.assertFalse(result["idempotent"])
+        shipment_path = f"organizations/{org_id}/shipments/{shipment_id}"
+        updates = {write[0].path: write[1] for write in transaction.updates}
+        self.assertEqual(
+            updates[shipment_path]["evidencePhotos"], {"carrier": "Transportista Exepa"}
+        )
+
+
+class ShipmentCompletionEvidenceTests(unittest.TestCase):
+    """The completion operation still demands the COMPLETE evidence set."""
+
+    def _confirm_shipment_with_evidence(self, evidence):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-incomplete-evidence"
+        warehouse_id = "wh_tehuacan_1"
+        product_id = "product-1"
+        pallet_id = "pallet-1"
+        lot_path, lot_snapshot = _lot_projection_document(org_id, warehouse_id, product_id)
+        documents = {
+            f"organizations/{org_id}/users/operator-1": _Snapshot({
+                "userId": "operator-1",
+                "organizationId": org_id,
+                "status": "ACTIVE",
+                "role": "OPERATOR",
+                "warehouseId": warehouse_id,
+            }),
+            f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
+                "organizationId": org_id,
+                "warehouseId": warehouse_id,
+                "status": "IN_PROGRESS",
+                "evidencePhotos": evidence,
+                "lines": [{
+                    "productId": product_id,
+                    "quantity": 1,
+                    "unit": "pallet",
+                    "palletsScanned": [pallet_id],
+                }],
+            }),
+            lot_path: lot_snapshot,
+        }
+        queries = {
+            f"organizations/{org_id}/inventory_movements": [
+                _Snapshot({"direction": "IN", "quantity": 5}),
+            ],
+            "pallets": [
+                _Snapshot(
+                    {
+                        "id": pallet_id,
+                        "productId": product_id,
+                        "lot": "LOT-1",
+                        "expiryDate": "2027-01-01",
+                        "quantity": 1,
+                    },
+                    _Reference(f"organizations/{org_id}/pallets/{pallet_id}"),
+                ),
+            ],
+        }
+        transaction = _Transaction(documents, queries)
+        request = SimpleNamespace(
+            auth=SimpleNamespace(uid="operator-1"),
+            data={"shipmentId": shipment_id, "operationId": "shipment-confirm-operation-1"},
+        )
+
+        with (
+            patch.object(shipments.firestore, "client", return_value=_Database(transaction)),
+            patch.object(shipments.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            return inspect.unwrap(shipments.confirm_shipment)(request), transaction
+
+    def test_confirm_shipment_refuses_an_incomplete_evidence_set(self):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-incomplete-evidence"
+        warehouse_id = "wh_tehuacan_1"
+        prefix = f"organizations/{org_id}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._confirm_shipment_with_evidence({"invoice": prefix + "invoice.jpg"})
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.message, "Shipment evidence is incomplete")
+
+    def test_confirm_shipment_accepts_the_complete_evidence_set(self):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-incomplete-evidence"
+        warehouse_id = "wh_tehuacan_1"
+
+        result, transaction = self._confirm_shipment_with_evidence(
+            _shipment_evidence(org_id, warehouse_id, shipment_id)
+        )
+
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertFalse(result["idempotent"])
+        shipment_path = f"organizations/{org_id}/shipments/{shipment_id}"
+        updates = {write[0].path: write[1] for write in transaction.updates}
+        self.assertEqual(updates[shipment_path]["status"], "COMPLETED")
 
 
 class ShipmentModuleInitializationTests(unittest.TestCase):
