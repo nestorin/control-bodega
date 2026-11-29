@@ -4,7 +4,7 @@ import { isFeatureEnabled } from "@/config/featureFlags";
 import { createFirestoreServices } from "@/services/firestore";
 import { db } from "@/lib/firebase";
 import { useAuthorization, isPermissionDenied } from "@/hooks/useAuthorization";
-import { resolveWorkingWarehouse } from "@/context/CatalogosContext";
+import { resolveWorkingWarehouse, useOptionalCatalogosContext } from "@/context/CatalogosContext";
 import {
   WAREHOUSE_IDS,
   WAREHOUSES,
@@ -587,6 +587,7 @@ function TabAlmacenes({
   const [deleteTarget, setDeleteTarget] = useState<Almacen | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState("");
   const [activatingId, setActivatingId] = useState<string | null>(null);
+  const catalogos = useOptionalCatalogosContext();
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -644,6 +645,11 @@ function TabAlmacenes({
           actorUserId,
           `op-activate-${id}-${Date.now()}`,
         );
+        // The catalog is organization-wide: publish the new state so every
+        // module (inventory scope, working context, warehouse selectors) sees
+        // the activated warehouse instead of the stale one. Without this the
+        // rest of the app keeps serving the previous active warehouse.
+        await catalogos?.refreshCatalogos();
       }
 
       // Actualizar estado local tras confirmar persistencia
