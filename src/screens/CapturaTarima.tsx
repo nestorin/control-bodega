@@ -763,6 +763,9 @@ export default function CapturaTarima({
 
       // Move to next or complete
       if (isLastTarima) {
+        // The phase machine only accepts "pallets" -> "finalDocument" ->
+        // "completed". Transitioning straight to "completed" is rejected.
+        transition("finalDocument");
         transition("completed");
         onFinish();
       } else {
@@ -815,6 +818,18 @@ export default function CapturaTarima({
   const currentTarima = tarimasList[currentIndex];
   const isLastTarima = currentIndex >= tarimasList.length - 1;
   const completedCount = tarimasList.filter((t) => t.completed).length;
+  // SAFETY NET: every planned pallet is already captured, so the capture
+  // screen has nothing left to do. Without this the screen is a dead end:
+  // "Guardar y siguiente" is disabled and no other action exists.
+  const everyPalletCompleted = tarimasList.length > 0 && tarimasList.every((t) => t.completed);
+
+  function finishCapture() {
+    // The phase machine only accepts "pallets" -> "finalDocument" ->
+    // "completed".
+    transition("finalDocument");
+    transition("completed");
+    onFinish();
+  }
 
   // ============================================
   // Render
@@ -1139,6 +1154,16 @@ export default function CapturaTarima({
             </button>
           )}
         </div>
+
+        {everyPalletCompleted && (
+          <button
+            type="button"
+            onClick={finishCapture}
+            className="w-full py-3 px-4 bg-[#f2b84b] border border-[#f2b84b] text-[#16343f] rounded-lg hover:bg-[#e0a842] transition-colors font-medium"
+          >
+            Continuar a confirmar recepción
+          </button>
+        )}
       </div>
 
       {/* Admin Modal */}

@@ -3,18 +3,45 @@ import type { PalletDoc } from "@/services/firestore/types";
 import type { PlannedReceptionPallet } from "@/services/firestore/types";
 import type { ReceptionData, Screen } from "@/types";
 
-export type ResumeTargetScreen = Extract<Screen, "editar-recepcion" | "captura-tarima">;
+export type ResumeTargetScreen = Extract<
+  Screen,
+  "editar-recepcion" | "captura-tarima" | "completada"
+>;
+
+/**
+ * A planned pallet is complete when it was already captured.
+ *
+ * The reception document marks an activated pallet as "ACTIVE" and the
+ * pallet documents themselves reach "RECEIVED".
+ */
+function isPalletComplete(pallet: PlannedReceptionPallet): boolean {
+  return pallet.activated === true || pallet.status === "ACTIVE" || pallet.status === "RECEIVED";
+}
 
 /**
  * Reception navigation is state-driven, so every resume entry point must map
  * persisted documents to the same context state and target screen.
+ *
+ * An in-progress reception whose planned pallets are ALL captured can only
+ * be confirmed from the completed screen: the capture flow has nothing left
+ * to capture, and the confirmation button lives there. Without the planned
+ * pallets the result stays on the capture screen, because the caller cannot
+ * prove that every pallet is complete.
  */
-export function resolveResumeTarget(status: ReceptionDoc["status"]): ResumeTargetScreen | null {
+export function resolveResumeTarget(
+  status: ReceptionDoc["status"],
+  plannedPallets?: PlannedReceptionPallet[],
+): ResumeTargetScreen | null {
   // "Reanudar" is the operational continuation action. Editing remains a
   // separate row-menu action; a draft must enter pallet capture and transition
   // to IN_PROGRESS before the capture screen is shown.
   if (status === "DRAFT") return "captura-tarima";
-  if (status === "IN_PROGRESS") return "captura-tarima";
+  if (status === "IN_PROGRESS") {
+    if (plannedPallets && plannedPallets.length > 0 && plannedPallets.every(isPalletComplete)) {
+      return "completada";
+    }
+    return "captura-tarima";
+  }
   return null;
 }
 

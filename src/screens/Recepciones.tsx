@@ -752,13 +752,11 @@ export default function Recepciones({
         throw resumeFailure("warehouse");
       }
 
-      const target = intent === "resume" ? resolveResumeTarget(doc.status) : intent;
-      if (!target) {
-        throw new Error("La recepción seleccionada no se puede reanudar.");
-      }
+      let target: ResumeTargetScreen | null = null;
+      let mergedData: ReceptionData | null = null;
 
-      if (target === "editar-recepcion") {
-        editReception(doc.id, doc as unknown as ReceptionData);
+      if (intent === "editar-recepcion") {
+        target = intent;
       } else {
         // Only advance to IN_PROGRESS if still DRAFT (rules require DRAFT -> IN_PROGRESS transition)
         if (doc.status === "DRAFT") {
@@ -777,11 +775,32 @@ export default function Recepciones({
           );
         }
         failureSource = "read";
-        const mergedData = await loadReceptionDataForResume(fsServices, recId, [
-          receptionWarehouseId,
-        ]);
+        // The merged data carries the REAL pallet statuses, read from the
+        // pallets/ subcollection. They are more reliable than the document
+        // array, which the capture flow does not update.
+        mergedData = await loadReceptionDataForResume(fsServices, recId, [receptionWarehouseId]);
+        const plannedPallets = mergedData.plannedPallets?.length
+          ? mergedData.plannedPallets
+          : doc.plannedPallets;
+        target = intent === "resume" ? resolveResumeTarget(doc.status, plannedPallets) : intent;
+      }
+
+      if (!target) {
+        throw new Error("La recepción seleccionada no se puede reanudar.");
+      }
+
+      if (target === "editar-recepcion") {
+        editReception(doc.id, doc as unknown as ReceptionData);
+      } else {
         setCurrentReception(mergedData);
         transition("pallets");
+        if (target === "completada") {
+          // The confirmation button lives on the completed screen, and the
+          // phase machine only accepts "pallets" -> "finalDocument" ->
+          // "completed". `setCurrentReception` reset the phase to "planning".
+          transition("finalDocument");
+          transition("completed");
+        }
       }
 
       navigate(target, "recepciones");
