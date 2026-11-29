@@ -34,6 +34,32 @@ vi.mock("@/hooks/useAuthorization", () => ({
 
 vi.mock("@/lib/firebase", () => ({ db: {} }));
 
+// The catalog publishes exactly ONE active warehouse, so the working context
+// resolves to it without the operator having to choose.
+vi.mock("@/context/CatalogosContext", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/context/CatalogosContext")>();
+  return {
+    ...actual,
+    useOptionalCatalogosContext: () => ({
+      catalogoProductos: [],
+      catalogoProveedores: [],
+      catalogoConversiones: [],
+      catalogoAlmacenes: [
+        {
+          id: "wh_tehuacan_1",
+          nombre: "Tehuacan-1",
+          ubicacion: "",
+          responsable: "",
+          activo: true,
+          creadoEn: "",
+        },
+      ],
+      catalogosLoading: false,
+      catalogosError: null,
+    }),
+  };
+});
+
 vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
     conversions: { getAll: vi.fn().mockResolvedValue({ data: [] }) },

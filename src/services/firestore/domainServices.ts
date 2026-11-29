@@ -1050,10 +1050,12 @@ export class ShipmentService extends BaseService<ShipmentDoc> {
     return this.getById(shipmentId) as Promise<ShipmentDoc>;
   }
 
-  // Save shipment evidence photos (storage paths) via callable
+  // Save shipment evidence photos (storage paths) via callable.
+  // The callable accepts an INCREMENTAL PATCH: only the slots that changed
+  // are sent and the backend merges them over the stored evidence map.
   async saveEvidence(
     shipmentId: string,
-    evidencePhotos: {
+    evidencePhotos: Partial<{
       loadedTrailer: string[];
       trailerBox: string;
       internalSeal: string;
@@ -1061,7 +1063,7 @@ export class ShipmentService extends BaseService<ShipmentDoc> {
       signedDocument: string;
       invoice: string;
       carrier: string;
-    },
+    }>,
     actorUserId: string,
     operationId: string,
   ): Promise<void> {

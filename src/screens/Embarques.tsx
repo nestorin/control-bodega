@@ -5,17 +5,17 @@ import { isFeatureEnabled } from "@/config/featureFlags";
 import { db, storage } from "@/lib/firebase";
 import { createFirestoreServices } from "@/services/firestore";
 import { useAuthorization, isPermissionDenied } from "@/hooks/useAuthorization";
-import type { ShipmentDoc, ShipmentLine } from "@/services/firestore/types";
+import type { PalletDoc, ShipmentDoc, ShipmentLine } from "@/services/firestore/types";
 import { ImprimirEtiquetas } from "@/components/ImprimirEtiquetas";
 import { ScannerTarimas } from "@/components/ScannerTarimas";
 import { planificarEmbarque } from "@/services/embarques";
 import { httpsCallable, getFunctions } from "firebase/functions";
 import { getStockDisponible } from "@/services/inventario";
 import type { DocumentoCargado } from "@/types/documento";
-import type { Tarima } from "@/types/embarque";
 import { getWarehouseName } from "@/config/warehouses";
 import { WarehouseSelector } from "@/components/inventario/WarehouseSelector";
 import { useWarehouseScope } from "@/hooks/useWarehouseScope";
+import { useWorkingWarehouseSelection } from "@/hooks/useWorkingWarehouseSelection";
 import { useOptionalCatalogosContext } from "@/context/CatalogosContext";
 import { mergeById } from "@/utils/mergeById";
 import { buildUpcomingExpiryAlert } from "@/services/expiryAlerts";
@@ -24,7 +24,7 @@ import { normalizeShipmentProducts } from "@/services/domain/shipmentProductSele
 import { useQrScanner } from "@/hooks/useQrScanner";
 import { Panel } from "@/components/ui";
 import { uploadShipmentEvidence, type ShipmentEvidenceFileSlot } from "@/services/shipmentEvidence";
-import { doc, getDoc, DB, TARIMAS_COL, parseQR } from "@/services/embarques";
+import { sameTarimaQr } from "@/types/qrcode";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -67,6 +67,12 @@ interface Embarque {
   folio: string;
   cliente: string;
   bodega: string;
+  /**
+   * DOCUMENT OWNERSHIP: the warehouse this shipment belongs to. It is fixed
+   * at creation and every later write follows the document, never the
+   * screen selector.
+   */
+  warehouseId?: string;
   productos: Producto[];
   tarimasEscaneadas: TarimaEscaneada[];
   evidencePhotos: Partial<Evidencia>;
@@ -82,10 +88,12 @@ interface FirestoreShipment {
   folio: string;
   cliente: string;
   bodega: string;
-  warehouseId: string;
+  warehouseId?: string;
   lines: ShipmentLine[];
   tarimasEscaneadas: TarimaEscaneada[];
-  evidencePhotos: Partial<Evidencia>;
+  evidencePhotos?: Partial<Evidencia>;
+  /** Legacy evidence field, still readable on documents written before `evidencePhotos`. */
+  evidencia?: Partial<Evidencia>;
   status: ShipmentDoc["status"];
   paso: Paso;
   fechaCreacion: string;
@@ -193,11 +201,56 @@ const EMBARQUES_INICIALES: Embarque[] = [
   },
 ];
 
+/**
+ * The declared pallet count is always an INTEGER.
+ *
+ * Documents written by older clients store `lines[].quantity` as a string
+ * ("1"). The backend compares the value literally and rejects a string, so
+ * the count is normalized at the boundary instead of travelling through the
+ * UI as a string.
+ *
+ * A value that cannot be read as a number (a non-numeric string, null,
+ * undefined, NaN) or a negative count is NOT turned into a plausible count:
+ * it becomes 0, and the line cannot reach completion until the operator
+ * declares the real number of pallets.
+ */
+function toDeclaredPalletCount(value: unknown): number {
+  let numeric: number;
+  if (typeof value === "number") {
+    numeric = value;
+  } else if (typeof value === "string" && value.trim() !== "") {
+    numeric = Number(value.trim());
+  } else {
+    return 0;
+  }
+  if (!Number.isFinite(numeric)) return 0;
+  return Math.max(0, Math.trunc(numeric));
+}
+
+/**
+ * Indexes of the lines that do not declare a POSITIVE integer pallet count.
+ *
+ * A shipment can only be completed when every line declares its count: the
+ * backend compares `quantity` literally and rejects anything outside that
+ * range, so the screen refuses the completion instead of letting the
+ * operator reach a rejection they cannot act on.
+ */
+function linesWithoutDeclaredCount(productos: Producto[]): number[] {
+  return productos
+    .map((product, index) => ({ product, index }))
+    .filter(
+      ({ product }) =>
+        !Number.isInteger(product.tarimasDeclaradas) || product.tarimasDeclaradas < 1,
+    )
+    .map(({ index }) => index);
+}
+
 // Convert local Embarque to Firestore ShipmentLine[]
 function toShipmentLines(productos: Producto[]): ShipmentLine[] {
   return productos.map((p) => ({
     productId: p.productId ?? p.id,
-    quantity: p.tarimasDeclaradas,
+    // The declared pallet count always travels as an integer.
+    quantity: toDeclaredPalletCount(p.tarimasDeclaradas),
     unit: p.unidad,
     palletsScanned: [],
   }));
@@ -207,20 +260,23 @@ function toShipmentLines(productos: Producto[]): ShipmentLine[] {
 function fromFirestoreShipment(
   fs: FirestoreShipment,
   catalogoProductos: CatalogoProducto[],
+  catalogoAlmacenes: ReadonlyArray<{ id: string; nombre: string }> = [],
 ): Embarque {
   // Map productId back to product names from catalog
   const productos = fs.lines.map((line) => {
     const cat = catalogoProductos.find((c) => c.id === line.productId);
+    // The stored count may be a string ("1"); it is read as a NUMBER here.
+    const declaredCount = toDeclaredPalletCount(line.quantity);
     return {
       id: line.productId,
       productId: line.productId,
       nombre: cat?.nombre || line.productId,
-      cantidad: line.quantity,
+      cantidad: declaredCount,
       unidad: line.unit as Unidad,
       precioUnitario: 0, // Not stored in Firestore
       piezasPorCaja: "",
       cajasPorTarima: "",
-      tarimasDeclaradas: line.quantity,
+      tarimasDeclaradas: declaredCount,
     };
   });
 
@@ -231,14 +287,24 @@ function fromFirestoreShipment(
     CANCELLED: "completado", // Treat cancelled as completed for UI
   };
 
+  // DOCUMENT OWNERSHIP: the shipment keeps the warehouse it was created in.
+  // The display name is derived from the catalog, so it can never diverge
+  // from the id the document actually owns.
+  const warehouseId = fs.warehouseId;
+  const catalogWarehouse = warehouseId
+    ? catalogoAlmacenes.find((almacen) => almacen.id === warehouseId)
+    : undefined;
+
   return {
     id: fs.id,
     folio: fs.folio,
     cliente: fs.cliente,
-    bodega: fs.bodega,
+    bodega: catalogWarehouse?.nombre ?? fs.bodega,
+    warehouseId,
     productos,
     tarimasEscaneadas: fs.tarimasEscaneadas,
-    evidencePhotos: fs.evidencePhotos ?? {},
+    // Compat: documents written before `evidencePhotos` carried `evidencia`.
+    evidencePhotos: fs.evidencePhotos ?? fs.evidencia ?? {},
     status: statusMap[fs.status] || "programado",
     paso: fs.paso,
     fechaCreacion: fs.fechaCreacion,
@@ -291,6 +357,15 @@ function statusColor(s: EmbarqueStatus) {
     : s === "en-proceso"
       ? { bg: "#fff3cd", text: "#856404" }
       : { bg: "#e8eef6", text: "#3276a8" };
+}
+
+/**
+ * A shipment is resumable while it has not been completed: a PROGRAMMED
+ * shipment (still in preparation) and an IN_PROGRESS shipment (already
+ * loading) can both be reopened and worked on.
+ */
+function isResumable(status: EmbarqueStatus): boolean {
+  return status === "programado" || status === "en-proceso";
 }
 
 // ─── Components ───────────────────────────────────────────────────────────────
@@ -663,6 +738,20 @@ export function Paso1({
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const { runOcr, loading, result, error, clear } = useOcr();
+  const catalogos = useOptionalCatalogosContext();
+
+  // DOCUMENT OWNERSHIP: the shipment's warehouse is READ-ONLY. Its display
+  // name is derived from the catalog entry of the id the document owns, so it
+  // can never diverge from the owned warehouse.
+  const warehouseName = useMemo(() => {
+    const warehouseId = embarque.warehouseId;
+    if (!warehouseId) return embarque.bodega ?? "";
+    return (
+      catalogos?.catalogoAlmacenes.find((almacen) => almacen.id === warehouseId)?.nombre ??
+      embarque.bodega ??
+      warehouseId
+    );
+  }, [catalogos, embarque.warehouseId, embarque.bodega]);
 
   function updateField(field: keyof Embarque, val: string) {
     onChange({ ...embarque, [field]: val });
@@ -824,15 +913,13 @@ export function Paso1({
           </div>
           <div>
             <Label>Bodega de salida</Label>
-            <select
-              value={embarque.bodega}
-              onChange={(e) => updateField("bodega", e.target.value)}
-              className="border border-[#dce4e7] rounded-[10px] px-3 py-2 text-[14px] text-[#172126] w-full outline-none focus:border-[#3276a8] bg-white"
+            <div
+              data-testid="shipment-warehouse"
+              className="border border-[#dce4e7] rounded-[10px] px-3 py-2 text-[14px] font-semibold text-[#172126] w-full bg-[#f8fafb]"
               style={{ fontFamily: "'Inter', sans-serif" }}
             >
-              <option>Tehuacan-1</option>
-              <option>Tehuacan-2</option>
-            </select>
+              {warehouseName || "Sin almacén asignado"}
+            </div>
           </div>
           <div>
             <Label>Fecha programada (opcional)</Label>
@@ -1029,7 +1116,7 @@ export function Paso1({
                     </div>
                     <div>
                       <Label>Tarimas a enviar</Label>
-                      {tarimasAuto !== null ? (
+                      {tarimasAuto !== null && tarimasAuto > 0 ? (
                         <div className="flex items-center gap-2">
                           <div
                             className="border border-[#16343f] rounded-[10px] px-3 py-2 text-[14px] font-bold text-[#16343f] bg-[#e8f2f7] flex-1"
@@ -1048,15 +1135,17 @@ export function Paso1({
                       )}
                     </div>
                   </div>
-                  {tarimasAuto !== null && p.tarimasDeclaradas !== tarimasAuto && (
-                    <button
-                      className="text-[11px] text-[#3276a8] underline mt-1"
-                      onClick={() => updateProducto(idx, "tarimasDeclaradas", tarimasAuto)}
-                      style={{ fontFamily: "'Inter', sans-serif" }}
-                    >
-                      Usar valor calculado ({tarimasAuto})
-                    </button>
-                  )}
+                  {tarimasAuto !== null &&
+                    tarimasAuto > 0 &&
+                    p.tarimasDeclaradas !== tarimasAuto && (
+                      <button
+                        className="text-[11px] text-[#3276a8] underline mt-1"
+                        onClick={() => updateProducto(idx, "tarimasDeclaradas", tarimasAuto)}
+                        style={{ fontFamily: "'Inter', sans-serif" }}
+                      >
+                        Usar valor calculado ({tarimasAuto})
+                      </button>
+                    )}
                 </div>
               </div>
             );
@@ -1147,14 +1236,12 @@ function Paso2({
   onNext,
   useFirestore,
   fsServices,
-  activeWarehouseId,
 }: {
   embarque: Embarque;
   onChange: (e: Embarque) => void;
   onNext: () => void;
   useFirestore: boolean;
   fsServices: any;
-  activeWarehouseId: string;
 }) {
   const [qrInput, setQrInput] = useState("");
   const [caducidadAlert, setCaducidadAlert] = useState<string | null>(null);
@@ -1175,47 +1262,39 @@ function Paso2({
 
   const tarimasTotales = totalTarimas(embarque.productos);
 
-  async function findProductoByTarima(tarId: string): Promise<Producto | null> {
-    // Parse QR to get embarqueId and tarimaIndex
-    const parsed = parseQR(tarId);
-    if (!parsed) return null;
-
-    const { embarqueId, tarimaIndex } = parsed;
-
-    // Verify this QR belongs to the current embarque
-    if (embarqueId !== embarque.id) return null;
-
-    // Fetch the tarima from Firestore to get its productId
-    if (useFirestore && fsServices) {
-      try {
-        const tarimaSnap = await getDoc(doc(DB, TARIMAS_COL, tarId));
-        if (!tarimaSnap.exists()) return null;
-        const tarima = tarimaSnap.data() as Tarima;
-
-        // Find the product in the embarque that matches this tarima's productId
-        const producto = embarque.productos.find((p) => p.id === tarima.productoId);
-        return producto ?? null;
-      } catch (err) {
-        console.warn("Error fetching tarima from Firestore:", err);
-      }
-    }
-
-    // Fallback: local-only logic - find product with remaining capacity
-    const scanned = embarque.tarimasEscaneadas;
-    for (const p of embarque.productos) {
-      const used = scanned.filter((t) => t.productoNombre === p.nombre).length;
-      if (used < p.tarimasDeclaradas) return p;
-    }
-    return null;
+  /**
+   * Resolve the scanned code to the pallet document that owns it.
+   *
+   * The backend compares `qrIdentifier` LITERALLY, so the canonical casing is
+   * read from Firestore instead of being guessed in the client. The lookup is
+   * bounded to the shipment's OWN warehouse.
+   */
+  async function findPalletByQr(rawId: string): Promise<PalletDoc | null> {
+    if (!useFirestore || !fsServices?.pallets) return null;
+    const warehouseId = embarque.warehouseId;
+    if (!warehouseId) return null;
+    const exact = await fsServices.pallets.getByQR(rawId, [warehouseId]);
+    if (exact) return exact;
+    // The printed code may differ in casing from the stored identifier.
+    const pallets = await fsServices.pallets.getByWarehouse(warehouseId);
+    return (
+      pallets.find((pallet: PalletDoc) => sameTarimaQr(pallet.qrIdentifier ?? "", rawId)) ?? null
+    );
   }
 
   async function checkCaducidades(producto: Producto) {
     // Alerts must come from the persisted lot catalog. In local-only mode there
     // is no authoritative source, so intentionally show no alert.
     if (!useFirestore || !fsServices?.lotesCaducidades) return;
+    // DOCUMENT OWNERSHIP: the lots are read from the shipment's own warehouse.
+    const warehouseId = embarque.warehouseId;
+    if (!warehouseId) return;
 
     try {
-      const lots = await fsServices.lotesCaducidades.getByProduct(activeWarehouseId, producto.id);
+      const lots = await fsServices.lotesCaducidades.getByProduct(
+        warehouseId,
+        producto.productId ?? producto.id,
+      );
       setCaducidadAlert(buildUpcomingExpiryAlert(lots));
     } catch (err) {
       // A scan should still succeed if the optional alert query is unavailable.
@@ -1224,14 +1303,17 @@ function Paso2({
   }
 
   async function handleScan(scannedId?: string) {
-    const id = (scannedId ?? qrInput).trim().toUpperCase();
-    if (!id) return;
+    // The scanned text is kept VERBATIM (trim only): the backend compares
+    // `qrIdentifier` literally, so uppercasing it breaks the match.
+    const rawId = (scannedId ?? qrInput).trim();
+    if (!rawId) return;
     setError(null);
     setCaducidadAlert(null);
     setScanning(true);
 
-    if (embarque.tarimasEscaneadas.find((t) => t.id === id)) {
-      setError(`La tarima ${id} ya fue escaneada.`);
+    const alreadyScanned = embarque.tarimasEscaneadas.find((t) => sameTarimaQr(t.id, rawId));
+    if (alreadyScanned) {
+      setError(`La tarima ${alreadyScanned.id} ya fue escaneada.`);
       setQrInput("");
       setScanning(false);
       return;
@@ -1244,27 +1326,61 @@ function Paso2({
       return;
     }
 
-    const producto = await findProductoByTarima(id);
-    if (!producto) {
-      setError("No hay capacidad declarada para más tarimas en este embarque.");
-      setQrInput("");
-      setScanning(false);
-      return;
+    let producto: Producto;
+    // The canonical identifier is the one the backend compares literally.
+    let canonicalId = rawId;
+
+    if (useFirestore && fsServices) {
+      const pallet = await findPalletByQr(rawId);
+      if (!pallet) {
+        setError(`La tarima ${rawId} no está registrada en este almacén`);
+        setQrInput("");
+        setScanning(false);
+        return;
+      }
+      canonicalId = pallet.qrIdentifier;
+      // The product comes from the pallet, matched against the shipment lines.
+      const match = embarque.productos.find((p) => (p.productId ?? p.id) === pallet.productId);
+      if (!match) {
+        setError(`La tarima ${rawId} no corresponde a ningún producto de este embarque`);
+        setQrInput("");
+        setScanning(false);
+        return;
+      }
+      producto = match;
+    } else {
+      // Local-only mode: there is no pallet registry to read, so the product
+      // is resolved from the declared capacity.
+      const scanned = embarque.tarimasEscaneadas;
+      const match = embarque.productos.find((p) => {
+        const used = scanned.filter((t) => t.productoNombre === p.nombre).length;
+        return used < p.tarimasDeclaradas;
+      });
+      if (!match) {
+        setError("No hay capacidad declarada para más tarimas en este embarque.");
+        setQrInput("");
+        setScanning(false);
+        return;
+      }
+      producto = match;
     }
+
+    // The product id the shipment line uses.
+    const lineProductId = producto.productId ?? producto.id;
 
     // If using Firestore, use scanPallet method
     if (useFirestore && fsServices) {
       try {
         await fsServices.shipments.scanPallet(
           embarque.id,
-          id,
-          producto.id, // Use local product ID as Firestore productId
+          canonicalId,
+          lineProductId,
           "user",
           "op-" + Date.now(),
         );
         // Refresh will happen via updateActive, just update local state for immediate feedback
         const nueva: TarimaEscaneada = {
-          id,
+          id: canonicalId,
           productoNombre: producto.nombre,
           timestamp: new Date().toLocaleTimeString("es-MX", {
             hour: "2-digit",
@@ -1277,7 +1393,7 @@ function Paso2({
         };
         onChange(updated);
         await checkCaducidades(producto);
-        setActiveQr(id);
+        setActiveQr(canonicalId);
         stopScanning();
       } catch (err: any) {
         setError(err.message || "Error al escanear tarima");
@@ -1290,7 +1406,7 @@ function Paso2({
 
     // Local-only logic
     const nueva: TarimaEscaneada = {
-      id,
+      id: canonicalId,
       productoNombre: producto.nombre,
       timestamp: new Date().toLocaleTimeString("es-MX", {
         hour: "2-digit",
@@ -1303,7 +1419,7 @@ function Paso2({
     };
     onChange(updated);
     await checkCaducidades(producto);
-    setActiveQr(id);
+    setActiveQr(canonicalId);
     stopScanning();
 
     const total = updated.tarimasEscaneadas.length;
@@ -1416,7 +1532,7 @@ function Paso2({
               style={{ fontFamily: "'Inter', sans-serif" }}
             />
           </div>
-          <Btn onClick={handleScan} className="w-full sm:w-auto">
+          <Btn onClick={() => void handleScan()} className="w-full sm:w-auto">
             Validar
           </Btn>
         </div>
@@ -1738,9 +1854,32 @@ function Paso3({
   const [loadedPreviews, setLoadedPreviews] = useState<string[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(0);
+  // The declared count is typed as text so a partial number is not lost while
+  // the line is being repaired.
+  const [countDrafts, setCountDrafts] = useState<Record<string, string>>({});
 
   function set(field: keyof Evidencia, val: string) {
     onChange({ ...embarque, evidencePhotos: { ...ev, [field]: val } });
+  }
+
+  /**
+   * A shipment can only be completed when every line declares its pallet
+   * count: the backend compares `quantity` literally and rejects a value it
+   * cannot read as a positive integer. The screen refuses the completion here
+   * and offers the field to declare the missing count.
+   */
+  const unresolvedCountLines = linesWithoutDeclaredCount(embarque.productos);
+
+  function declareCount(index: number, raw: string) {
+    const line = embarque.productos[index];
+    if (!line) return;
+    setCountDrafts((current) => ({ ...current, [String(index)]: raw }));
+    const numeric = Number(raw);
+    if (!Number.isFinite(numeric) || numeric <= 0) return;
+    const productos = embarque.productos.map((product, i) =>
+      i === index ? { ...product, tarimasDeclaradas: Math.trunc(numeric) } : product,
+    );
+    onChange({ ...embarque, productos });
   }
 
   const canFinish =
@@ -1751,7 +1890,8 @@ function Paso3({
     ev.internalSeal &&
     ev.externalSeal &&
     ev.signedDocument &&
-    uploading === 0;
+    uploading === 0 &&
+    unresolvedCountLines.length === 0;
 
   async function upload(slot: ShipmentEvidenceFileSlot, file: File) {
     setUploading((count) => count + 1);
@@ -1868,6 +2008,44 @@ function Paso3({
           {uploadError && <p className="text-sm text-red-700">{uploadError}</p>}
         </div>
       </SectionCard>
+
+      {unresolvedCountLines.length > 0 && (
+        <div
+          className="rounded-[10px] border border-[#f5c6c2] bg-[#fdecea] p-4 flex flex-col gap-3"
+          data-testid="shipment-count-missing"
+        >
+          <p
+            className="text-[13px] font-bold text-[#c0392b]"
+            style={{ fontFamily: "'Inter', sans-serif" }}
+          >
+            No se puede cerrar el embarque: las líneas siguientes no declaran una cantidad de
+            tarimas válida.
+          </p>
+          {unresolvedCountLines.map((index) => {
+            const line = embarque.productos[index];
+            if (!line) return null;
+            return (
+              <div key={`${line.id}-${index}`} className="flex items-end gap-3 flex-wrap">
+                <p
+                  className="text-[13px] text-[#172126] flex-1 min-w-[180px]"
+                  style={{ fontFamily: "'Inter', sans-serif" }}
+                >
+                  {line.nombre || line.id}
+                </p>
+                <div className="w-[180px]">
+                  <Label>Tarimas a enviar</Label>
+                  <Input
+                    value={countDrafts[String(index)] ?? ""}
+                    onChange={(v) => declareCount(index, v)}
+                    type="number"
+                    placeholder="—"
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      )}
 
       <div className="flex justify-end gap-3">
         <Btn variant="primary" onClick={onFinish} disabled={!canFinish}>
@@ -1995,7 +2173,7 @@ function EmbarqueCard({
           </svg>
           Ver
         </Btn>
-        {em.status === "en-proceso" && onContinuar && (
+        {isResumable(em.status) && onContinuar && (
           <Btn variant="primary" small onClick={onContinuar}>
             <svg
               width="12"
@@ -2099,6 +2277,10 @@ export default function Embarques({
   const { canQuery } = useAuthorization();
   const { accessibleWarehouseIds, warehouseScopeKey } = useWarehouseScope();
   const catalogos = useOptionalCatalogosContext();
+  // WORKING CONTEXT: the warehouse the operator is working in right now. It is
+  // never guessed: a unique active warehouse is the default, several active
+  // warehouses mean the operator has to choose.
+  const workingWarehouse = useWorkingWarehouseSelection();
   const [selectedWarehouse, setSelectedWarehouse] = useState<string>("all");
 
   // A selection outside the accessible scope is ignored: it can happen when the
@@ -2118,9 +2300,10 @@ export default function Embarques({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedWarehouse, scopedSelection, warehouseScopeKey]);
 
-  // Single warehouse id required by the shipment editor and inventory actions.
-  const activeWarehouseId =
-    selectedWarehouse === "all" ? (accessibleWarehouseIds[0] ?? "") : (scopedSelection ?? "");
+  // The warehouse a NEW shipment belongs to: an explicit screen selection
+  // wins, the working context is the fallback. There is never a first-item
+  // fallback: an ambiguous context creates nothing.
+  const activeWarehouseId = scopedSelection ?? workingWarehouse.warehouseId;
 
   const warehouseNameFor = (warehouseId: string): string =>
     catalogos?.catalogoAlmacenes.find((almacen) => almacen.id === warehouseId)?.nombre ??
@@ -2232,7 +2415,9 @@ export default function Embarques({
 
       // Partial failures keep the successful warehouses visible.
       const allShipments = mergeById(fulfilled.flatMap((result) => result.value));
-      const converted = allShipments.map((s: any) => fromFirestoreShipment(s, catalogoProductos));
+      const converted = allShipments.map((s: any) =>
+        fromFirestoreShipment(s, catalogoProductos, catalogos?.catalogoAlmacenes ?? []),
+      );
       setEmbarques((current) => {
         const localDraft = activeLocalDraftRef.current;
         if (!localDraft || converted.some((shipment) => shipment.id === localDraft.id)) {
@@ -2251,10 +2436,11 @@ export default function Embarques({
   }, [useFirestore, fsServices, catalogoProductos, warehouseScopeKey, selectedWarehouse]);
 
   function createNew(programado = false) {
-    // A shipment always belongs to exactly one warehouse.
+    // A shipment always belongs to exactly one warehouse: the WORKING CONTEXT
+    // (an explicit screen selection, otherwise the unique active warehouse).
     const newShipmentWarehouseId = activeWarehouseId;
     if (!newShipmentWarehouseId) {
-      setErrorFs("Selecciona un almacén para crear el embarque");
+      setErrorFs("Selecciona el almacén de salida del embarque");
       return;
     }
     const warehouseName = warehouseNameFor(newShipmentWarehouseId);
@@ -2265,6 +2451,8 @@ export default function Embarques({
       folio: "",
       cliente: "",
       bodega: warehouseName,
+      // DOCUMENT OWNERSHIP: fixed at creation, and never rewritten.
+      warehouseId: newShipmentWarehouseId,
       productos: [newProducto()],
       tarimasEscaneadas: [],
       evidencePhotos: {},
@@ -2330,29 +2518,29 @@ export default function Embarques({
     // Dual-write to Firestore
     if (useFirestore && fsServices) {
       const lines = toShipmentLines(updated.productos);
-      // Preserve existing scanned pallets
-      const existing = embarques.find((e) => e.id === updated.id);
-      if (existing) {
-        lines.forEach((line, i) => {
-          const existingLine = existing.productos[i];
-          if (existingLine) {
-            const scanned = existing.tarimasEscaneadas.filter(
-              (t) => t.productoNombre === existingLine.nombre,
-            );
-            line.palletsScanned = scanned.map((t) => t.id);
-          }
-        });
-      }
+      // The scanned pallets belong to the shipment LINES. They are restored
+      // from the state that is being persisted, never from the previous state:
+      // a pallet that was just scanned must not be dropped from the document
+      // the moment the client writes it back.
+      lines.forEach((line, i) => {
+        const product = updated.productos[i];
+        if (!product) return;
+        const scanned = updated.tarimasEscaneadas.filter(
+          (t) => t.productoNombre === product.nombre,
+        );
+        line.palletsScanned = scanned.map((t) => t.id);
+      });
 
       const shipmentUpdate: Record<string, unknown> = {
         lines,
         folio: updated.folio,
         cliente: updated.cliente,
-        bodega: updated.bodega,
         tarimasEscaneadas: updated.tarimasEscaneadas,
-        evidencePhotos: updated.evidencePhotos,
         paso: updated.paso,
       };
+      // `warehouseId` is immutable (document ownership) and `bodega` is derived
+      // from the catalog at read time, so neither is ever written back.
+      // `evidencePhotos` belongs to the backend callable that owns it.
       if (updated.fechaProgramada !== undefined) {
         shipmentUpdate.fechaProgramada = updated.fechaProgramada;
       }
@@ -2387,11 +2575,17 @@ export default function Embarques({
     if (!storage || !fsServices || !useFirestore || !activeEmbarque) {
       throw new Error("Firestore y Storage deben estar disponibles para guardar evidencia");
     }
+    // DOCUMENT OWNERSHIP: the evidence belongs to the shipment's OWN warehouse,
+    // never to the warehouse the screen selector happens to show.
+    const documentWarehouseId = activeEmbarque.warehouseId;
+    if (!documentWarehouseId) {
+      throw new Error("El embarque no tiene almacén asignado");
+    }
     const shipmentId = await resolveShipmentId(activeEmbarque.id);
     const path = await uploadShipmentEvidence(
       storage,
       ORG_ID,
-      activeWarehouseId,
+      documentWarehouseId,
       shipmentId,
       slot,
       file,
@@ -2400,16 +2594,20 @@ export default function Embarques({
       ...activeEmbarque,
       id: shipmentId,
     };
+    // INCREMENTAL PATCH: only the uploaded slot is persisted. The backend
+    // merges it over the evidence the shipment already stores.
+    const patch =
+      slot === "loadedTrailer"
+        ? { loadedTrailer: [...(current.evidencePhotos.loadedTrailer ?? []), path] }
+        : { [slot]: path };
     const evidencePhotos = {
       ...current.evidencePhotos,
-      ...(slot === "loadedTrailer"
-        ? { loadedTrailer: [...(current.evidencePhotos.loadedTrailer ?? []), path] }
-        : { [slot]: path }),
+      ...patch,
     };
     // Persist via backend callable (validates paths and auth)
     await fsServices.shipments.saveEvidence(
       shipmentId,
-      evidencePhotos as {
+      patch as Partial<{
         loadedTrailer: string[];
         trailerBox: string;
         internalSeal: string;
@@ -2417,7 +2615,7 @@ export default function Embarques({
         signedDocument: string;
         invoice: string;
         carrier: string;
-      },
+      }>,
       "user",
       `op-evidence-${Date.now()}`,
     );
@@ -2434,6 +2632,16 @@ export default function Embarques({
 
   async function finishEmbarque() {
     if (!activeEmbarque) return;
+
+    // A line without a declared pallet count can never be completed: the
+    // backend compares `quantity` literally. The screen refuses here instead
+    // of letting the operator reach a rejection they cannot act on.
+    if (linesWithoutDeclaredCount(activeEmbarque.productos).length > 0) {
+      setErrorFs(
+        "No se puede cerrar el embarque: declara la cantidad de tarimas de cada línea del embarque.",
+      );
+      return;
+    }
 
     // If using Firestore, complete the shipment with atomic transaction
     if (useFirestore && fsServices) {
@@ -2469,12 +2677,9 @@ export default function Embarques({
     }
 
     // Local-only logic (fallback)
-    // Reducir inventario del almacén de origen al completar embarque
-    if (onReducirInventario && activeEmbarque.bodega) {
-      // Buscar el almacén por nombre para obtener su ID
-      // En producción esto vendría de un catálogo real
-      const almacenId = activeWarehouseId;
-
+    // Reducir inventario del almacén que el documento posee
+    const documentWarehouseId = activeEmbarque.warehouseId;
+    if (onReducirInventario && documentWarehouseId) {
       const productosParaInventario = activeEmbarque.productos
         .map((p) => ({
           productoId: `PRD-${String(catalogoProductos.findIndex((cp) => cp.nombre === p.nombre) + 1).padStart(3, "0")}`,
@@ -2483,7 +2688,7 @@ export default function Embarques({
         .filter((p) => p.cajas > 0);
 
       if (productosParaInventario.length > 0) {
-        onReducirInventario(almacenId, productosParaInventario);
+        onReducirInventario(documentWarehouseId, productosParaInventario);
       }
     }
 
@@ -2509,7 +2714,7 @@ export default function Embarques({
   }
 
   function goBack() {
-    if (activeEmbarque && activeEmbarque.status === "en-proceso") {
+    if (activeEmbarque && isResumable(activeEmbarque.status)) {
       const updated = { ...activeEmbarque };
       updateActive(updated);
     }
@@ -2531,7 +2736,7 @@ export default function Embarques({
         proveedorId: activeEmbarque.cliente,
         proveedorNombre: activeEmbarque.cliente,
         fecha: new Date(activeEmbarque.fechaCreacion),
-        almacenDestinoId: activeWarehouseId,
+        almacenDestinoId: activeEmbarque.warehouseId ?? activeWarehouseId,
         items: activeEmbarque.productos.map((p) => ({
           productoId: p.id,
           productoNombre: p.nombre,
@@ -2787,7 +2992,13 @@ export default function Embarques({
                     }
                     const allShipments = fulfilled.flatMap((result) => result.value);
                     setEmbarques(
-                      allShipments.map((sh: any) => fromFirestoreShipment(sh, catalogoProductos)),
+                      allShipments.map((sh: any) =>
+                        fromFirestoreShipment(
+                          sh,
+                          catalogoProductos,
+                          catalogos?.catalogoAlmacenes ?? [],
+                        ),
+                      ),
                     );
                     setLoadingFs(false);
                   });
@@ -2910,7 +3121,7 @@ export default function Embarques({
                   setView("ver");
                 }}
                 onContinuar={
-                  em.status === "en-proceso"
+                  isResumable(em.status)
                     ? () => {
                         setActiveId(em.id);
                         setView("crear");
@@ -3152,7 +3363,6 @@ export default function Embarques({
             onNext={goNextPaso}
             useFirestore={useFirestore}
             fsServices={fsServices}
-            activeWarehouseId={activeWarehouseId}
           />
         )}
         {activeEmbarque.paso === 3 && (
@@ -3238,7 +3448,6 @@ export default function Embarques({
                 onNext={goNextPaso}
                 useFirestore={useFirestore}
                 fsServices={fsServices}
-                activeWarehouseId={activeWarehouseId}
               />
             )}
             {activeEmbarque!.paso === 3 && (

@@ -133,6 +133,39 @@ async function seedLotes(): Promise<number> {
 
 // pallets.getByQR runs a collection-group query on qrIdentifier + warehouseId;
 // the mock profile is a global ADMIN, so authorized warehouses are canonical.
+/**
+ * Publish the warehouse catalog the app reads.
+ *
+ * Production publishes every warehouse of the organization and marks exactly
+ * ONE as active: that active warehouse is the working context the operator
+ * works in, and it is what makes a module (shipments, receptions, inventory)
+ * resolve a destination without guessing. Without a catalog the E2E suite
+ * ran against an empty context, which no longer matches any real deployment.
+ */
+const WAREHOUSES = [
+  { id: "wh_tehuacan_1", name: "Tehuacan-1", code: "WH-TEH-01", active: true },
+  { id: "wh_tehuacan_2", name: "Tehuacan-2", code: "WH-TEH-02", active: false },
+  { id: "piloto-1", name: "Piloto-1", code: "WH-PIL-01", active: false },
+  { id: "wh_alta_servicios", name: "Alta-Servicios", code: "WH-ALT-01", active: false },
+];
+
+async function seedWarehouses(): Promise<void> {
+  const now = ts(new Date());
+  for (const warehouse of WAREHOUSES) {
+    await putDocument(`organizations/${ORG_ID}/warehouses/${warehouse.id}`, {
+      id: str(warehouse.id),
+      name: str(warehouse.name),
+      code: str(warehouse.code),
+      organizationId: str(ORG_ID),
+      location: str(""),
+      manager: str(""),
+      active: bool(warehouse.active),
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+}
+
 async function seedPallet(): Promise<void> {
   await putDocument(`organizations/${ORG_ID}/receptions/rec_e2e_001/pallets/pallet_e2e_001`, {
     organizationId: str(ORG_ID),
@@ -163,8 +196,9 @@ function ensureMockAuthState(): void {
 export default async function globalSetup(): Promise<void> {
   ensureMockAuthState();
   const lotes = await seedLotes();
+  await seedWarehouses();
   await seedPallet();
   console.log(
-    `[global-setup] Emulator seeded: ${lotes} lotes + pallet TQR-24891-001 (org=${ORG_ID}, wh=${WAREHOUSE_ID})`,
+    `[global-setup] Emulator seeded: ${lotes} lotes + ${WAREHOUSES.length} almacenes (activo: ${WAREHOUSE_ID}) + pallet TQR-24891-001 (org=${ORG_ID}, wh=${WAREHOUSE_ID})`,
   );
 }

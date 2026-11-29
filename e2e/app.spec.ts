@@ -177,7 +177,9 @@ test.describe("Embarque Flow", () => {
     });
     await expect(page.getByPlaceholder("FAC-2024-0001")).toBeVisible();
     await expect(page.getByPlaceholder("Nombre del cliente")).toBeVisible();
-    await expect(page.locator("select").first()).toBeVisible();
+    // The shipment OWNS its warehouse: the field is read-only and shows the
+    // active warehouse of the catalog, never an editable list.
+    await expect(page.getByTestId("shipment-warehouse")).toHaveText("Tehuacan-1");
   });
 });
 
