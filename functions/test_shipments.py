@@ -35,18 +35,25 @@ PALLET_LOT = "LOT-1"
 PALLET_EXPIRY = "2027-01-01"
 
 
-def _pallet_snapshot(org_id, warehouse_id, pallet_id, product_id, boxes=1, unit="cajas"):
+def _pallet_snapshot(
+    org_id, warehouse_id, pallet_id, product_id, boxes=1, unit="cajas", qr_identifier=None
+):
+    data = {
+        "id": pallet_id,
+        "organizationId": org_id,
+        "warehouseId": warehouse_id,
+        "productId": product_id,
+        "lot": PALLET_LOT,
+        "expiryDate": PALLET_EXPIRY,
+        "quantity": boxes,
+        "unit": unit,
+    }
+    # Production pallets carry BOTH identifiers: the internal pallet id and the
+    # printed QR identifier the scanner reads.
+    if qr_identifier:
+        data["qrIdentifier"] = qr_identifier
     return _Snapshot(
-        {
-            "id": pallet_id,
-            "organizationId": org_id,
-            "warehouseId": warehouse_id,
-            "productId": product_id,
-            "lot": PALLET_LOT,
-            "expiryDate": PALLET_EXPIRY,
-            "quantity": boxes,
-            "unit": unit,
-        },
+        data,
         _Reference(f"organizations/{org_id}/receptions/reception-1/pallets/{pallet_id}"),
     )
 
@@ -87,23 +94,27 @@ class _Collection:
     def document(self, document_id=None):
         return _Reference(f"{self.path}/{document_id or 'generated'}")
 
-    def where(self, *_args):
-        return _Query(self.path)
+    def where(self, field, op=None, value=None):
+        return _Query(self.path, [(field, op, value)])
 
 
 class _CollectionGroup:
     def __init__(self, group_id):
         self.path = group_id
 
-    def where(self, *_args):
-        return _Query(self.path)
+    def where(self, field, op=None, value=None):
+        return _Query(self.path, [(field, op, value)])
 
 
 class _Query:
-    def __init__(self, path):
+    def __init__(self, path, filters=None):
         self.path = path
+        # Every filter the query declares, in order. The index a Firestore
+        # query can use depends on them, so the tests assert on them.
+        self.filters = list(filters or [])
 
-    def where(self, *_args):
+    def where(self, field, op=None, value=None):
+        self.filters.append((field, op, value))
         return self
 
     def limit(self, _count):
@@ -794,6 +805,11 @@ class ShipmentCompletionEvidenceTests(unittest.TestCase):
                 _Snapshot(
                     {
                         "id": pallet_id,
+                        # A production pallet always carries the organization and
+                        # the warehouse it belongs to: the resolution filters
+                        # them in Python when the query cannot.
+                        "organizationId": org_id,
+                        "warehouseId": warehouse_id,
                         "productId": product_id,
                         "lot": "LOT-1",
                         "expiryDate": "2027-01-01",
@@ -841,6 +857,124 @@ class ShipmentCompletionEvidenceTests(unittest.TestCase):
         shipment_path = f"organizations/{org_id}/shipments/{shipment_id}"
         updates = {write[0].path: write[1] for write in transaction.updates}
         self.assertEqual(updates[shipment_path]["status"], "COMPLETED")
+
+
+class ShipmentPalletResolutionIndexTests(unittest.TestCase):
+    """The pallet resolution must only use filters a collection-group index can serve.
+
+    The `pallets` collection group is sharded under many reception parents, so
+    the automatic single-field collection-group index on `qrIdentifier` does not
+    exist. Only the composite index (organizationId, qrIdentifier, warehouseId,
+    __name__) can serve the query, and it requires the `organizationId` filter.
+    """
+
+    def _confirm(self, *, pallet_snapshot, scanned_ids):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-pallet-index-1"
+        warehouse_id = "wh_tehuacan_2"
+        product_id = "CB0401"
+        lot_path, lot_snapshot = _lot_projection_document(org_id, warehouse_id, product_id)
+        documents = {
+            f"organizations/{org_id}/users/operator-1": _Snapshot({
+                "userId": "operator-1",
+                "organizationId": org_id,
+                "status": "ACTIVE",
+                "role": "OPERATOR",
+                "warehouseId": warehouse_id,
+            }),
+            f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
+                "organizationId": org_id,
+                "warehouseId": warehouse_id,
+                "status": "IN_PROGRESS",
+                "evidencePhotos": _shipment_evidence(org_id, warehouse_id, shipment_id),
+                "lines": [{
+                    "productId": product_id,
+                    "quantity": 1,
+                    "unit": "cajas",
+                    "palletsScanned": scanned_ids,
+                }],
+            }),
+            lot_path: lot_snapshot,
+        }
+        queries = {
+            f"organizations/{org_id}/inventory_movements": [
+                _Snapshot({"direction": "IN", "quantity": 6}),
+            ],
+            "pallets": [pallet_snapshot],
+        }
+        transaction = _Transaction(documents, queries)
+        request = SimpleNamespace(
+            auth=SimpleNamespace(uid="operator-1"),
+            data={"shipmentId": shipment_id, "operationId": "shipment-pallet-index-operation-1"},
+        )
+
+        with (
+            patch.object(shipments.firestore, "client", return_value=_Database(transaction)),
+            patch.object(shipments.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            result = inspect.unwrap(shipments.confirm_shipment)(request)
+
+        return result, transaction, org_id
+
+    def _pallet_filters(self, transaction):
+        """The filters of the collection-group query that resolved the pallets."""
+        pallet_reads = [read for read in transaction.reads if read.path == "pallets"]
+        self.assertEqual(len(pallet_reads), 1)
+        return pallet_reads[0].filters
+
+    def test_qr_pallet_query_is_filtered_by_the_organization(self):
+        org_id = shipments.ORG_ID
+        result, transaction, org_id = self._confirm(
+            pallet_snapshot=_pallet_snapshot(
+                org_id, "wh_tehuacan_2", "pallet-1", "CB0401", boxes=6, qr_identifier="TQR-1"
+            ),
+            scanned_ids=["TQR-1"],
+        )
+
+        self.assertEqual(result["status"], "COMPLETED")
+        filters = self._pallet_filters(transaction)
+        # The organization filter is what makes the query indexable: the
+        # single-field collection-group index on `qrIdentifier` does not exist.
+        self.assertEqual(filters[0], ("organizationId", "==", org_id))
+        self.assertEqual(filters[1], ("qrIdentifier", "in", ["TQR-1"]))
+
+    def test_legacy_pallet_query_does_not_use_the_unindexed_id_filter(self):
+        org_id = shipments.ORG_ID
+        result, transaction, org_id = self._confirm(
+            pallet_snapshot=_pallet_snapshot(
+                org_id, "wh_tehuacan_2", "pallet-1", "CB0401", boxes=6
+            ),
+            scanned_ids=["pallet-1"],
+        )
+
+        self.assertEqual(result["status"], "COMPLETED")
+        filters = self._pallet_filters(transaction)
+        # Only the organization filter survives: an `id in [...]` collection
+        # group filter needs an index the project does not have.
+        self.assertEqual(filters, [("organizationId", "==", org_id)])
+        self.assertFalse(any(field == "id" for field, _, _ in filters))
+
+    def test_a_pallet_carrying_both_identifiers_is_resolved_by_its_qr_identifier(self):
+        """A production pallet stores its internal id AND its QR identifier.
+
+        The scanned identifier is the QR one, so a resolved pallet is never a
+        missing pallet: the completeness check compares the scanned
+        identifiers with the resolved ones.
+        """
+        org_id = shipments.ORG_ID
+        result, transaction, org_id = self._confirm(
+            pallet_snapshot=_pallet_snapshot(
+                org_id, "wh_tehuacan_2", "pallet-1", "CB0401", boxes=6, qr_identifier="TQR-1"
+            ),
+            scanned_ids=["TQR-1"],
+        )
+
+        self.assertEqual(result["status"], "COMPLETED")
+        pallet_updates = [
+            write for write in transaction.updates if write[0].path.endswith("/pallets/pallet-1")
+        ]
+        self.assertEqual(len(pallet_updates), 1)
+        self.assertEqual(pallet_updates[0][1], {"shipmentId": "shipment-pallet-index-1"})
 
 
 class ShipmentModuleInitializationTests(unittest.TestCase):

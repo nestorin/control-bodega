@@ -113,6 +113,19 @@ def _validate_scanned_pallet_products(lines: list, pallets_by_id: dict) -> None:
                 raise _error("Scanned pallet product does not match its shipment line")
 
 
+def _pallet_matches_scanned_ids(pallet: dict, pallet_ids: list) -> bool:
+    """True when a pallet document is one of the scanned ones.
+
+    A pallet is addressed either by its internal id or by its QR identifier,
+    so both are compared.
+    """
+    return any(
+        identifier in pallet_ids
+        for identifier in (pallet.get("id"), pallet.get("qrIdentifier"))
+        if identifier
+    )
+
+
 def _claim_scanned_pallets(
     transaction, lines: list, pallets_by_id: dict, pallet_refs_by_id: dict, shipment_id: str
 ) -> None:
@@ -247,8 +260,16 @@ def confirm_shipment(req: https_fn.CallableRequest):
             # The scanner submits printed QR identifiers (TQR-...). Resolve
             # those directly; legacy callers may still submit internal pallet ids.
             if all(pallet_id.startswith("TQR-") for pallet_id in pallet_ids):
-                pallet_query = db.collection_group("pallets").where(
-                    "qrIdentifier", "in", pallet_ids[:30]
+                # The `organizationId` filter is MANDATORY: the `pallets`
+                # collection group is sharded under many reception parents, so
+                # the automatic single-field collection-group index on
+                # `qrIdentifier` does not exist. Only the composite index
+                # (organizationId, qrIdentifier, warehouseId, __name__) can
+                # serve this query.
+                pallet_query = (
+                    db.collection_group("pallets")
+                    .where("organizationId", "==", ORG_ID)
+                    .where("qrIdentifier", "in", pallet_ids[:30])
                 )
                 pallet_snapshots = [
                     snapshot for snapshot in read_documents(transaction, pallet_query)
@@ -256,13 +277,18 @@ def confirm_shipment(req: https_fn.CallableRequest):
                     and (snapshot.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
                 ]
             else:
-                pallet_query = (
-                    db.collection_group("pallets")
-                    .where("organizationId", "==", ORG_ID)
-                    .where("warehouseId", "==", warehouse_id)
-                    .where("id", "in", pallet_ids[:30])
-                )
-                pallet_snapshots = read_documents(transaction, pallet_query)
+                # Legacy internal pallet ids have no collection-group index of
+                # their own: an `id in [...]` filter needs one the project does
+                # not have. The organization-scoped query is the only shape the
+                # existing composite index can serve, so the scanned ids and
+                # the warehouse are matched in Python.
+                pallet_query = db.collection_group("pallets").where("organizationId", "==", ORG_ID)
+                pallet_snapshots = [
+                    snapshot for snapshot in read_documents(transaction, pallet_query)
+                    if (snapshot.to_dict() or {}).get("organizationId") == ORG_ID
+                    and (snapshot.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
+                    and _pallet_matches_scanned_ids(snapshot.to_dict() or {}, pallet_ids)
+                ]
             pallets_by_id = {
                 key: item
                 for snapshot in pallet_snapshots
@@ -277,7 +303,11 @@ def confirm_shipment(req: https_fn.CallableRequest):
                 for key in (item.get("id"), item.get("qrIdentifier"))
                 if key
             }
-            found = set(pallets_by_id)
+            # A resolved pallet is indexed by BOTH its internal id and its QR
+            # identifier. The completeness check compares the SCANNED
+            # identifiers with the resolved ones: a pallet that carries both
+            # aliases is a resolved pallet, not a missing one.
+            found = {key for key in pallets_by_id if key in set(pallet_ids)}
             if found != set(pallet_ids):
                 raise _error("One or more pallets are missing or belong to another warehouse")
             _validate_scanned_pallet_products(lines, pallets_by_id)

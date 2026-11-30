@@ -230,6 +230,24 @@ function linesWithoutDeclaredCount(productos: Producto[]): number[] {
     .map(({ index }) => index);
 }
 
+/**
+ * The reason a close attempt failed, in the language the operator reads.
+ *
+ * The backend rejection is the actionable part ("Shipment evidence is
+ * incomplete"), so it is kept verbatim: the sentence only frames it. The
+ * Firebase envelope ("FirebaseError: [code=failed-precondition] ...") is
+ * noise for the operator, so it is removed.
+ */
+function shipmentCloseErrorMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? "");
+  const reason = raw
+    .replace(/^FirebaseError:\s*/i, "")
+    .replace(/^\[code=[^\]]+\]\s*/, "")
+    .replace(/\.\s*$/, "")
+    .trim();
+  return `No se pudo cerrar el embarque: ${reason || "el motivo no fue informado"}. Intentá de nuevo.`;
+}
+
 // Convert Firestore ShipmentDoc to local Embarque
 function fromFirestoreShipment(
   fs: FirestoreShipment,
@@ -513,10 +531,16 @@ function ProductoAutocomplete({
 function TransportistaAutocomplete({
   value,
   onChange,
+  onSelect,
+  onBlur,
   proveedores,
 }: {
   value: string;
   onChange: (v: string) => void;
+  /** Fired when the operator picks a registered carrier. */
+  onSelect?: (v: string) => void;
+  /** Fired when the operator leaves the field with what it holds. */
+  onBlur?: (v: string) => void;
   proveedores: Proveedor[];
 }) {
   const [open, setOpen] = useState(false);
@@ -548,6 +572,7 @@ function TransportistaAutocomplete({
     const display = `${p.contacto} — ${p.nombre}`;
     setQuery(display);
     onChange(display);
+    onSelect?.(display);
     setOpen(false);
   }
 
@@ -562,6 +587,7 @@ function TransportistaAutocomplete({
           setOpen(true);
         }}
         onFocus={() => setOpen(true)}
+        onBlur={(e) => onBlur?.(e.target.value)}
         placeholder="Buscar transportista registrado…"
         className="border border-[#dce4e7] rounded-[10px] px-3 py-2 text-[14px] text-[#172126] w-full outline-none focus:border-[#3276a8] transition-colors bg-white"
         style={{ fontFamily: "'Inter', sans-serif" }}
@@ -571,7 +597,13 @@ function TransportistaAutocomplete({
           {filtered.map((p) => (
             <button
               key={p.id}
-              onMouseDown={() => select(p)}
+              // The default of the button is prevented so the field does NOT
+              // lose the focus: a blur would publish the half-typed text
+              // right before the selection publishes the chosen carrier.
+              onMouseDown={(e) => {
+                e.preventDefault();
+                select(p);
+              }}
               className="flex items-center justify-between w-full px-4 py-[10px] hover:bg-[#f4f8fc] transition-colors text-left border-b border-[#f0f4f5] last:border-0"
             >
               <div>
@@ -1892,16 +1924,26 @@ function Paso3({
   onFinish,
   proveedores,
   onUploadEvidence,
+  onPersistCarrier,
+  closeError,
+  closing,
 }: {
   embarque: Embarque;
   onChange: (e: Embarque) => void;
   onFinish: () => void;
   proveedores: Proveedor[];
   onUploadEvidence: (slot: ShipmentEvidenceFileSlot, file: File) => Promise<void>;
+  /** Persists the carrier through the callable that owns the evidence. */
+  onPersistCarrier: (value: string) => Promise<void>;
+  /** The reason the last close attempt failed, shown next to the button. */
+  closeError: string | null;
+  /** True while a close is in flight: the button must not fire twice. */
+  closing: boolean;
 }) {
   const ev = embarque.evidencePhotos;
   const [loadedPreviews, setLoadedPreviews] = useState<string[]>([]);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [carrierError, setCarrierError] = useState<string | null>(null);
   const [uploading, setUploading] = useState(0);
   // The declared count is typed as text so a partial number is not lost while
   // the line is being repaired.
@@ -1909,6 +1951,26 @@ function Paso3({
 
   function set(field: keyof Evidencia, val: string) {
     onChange({ ...embarque, evidencePhotos: { ...ev, [field]: val } });
+  }
+
+  /**
+   * The carrier is published through the callable that owns the evidence, so
+   * it is saved when the operator picks a registered carrier and when the
+   * operator leaves the field. The close always persists it again before it
+   * asks the backend to complete the shipment.
+   */
+  async function persistCarrier(value: string) {
+    const carrier = value.trim();
+    // An empty field is not a carrier: the callable would reject it.
+    if (!carrier) return;
+    setCarrierError(null);
+    try {
+      await onPersistCarrier(carrier);
+    } catch (error) {
+      setCarrierError(
+        error instanceof Error ? error.message : "No se pudo guardar el transportista",
+      );
+    }
   }
 
   /**
@@ -2032,8 +2094,20 @@ function Paso3({
             <TransportistaAutocomplete
               value={ev.carrier ?? ""}
               onChange={(v) => set("carrier", v)}
+              onSelect={(v) => void persistCarrier(v)}
+              onBlur={(v) => void persistCarrier(v)}
               proveedores={proveedores}
             />
+            {carrierError && (
+              <p
+                role="alert"
+                data-testid="shipment-carrier-error"
+                className="text-[12px] text-[#c0392b] mt-1"
+                style={{ fontFamily: "'Inter', sans-serif" }}
+              >
+                No se pudo guardar el transportista: {carrierError}
+              </p>
+            )}
           </div>
 
           <PhotoSlot
@@ -2097,22 +2171,34 @@ function Paso3({
         </div>
       )}
 
-      <div className="flex justify-end gap-3">
-        <Btn variant="primary" onClick={onFinish} disabled={!canFinish}>
-          Cerrar embarque
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
+      <div className="flex flex-col items-end gap-2">
+        {closeError && (
+          <p
+            role="alert"
+            data-testid="shipment-close-error"
+            className="text-[13px] text-[#c0392b] text-right"
+            style={{ fontFamily: "'Inter', sans-serif" }}
           >
-            <polyline points="9 18 15 12 9 6" />
-          </svg>
-        </Btn>
+            {closeError}
+          </p>
+        )}
+        <div className="flex justify-end gap-3">
+          <Btn variant="primary" onClick={onFinish} disabled={!canFinish || closing}>
+            {closing ? "Cerrando…" : "Cerrar embarque"}
+            <svg
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            >
+              <polyline points="9 18 15 12 9 6" />
+            </svg>
+          </Btn>
+        </div>
       </div>
     </div>
   );
@@ -2384,6 +2470,26 @@ export default function Embarques({
   const [filterStatus, setFilterStatus] = useState<EmbarqueStatus | "todos">("todos");
   const [loadingFs, setLoadingFs] = useState(false);
   const [errorFs, setErrorFs] = useState<string | null>(null);
+  // The reason the last close attempt failed. It is rendered NEXT TO the close
+  // button: the operator is looking there, not at the banner on top of the
+  // screen.
+  const [closeError, setCloseError] = useState<string | null>(null);
+  // True while a close is in flight: the button is disabled so a double click
+  // cannot fire two confirmations.
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  // The carrier is owned by the `save_shipment_evidence` callable: the last
+  // value the backend accepted is tracked per shipment, so the close knows
+  // whether it still has to persist it.
+  const persistedCarrierRef = useRef<Record<string, string>>({});
+  // The carrier write that is on its way, per shipment. The writes of a slot
+  // are serialized so the close never races a save that is still in flight.
+  const carrierPersistenceRef = useRef<Record<string, { value: string; promise: Promise<void> }>>(
+    {},
+  );
+  // Every carrier persistence carries its own operation id: the backend
+  // rejects a reused operation id that carries a different payload.
+  const carrierOperationRef = useRef(0);
   // Imprimir etiquetas modal
   const [imprimirEmbarqueId, setImprimirEmbarqueId] = useState<string | null>(null);
   // Scanner tarimas modal
@@ -2468,6 +2574,11 @@ export default function Embarques({
       const converted = allShipments.map((s: any) =>
         fromFirestoreShipment(s, catalogoProductos, catalogos?.catalogoAlmacenes ?? []),
       );
+      // The carrier the document stores is already persisted: the close only
+      // has to persist it again when the operator changes it.
+      converted.forEach((shipment) => {
+        persistedCarrierRef.current[shipment.id] = shipment.evidencePhotos?.carrier ?? "";
+      });
       setEmbarques((current) => {
         const localDraft = activeLocalDraftRef.current;
         if (!localDraft || converted.some((shipment) => shipment.id === localDraft.id)) {
@@ -2624,6 +2735,68 @@ export default function Embarques({
     return shipmentId;
   }
 
+  /**
+   * Persists the carrier through the callable that owns the evidence.
+   *
+   * The callable is the AUTHORITATIVE write: the local state reflects the
+   * saved carrier as soon as it answers, even if a later shipment-document
+   * write fails. When it rejects, the carrier is NOT presented as saved and
+   * the rejection is handed to the caller.
+   */
+  async function persistShipmentCarrier(value: string): Promise<void> {
+    if (!fsServices || !useFirestore || !activeEmbarque) {
+      throw new Error("Firestore debe estar disponible para guardar el transportista");
+    }
+    const carrier = value.trim();
+    const shipmentId = await resolveShipmentId(activeEmbarque.id);
+    const pending = carrierPersistenceRef.current[shipmentId];
+    if (pending?.value === carrier) {
+      // The same carrier is already on its way: the close waits for it
+      // instead of writing the same slot twice.
+      await pending.promise;
+      return;
+    }
+    carrierOperationRef.current += 1;
+    const operationId = `op-carrier-${Date.now()}-${carrierOperationRef.current}`;
+    // The writes of a slot are serialized: two writes that travel at the same
+    // time could land in the opposite order and leave a carrier the operator
+    // already replaced.
+    const promise = (pending?.promise.catch(() => undefined) ?? Promise.resolve()).then(
+      async () => {
+        await fsServices.shipments.saveEvidence(shipmentId, { carrier }, "user", operationId);
+        persistedCarrierRef.current[shipmentId] = carrier;
+        // The local state shows the saved carrier, but only when the operator
+        // did not type a newer value while the callable was in flight.
+        setEmbarques((prev) =>
+          prev.map((shipment) => {
+            if (shipment.id !== shipmentId) return shipment;
+            if ((shipment.evidencePhotos?.carrier ?? "").trim() !== carrier) return shipment;
+            return {
+              ...shipment,
+              evidencePhotos: { ...shipment.evidencePhotos, carrier },
+            };
+          }),
+        );
+        if (activeLocalDraftRef.current?.id === shipmentId) {
+          activeLocalDraftRef.current = {
+            ...activeLocalDraftRef.current,
+            evidencePhotos: { ...activeLocalDraftRef.current.evidencePhotos, carrier },
+          };
+        }
+      },
+    );
+    carrierPersistenceRef.current[shipmentId] = { value: carrier, promise };
+    try {
+      await promise;
+    } catch (error) {
+      // A rejected write must not block the next attempt.
+      if (carrierPersistenceRef.current[shipmentId]?.promise === promise) {
+        delete carrierPersistenceRef.current[shipmentId];
+      }
+      throw error;
+    }
+  }
+
   async function uploadAndPersistShipmentEvidence(
     slot: ShipmentEvidenceFileSlot,
     file: File,
@@ -2688,6 +2861,10 @@ export default function Embarques({
 
   async function finishEmbarque() {
     if (!activeEmbarque) return;
+    // A second click while a close is in flight must not fire a second
+    // confirmation.
+    if (closingRef.current) return;
+    setCloseError(null);
 
     // A line without a declared pallet count can never be completed: the
     // backend compares `quantity` literally. The screen refuses here instead
@@ -2701,34 +2878,52 @@ export default function Embarques({
 
     // If using Firestore, complete the shipment with atomic transaction
     if (useFirestore && fsServices) {
+      closingRef.current = true;
+      setClosing(true);
       try {
+        // The carrier is owned by the `save_shipment_evidence` callable: it
+        // must be persisted BEFORE the close, or the backend rejects the
+        // confirmation with "Shipment evidence is incomplete".
+        const shipmentId = await resolveShipmentId(activeEmbarque.id);
+        const carrier = (activeEmbarque.evidencePhotos?.carrier ?? "").trim();
+        const persistedCarrier = persistedCarrierRef.current[shipmentId] ?? "";
+        if (carrier !== persistedCarrier) {
+          await persistShipmentCarrier(carrier);
+        }
         // The evidence update must be committed before completion changes the
         // shipment lifecycle and closes the update window in security rules.
         await updateActive(activeEmbarque);
-      } catch {
-        return;
-      }
-      httpsCallable(
-        getFunctions(),
-        "confirm_shipment",
-      )({
-        shipmentId: activeEmbarque.id,
-        operationId: `web-${activeEmbarque.id}-${Date.now()}`,
-      })
-        .then((completed: any) => {
-          // Update local state
-          const updated = {
-            ...activeEmbarque,
-            status: "completado" as EmbarqueStatus,
-          };
-          updateActive(updated);
-          setView("historial");
-          setActiveId(null);
-        })
-        .catch((err: Error) => {
-          console.error("Error completing shipment:", err);
-          setErrorFs(err.message);
+        // The confirmation is the ONLY writer of the completed status.
+        await httpsCallable(
+          getFunctions(),
+          "confirm_shipment",
+        )({
+          shipmentId,
+          operationId: `web-${activeEmbarque.id}-${Date.now()}`,
         });
+        // The backend owns the status: the screen mirrors it locally instead
+        // of writing a field the security rules deny to the client.
+        const completed = {
+          ...activeEmbarque,
+          status: "completado" as EmbarqueStatus,
+        };
+        if (activeLocalDraftRef.current?.id === completed.id) {
+          activeLocalDraftRef.current = completed;
+        }
+        setEmbarques((prev) => prev.map((e) => (e.id === completed.id ? completed : e)));
+        setView("historial");
+        setActiveId(null);
+      } catch (err) {
+        // The reason is shown next to the button AND in the global banner: the
+        // operator must never close a shipment without knowing why it failed.
+        const message = shipmentCloseErrorMessage(err);
+        console.error("Error completing shipment:", err);
+        setCloseError(message);
+        setErrorFs(message);
+      } finally {
+        closingRef.current = false;
+        setClosing(false);
+      }
       return;
     }
 
@@ -3428,6 +3623,9 @@ export default function Embarques({
             onFinish={finishEmbarque}
             proveedores={catalogoProveedores}
             onUploadEvidence={uploadAndPersistShipmentEvidence}
+            onPersistCarrier={persistShipmentCarrier}
+            closeError={closeError}
+            closing={closing}
           />
         )}
       </div>
@@ -3513,6 +3711,9 @@ export default function Embarques({
                 onFinish={finishEmbarque}
                 proveedores={catalogoProveedores}
                 onUploadEvidence={uploadAndPersistShipmentEvidence}
+                onPersistCarrier={persistShipmentCarrier}
+                closeError={closeError}
+                closing={closing}
               />
             )}
           </div>
