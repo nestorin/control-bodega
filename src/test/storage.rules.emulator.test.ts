@@ -167,6 +167,32 @@ describe("Storage security rules (emulator)", () => {
     );
   });
 
+  it("accepts a shipment document PDF but rejects a PDF in a shipment photo slot", async () => {
+    const storage = testEnv.authenticatedContext("warehouse-user").storage();
+    const shipmentFolder = `organizations/${orgId}/warehouses/${warehouseId}/shipments/${shipmentId}/evidence`;
+
+    await assertSucceeds(
+      uploadBytes(ref(storage, `${shipmentFolder}/invoice.pdf`), new Uint8Array([1]), {
+        contentType: "application/pdf",
+      }),
+    );
+    await assertSucceeds(
+      uploadBytes(ref(storage, `${shipmentFolder}/signed-document.pdf`), new Uint8Array([1]), {
+        contentType: "application/pdf",
+      }),
+    );
+    await assertFails(
+      uploadBytes(ref(storage, `${shipmentFolder}/internal-seal.pdf`), new Uint8Array([1]), {
+        contentType: "application/pdf",
+      }),
+    );
+    await assertFails(
+      uploadBytes(ref(storage, `${shipmentFolder}/invoice.pdf`), new Uint8Array([1]), {
+        contentType: "image/jpeg",
+      }),
+    );
+  });
+
   it("denies anonymous reads of reception and shipment evidence", async () => {
     const uploader = testEnv.authenticatedContext("warehouse-user").storage();
     await assertSucceeds(

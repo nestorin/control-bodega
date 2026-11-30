@@ -31,11 +31,13 @@ function WhatsAppIcon() {
 function EditablePhotoCard({
   label,
   src,
+  isPdf,
   editing,
   onFile,
 }: {
   label: string;
   src: string | null;
+  isPdf?: boolean;
   editing: boolean;
   onFile: (url: string) => void;
 }) {
@@ -59,32 +61,49 @@ function EditablePhotoCard({
         }}
       >
         {src ? (
-          <>
-            <img src={src} alt={label} className="size-full object-cover" />
-            {editing && (
-              <div className="absolute inset-0 bg-[rgba(22,52,63,0.45)] flex flex-col items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                <svg
-                  width="22"
-                  height="22"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="white"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                >
-                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-                  <circle cx="12" cy="13" r="4" />
-                </svg>
-                <span
-                  className="text-white text-[11px] font-bold"
-                  style={{ fontFamily: "'Inter', sans-serif" }}
-                >
-                  Cambiar foto
-                </span>
-              </div>
-            )}
-          </>
+          isPdf ? (
+            // A document cannot be previewed as an image: the format is named
+            // and the file is opened in a new tab.
+            <div className="flex flex-col items-center justify-center gap-2 size-full">
+              <span className="text-[13px] font-bold text-[#607078]">PDF</span>
+              <a
+                href={src}
+                target="_blank"
+                rel="noreferrer"
+                onClick={(event) => event.stopPropagation()}
+                className="text-[12px] font-semibold text-[#3276a8] underline"
+              >
+                Abrir documento
+              </a>
+            </div>
+          ) : (
+            <>
+              <img src={src} alt={label} className="size-full object-cover" />
+              {editing && (
+                <div className="absolute inset-0 bg-[rgba(22,52,63,0.45)] flex flex-col items-center justify-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <svg
+                    width="22"
+                    height="22"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="white"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  >
+                    <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
+                    <circle cx="12" cy="13" r="4" />
+                  </svg>
+                  <span
+                    className="text-white text-[11px] font-bold"
+                    style={{ fontFamily: "'Inter', sans-serif" }}
+                  >
+                    Cambiar foto
+                  </span>
+                </div>
+              )}
+            </>
+          )
         ) : (
           <div className="flex flex-col items-center gap-2">
             <svg
@@ -177,22 +196,34 @@ function EditRow({
   );
 }
 
-function useProtectedEvidenceImage(path: string | null) {
-  const [src, setSrc] = useState<string | null>(null);
+/**
+ * A stored evidence path can point to a picture OR to a document (a PDF
+ * invoice, a purchase order). The fetched content type tells which one it is:
+ * a document has no image preview, so the UI names the format and offers to
+ * open it instead of rendering a broken image.
+ */
+type ProtectedEvidenceImage = { src: string | null; isPdf: boolean };
+
+function looksLikePdfPath(path: string): boolean {
+  return /\.pdf($|[?#])/i.test(path) || path.toLowerCase().startsWith("data:application/pdf");
+}
+
+function useProtectedEvidenceImage(path: string | null): ProtectedEvidenceImage {
+  const [image, setImage] = useState<ProtectedEvidenceImage>({ src: null, isPdf: false });
 
   useEffect(() => {
     if (!path) {
-      setSrc(null);
+      setImage({ src: null, isPdf: false });
       return;
     }
     // Previews are valid only in the active tab. New evidence always uses the
     // canonical protected Storage path below.
     if (path.startsWith("blob:") || path.startsWith("data:")) {
-      setSrc(path);
+      setImage({ src: path, isPdf: looksLikePdfPath(path) });
       return;
     }
     if (!storage || !path.startsWith("organizations/")) {
-      setSrc(null);
+      setImage({ src: null, isPdf: false });
       return;
     }
     let active = true;
@@ -200,10 +231,12 @@ function useProtectedEvidenceImage(path: string | null) {
     getBlob(ref(storage, path))
       .then((blob) => {
         objectUrl = URL.createObjectURL(blob);
-        if (active) setSrc(objectUrl);
+        if (active) {
+          setImage({ src: objectUrl, isPdf: !blob.type.startsWith("image/") });
+        }
       })
       .catch(() => {
-        if (active) setSrc(null);
+        if (active) setImage({ src: null, isPdf: false });
       });
     return () => {
       active = false;
@@ -211,15 +244,30 @@ function useProtectedEvidenceImage(path: string | null) {
     };
   }, [path]);
 
-  return src;
+  return image;
 }
 
 function ProtectedEvidenceThumbnail({ path, label }: { path: string; label: string }) {
-  const src = useProtectedEvidenceImage(path);
+  const { src, isPdf } = useProtectedEvidenceImage(path);
   if (!src) return null;
   return (
     <div className="flex flex-col gap-1">
-      <img src={src} alt={label} className="h-24 w-full rounded-lg object-cover" />
+      {isPdf ? (
+        <div className="flex h-24 w-full flex-col items-center justify-center gap-1 rounded-lg border border-[#dce4e7] bg-[#f4f7f8]">
+          <span className="text-[12px] font-bold text-[#607078]">PDF</span>
+          <a
+            href={src}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(event) => event.stopPropagation()}
+            className="text-[11px] font-semibold text-[#3276a8] underline"
+          >
+            Abrir documento
+          </a>
+        </div>
+      ) : (
+        <img src={src} alt={label} className="h-24 w-full rounded-lg object-cover" />
+      )}
       <span className="text-[10px] font-semibold text-[#607078]">{label}</span>
     </div>
   );
@@ -318,10 +366,10 @@ export default function EvidenciaDetalle() {
         lot: draft?.lote,
         expiryDate: draft?.caducidad,
         receivedPalletCount: draft?.tarimas,
-        trailerPhoto,
-        productPhoto,
-        purchaseOrderPhoto,
-        supplierInvoicePhoto,
+        trailerPhoto: trailerPhoto.src,
+        productPhoto: productPhoto.src,
+        purchaseOrderPhoto: purchaseOrderPhoto.src,
+        supplierInvoicePhoto: supplierInvoicePhoto.src,
         operationType: draft?.source,
         warehouse: draft?.warehouse,
         responsible: draft?.responsible,
@@ -420,7 +468,8 @@ export default function EvidenciaDetalle() {
           <div className="flex flex-col lg:flex-row gap-3 w-full">
             <EditablePhotoCard
               label="Mercancía en tráiler"
-              src={trailerPhoto}
+              src={trailerPhoto.src}
+              isPdf={trailerPhoto.isPdf}
               editing={editing}
               onFile={(url) =>
                 setDraft((d) => {
@@ -431,7 +480,8 @@ export default function EvidenciaDetalle() {
             />
             <EditablePhotoCard
               label="Producto y caducidad"
-              src={productPhoto}
+              src={productPhoto.src}
+              isPdf={productPhoto.isPdf}
               editing={editing}
               onFile={(url) =>
                 setDraft((d) => {

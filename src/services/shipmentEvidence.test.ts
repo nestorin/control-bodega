@@ -9,7 +9,10 @@ vi.mock("firebase/storage", () => ({
 import { shipmentEvidencePath, uploadShipmentEvidence } from "./shipmentEvidence";
 
 describe("shipment evidence storage", () => {
-  beforeEach(() => uploadBytes.mockReset().mockResolvedValue({}));
+  beforeEach(() => {
+    uploadBytes.mockReset().mockResolvedValue({});
+    vi.stubGlobal("crypto", { randomUUID: () => "upload-1" });
+  });
 
   it("builds a warehouse-scoped persistent path", () => {
     const file = new File(["photo"], "invoice.png", { type: "image/png" });
@@ -39,5 +42,66 @@ describe("shipment evidence storage", () => {
     expect(path).toContain("/loaded-photo-1.webp");
     expect(path).not.toMatch(/^blob:/);
     expect(uploadBytes).toHaveBeenCalledWith(path, file, { contentType: "image/webp" });
+  });
+
+  it("accepts a PDF invoice and stores the original file with the pdf extension", async () => {
+    const file = new File(["%PDF-1.4"], "factura.pdf", { type: "application/pdf" });
+    const path = await uploadShipmentEvidence(
+      {} as never,
+      "org-1",
+      "warehouse-2",
+      "shipment-3",
+      "invoice",
+      file,
+    );
+
+    expect(path).toBe(
+      "organizations/org-1/warehouses/warehouse-2/shipments/shipment-3/evidence/invoice.pdf",
+    );
+    expect(path.endsWith(".pdf")).toBe(true);
+    expect(uploadBytes).toHaveBeenCalledWith(path, file, { contentType: "application/pdf" });
+  });
+
+  it("accepts a PDF for the signed document slot", async () => {
+    const file = new File(["%PDF-1.4"], "firmado.pdf", { type: "application/pdf" });
+    const path = await uploadShipmentEvidence(
+      {} as never,
+      "org-1",
+      "warehouse-2",
+      "shipment-3",
+      "signedDocument",
+      file,
+    );
+
+    expect(path).toBe(
+      "organizations/org-1/warehouses/warehouse-2/shipments/shipment-3/evidence/signed-document.pdf",
+    );
+    expect(uploadBytes).toHaveBeenCalledWith(path, file, { contentType: "application/pdf" });
+  });
+
+  it("rejects a PDF for a photo slot", async () => {
+    const file = new File(["%PDF-1.4"], "sello.pdf", { type: "application/pdf" });
+
+    await expect(
+      uploadShipmentEvidence(
+        {} as never,
+        "org-1",
+        "warehouse-2",
+        "shipment-3",
+        "internalSeal",
+        file,
+      ),
+    ).rejects.toThrow("El sello interno debe ser una imagen JPG, PNG o WebP");
+    expect(uploadBytes).not.toHaveBeenCalled();
+  });
+
+  it("keeps the 10 MB limit for a PDF invoice", async () => {
+    const file = new File(["%PDF-1.4"], "factura.pdf", { type: "application/pdf" });
+    Object.defineProperty(file, "size", { value: 10 * 1024 * 1024 + 1 });
+
+    await expect(
+      uploadShipmentEvidence({} as never, "org-1", "warehouse-2", "shipment-3", "invoice", file),
+    ).rejects.toThrow("La factura no debe superar 10 MB");
+    expect(uploadBytes).not.toHaveBeenCalled();
   });
 });

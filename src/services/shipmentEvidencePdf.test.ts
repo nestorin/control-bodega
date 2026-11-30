@@ -39,6 +39,13 @@ const pdfMock = vi.hoisted(() => {
 
 vi.mock("jspdf", () => ({ jsPDF: pdfMock.MockJsPdf }));
 
+// The PDF renderer needs a canvas, which the test environment does not have:
+// the report must degrade to a text line instead of failing.
+vi.mock("pdfjs-dist", () => ({
+  GlobalWorkerOptions: { workerSrc: "" },
+  getDocument: () => ({ promise: Promise.reject(new Error("PDF rendering unavailable")) }),
+}));
+
 const baseInput: ShipmentEvidencePdfInput = {
   evidenceId: "EV-EMB-001",
   shipmentId: "EMB-001",
@@ -128,5 +135,36 @@ describe("generateShipmentEvidencePdf", () => {
         loadedTrailerPhotos: ["https://example.test/bad.jpg"],
       }),
     ).rejects.toThrow("Evidence photo download failed (503)");
+  });
+
+  it("does not break when an evidence entry is a PDF", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async (input: RequestInfo | URL) =>
+        ({
+          ok: true,
+          status: 200,
+          blob: async () =>
+            String(input).endsWith(".pdf")
+              ? new window.Blob(["%PDF-1.4"], { type: "application/pdf" })
+              : new window.Blob(["image-bytes"], { type: "image/jpeg" }),
+        }) as Response,
+    );
+
+    const blob = await generateShipmentEvidencePdf({
+      ...baseInput,
+      invoicePhoto: "https://example.test/invoice.pdf",
+    });
+
+    expect(blob.type).toBe("application/pdf");
+    // The PDF cannot be rasterized in this environment, so it is named in the
+    // report instead of breaking the generation.
+    expect(
+      pdfMock.state.texts.some(
+        (text) => text.includes("Factura") && text.includes("https://example.test/invoice.pdf"),
+      ),
+    ).toBe(true);
+    expect(pdfMock.state.images).toHaveLength(5);
+    consoleError.mockRestore();
   });
 });

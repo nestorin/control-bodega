@@ -1,6 +1,17 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Paso1 } from "@/screens/Embarques";
+import { uploadShipmentEvidence } from "@/services/shipmentEvidence";
+
+const uploadBytes = vi.hoisted(() => vi.fn());
+vi.mock("firebase/storage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("firebase/storage")>();
+  return {
+    ...actual,
+    ref: (_storage: unknown, path: string) => path,
+    uploadBytes,
+  };
+});
 
 vi.mock("@/hooks/useOcr", () => ({
   useOcr: () => ({
@@ -169,7 +180,7 @@ describe("Embarques shipment preparation", () => {
         catalogoConversiones={[]}
         conversionSource="fallback"
         onInvoiceUpload={vi.fn(async () => {
-          throw new Error("La factura debe ser una imagen JPG, PNG o WebP");
+          throw new Error("La factura debe ser una imagen JPG, PNG o WebP o un PDF");
         })}
       />,
     );
@@ -182,9 +193,82 @@ describe("Embarques shipment preparation", () => {
 
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent(
-        "La factura debe ser una imagen JPG, PNG o WebP",
+        "La factura debe ser una imagen JPG, PNG o WebP o un PDF",
       );
     });
+    consoleError.mockRestore();
+  });
+
+  it("accepts a PDF invoice without an upload error so the operator can advance", async () => {
+    const consoleError = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.stubGlobal("crypto", { randomUUID: () => "00000000-0000-4000-8000-0000000000ff" });
+    uploadBytes.mockReset().mockResolvedValue({});
+
+    let current = embarque({
+      productos: [{ ...state(), productId: "prod-1" }],
+      evidencePhotos: {
+        loadedTrailer: [],
+        trailerBox: "",
+        internalSeal: "",
+        externalSeal: "",
+        signedDocument: "",
+        invoice: "",
+        carrier: "",
+      },
+    });
+    const onChange = vi.fn((next) => {
+      current = next;
+    });
+    const onInvoiceUpload = vi.fn(async (file: File) => {
+      const path = await uploadShipmentEvidence(
+        {} as never,
+        "org-1",
+        "warehouse-2",
+        "shipment-3",
+        "invoice",
+        file,
+      );
+      onChange({ ...current, evidencePhotos: { ...current.evidencePhotos, invoice: path } });
+    });
+
+    const paso1 = (embarqueState: typeof current) => (
+      <Paso1
+        embarque={embarqueState}
+        onChange={onChange}
+        onNext={vi.fn()}
+        catalogoProductos={catalog}
+        catalogoConversiones={[]}
+        conversionSource="fallback"
+        onInvoiceUpload={onInvoiceUpload}
+      />
+    );
+
+    const view = render(paso1(current));
+    const input = view.container.querySelector('input[type="file"]');
+    expect(input).not.toBeNull();
+    expect(input).toHaveAttribute("accept", "image/jpeg,image/png,image/webp,application/pdf");
+
+    fireEvent.change(input as HTMLInputElement, {
+      target: { files: [new File(["%PDF-1.4"], "factura.pdf", { type: "application/pdf" })] },
+    });
+
+    await waitFor(() => {
+      expect(onInvoiceUpload).toHaveBeenCalledTimes(1);
+    });
+    await waitFor(() => {
+      expect(current.evidencePhotos.invoice).toContain("invoice.pdf");
+    });
+
+    // The PDF invoice is stored as-is: no upload error is shown to the operator.
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(uploadBytes).toHaveBeenCalledWith(
+      expect.stringContaining("invoice.pdf"),
+      expect.anything(),
+      { contentType: "application/pdf" },
+    );
+
+    view.rerender(paso1(current));
+    expect(screen.getByRole("button", { name: /Continuar a carga/ })).not.toBeDisabled();
     consoleError.mockRestore();
   });
 });

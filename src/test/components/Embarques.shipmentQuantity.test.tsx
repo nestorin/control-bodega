@@ -86,9 +86,10 @@ vi.mock("@/services/firestore", () => ({
   }),
 }));
 
-vi.mock("@/services/shipmentEvidence", () => ({
-  uploadShipmentEvidence: mocks.uploadShipmentEvidence,
-}));
+vi.mock("@/services/shipmentEvidence", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/services/shipmentEvidence")>();
+  return { ...actual, uploadShipmentEvidence: mocks.uploadShipmentEvidence };
+});
 
 const SHIPMENT_WAREHOUSE_ID = "wh_tehuacan_2";
 const CANONICAL_QR = "TQR-zwecewem-001";

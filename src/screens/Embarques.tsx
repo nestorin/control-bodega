@@ -28,7 +28,13 @@ import {
 } from "@/services/domain/shipmentLineSerialization";
 import { useQrScanner } from "@/hooks/useQrScanner";
 import { Panel } from "@/components/ui";
-import { uploadShipmentEvidence, type ShipmentEvidenceFileSlot } from "@/services/shipmentEvidence";
+import {
+  isPdfFile,
+  shipmentEvidenceAcceptAttribute,
+  SHIPMENT_EVIDENCE_PHOTO_ACCEPT,
+  uploadShipmentEvidence,
+  type ShipmentEvidenceFileSlot,
+} from "@/services/shipmentEvidence";
 import { sameTarimaQr } from "@/types/qrcode";
 
 // ─── Types ────────────────────────────────────────────────────────────────────
@@ -818,7 +824,7 @@ export function Paso1({
             ? "Procesando OCR..."
             : result
               ? "OCR completado — revisa los datos"
-              : "Sube una factura (JPG/PNG) para extraer datos automáticamente"}
+              : "Sube una factura (JPG/PNG/WebP/PDF) para extraer datos automáticamente"}
         </p>
         {error && (
           <div
@@ -857,7 +863,7 @@ export function Paso1({
         <input
           ref={fileRef}
           type="file"
-          accept="image/*"
+          accept={shipmentEvidenceAcceptAttribute("invoice")}
           className="hidden"
           onChange={handleFileUpload}
         />
@@ -888,10 +894,10 @@ export function Paso1({
               className="font-bold text-[#172126] text-[13px]"
               style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
             >
-              {loading ? "Procesando OCR..." : "Seleccionar factura (JPG/PNG)"}
+              {loading ? "Procesando OCR..." : "Seleccionar factura (JPG/PNG/WebP/PDF)"}
             </p>
             <p className="text-[#607078] text-[11px]" style={{ fontFamily: "'Inter', sans-serif" }}>
-              Factura o remisión · Imagen JPG/PNG
+              Factura o remisión · JPG, PNG, WebP o PDF
             </p>
           </div>
         </button>
@@ -1753,16 +1759,22 @@ function PhotoSlot({
   icon,
   value,
   onUpload,
+  accept = SHIPMENT_EVIDENCE_PHOTO_ACCEPT,
 }: {
   label: string;
   icon: React.ReactNode;
   value: string;
   onUpload: (file: File) => Promise<void>;
+  accept?: string;
 }) {
   const ref = useRef<HTMLInputElement>(null);
   const [preview, setPreview] = useState<string | null>(null);
+  const [previewIsPdf, setPreviewIsPdf] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  // A document slot accepts the original PDF, so it must not open the camera
+  // and its wording cannot promise a photo.
+  const acceptsPdf = accept.includes("application/pdf");
   const borderColor = value ? "#16845b" : "#dce4e7";
   const bgColor = value ? "#e2f5ec" : "transparent";
   const iconBgColor = value ? "#16845b" : "#edf1f3";
@@ -1776,14 +1788,15 @@ function PhotoSlot({
       <input
         ref={ref}
         type="file"
-        accept="image/*"
-        capture="environment"
+        accept={accept}
+        {...(acceptsPdf ? {} : { capture: "environment" })}
         className="hidden"
         onChange={(e) => {
           const f = e.target.files?.[0];
           if (f) {
             const nextPreview = URL.createObjectURL(f);
             setPreview(nextPreview);
+            setPreviewIsPdf(isPdfFile(f));
             setUploading(true);
             setUploadError(null);
             void onUpload(f)
@@ -1830,12 +1843,26 @@ function PhotoSlot({
           className="text-[13px] font-semibold truncate"
           style={{ fontFamily: "'Inter', sans-serif", color: textColor }}
         >
-          {value ? "Foto capturada" : "Tomar foto"}
+          {value
+            ? acceptsPdf
+              ? "Documento adjunto"
+              : "Foto capturada"
+            : acceptsPdf
+              ? "Adjuntar documento"
+              : "Tomar foto"}
         </p>
         {uploading ? (
           <span className="ml-auto text-[11px] text-[#607078]">Subiendo…</span>
         ) : preview ? (
-          <img src={preview} alt="" className="ml-auto size-10 rounded-[6px] object-cover" />
+          previewIsPdf ? (
+            // A PDF has no image preview: naming the format avoids a broken
+            // image inside the operator's screen.
+            <span className="ml-auto rounded-[6px] border border-[#dce4e7] bg-[#f4f7f8] px-2 py-1 text-[10px] font-bold text-[#607078]">
+              PDF
+            </span>
+          ) : (
+            <img src={preview} alt="" className="ml-auto size-10 rounded-[6px] object-cover" />
+          )
         ) : null}
       </button>
       {uploadError && <p className="mt-1 text-xs text-red-700">{uploadError}</p>}
@@ -2022,9 +2049,10 @@ function Paso3({
             onUpload={(file) => upload("externalSeal", file)}
           />
           <PhotoSlot
-            label="Foto del documento firmado por el operador"
+            label="Documento firmado por el operador"
             icon={camIcon}
             value={ev.signedDocument ?? ""}
+            accept={shipmentEvidenceAcceptAttribute("signedDocument")}
             onUpload={(file) => upload("signedDocument", file)}
           />
           {uploadError && <p className="text-sm text-red-700">{uploadError}</p>}

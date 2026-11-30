@@ -703,6 +703,40 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "failed-precondition")
         self.assertEqual(raised.exception.message, "Shipment evidence path is invalid")
 
+    def test_a_pdf_path_under_the_shipment_warehouse_is_accepted(self):
+        """The backend validation is EXTENSION-AGNOSTIC on purpose.
+
+        A shipment invoice can be the original PDF the operator uploaded, so the
+        validation checks the ownership of the path, never its extension.
+        """
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-evidence-1"
+        warehouse_id = "wh_tehuacan_2"
+        prefix = f"organizations/{org_id}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
+
+        result, transaction, org_id, shipment_id, warehouse_id = self._save_evidence(
+            {"invoice": prefix + "invoice.pdf"}
+        )
+
+        self.assertFalse(result["idempotent"])
+        shipment_path = f"organizations/{org_id}/shipments/{shipment_id}"
+        updates = {write[0].path: write[1] for write in transaction.updates}
+        self.assertEqual(
+            updates[shipment_path]["evidencePhotos"], {"invoice": prefix + "invoice.pdf"}
+        )
+
+    def test_a_pdf_path_from_another_warehouse_is_rejected(self):
+        foreign_prefix = (
+            f"organizations/{shipments.ORG_ID}/warehouses/wh_tehuacan_1"
+            "/shipments/other-shipment/evidence/"
+        )
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._save_evidence({"invoice": foreign_prefix + "invoice.pdf"})
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.message, "Shipment evidence path is invalid")
+
     def test_the_carrier_name_is_accepted_because_it_is_not_a_storage_path(self):
         org_id = shipments.ORG_ID
         shipment_id = "shipment-evidence-1"

@@ -83,11 +83,18 @@ service firebase.storage {
     match /organizations/{orgId}/warehouses/{warehouseId}/shipments/{shipmentId}/evidence/{fileName} {
       allow read: if hasWarehouseAccess(orgId, warehouseId) &&
         shipmentIsInScope(orgId, warehouseId, shipmentId) &&
-        fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)\\.(jpg|jpeg|png|webp)$');
+        (fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)\\.(jpg|jpeg|png|webp)$') ||
+         fileName.matches('^(invoice|signed-document)\\.pdf$'));
       allow create, update: if shipmentIsInScope(orgId, warehouseId, shipmentId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
         fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)\\.(jpg|jpeg|png|webp)$') &&
         validEvidenceUpload();
+      // The invoice and the signed document accept the ORIGINAL PDF. The photo
+      // slots stay image-only.
+      allow create, update: if shipmentIsInScope(orgId, warehouseId, shipmentId) &&
+        hasRole(orgId, ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
+        fileName.matches('^(invoice|signed-document)\\.pdf$') &&
+        validDocumentUpload();
       allow delete: if shipmentIsInScope(orgId, warehouseId, shipmentId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'SUPERVISOR']);
     }

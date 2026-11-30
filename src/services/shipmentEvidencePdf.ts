@@ -1,4 +1,5 @@
 import { jsPDF } from "jspdf";
+import { loadEvidenceEntry } from "./evidenceImage";
 
 export interface ShipmentEvidencePdfInput {
   evidenceId: string;
@@ -20,19 +21,6 @@ export interface ShipmentEvidencePdfInput {
     quantity: number;
     unit: string;
   }>;
-}
-
-async function imageDataUrl(url: string): Promise<{ data: string; format: "JPEG" | "PNG" }> {
-  const response = await fetch(url);
-  if (!response.ok) throw new Error("Evidence photo download failed (" + response.status + ")");
-  const blob = await response.blob();
-  const data = await new Promise<string>((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = () => resolve(String(reader.result));
-    reader.onerror = () => reject(new Error("Evidence photo could not be read"));
-    reader.readAsDataURL(blob);
-  });
-  return { data, format: blob.type.toLowerCase().includes("png") ? "PNG" : "JPEG" };
 }
 
 export async function generateShipmentEvidencePdf(input: ShipmentEvidencePdfInput): Promise<Blob> {
@@ -61,7 +49,10 @@ export async function generateShipmentEvidencePdf(input: ShipmentEvidencePdfInpu
   ].filter((label): label is string => label !== null);
 
   const photoEntries = await Promise.all(
-    photos.map(async (photo) => ({ label: photo.label, ...(await imageDataUrl(photo.url)) })),
+    photos.map(async (photo) => ({
+      label: photo.label,
+      ...(await loadEvidenceEntry(photo.url, photo.label)),
+    })),
   );
 
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
@@ -163,10 +154,20 @@ export async function generateShipmentEvidencePdf(input: ShipmentEvidencePdfInpu
     pdf.setTextColor(...primary);
     pdf.text(photo.label, margin, y);
     y += 3;
-    const imgWidth = Math.min(contentWidth, 110);
-    const imgHeight = 58;
-    pdf.addImage(photo.data, photo.format, margin, y, imgWidth, imgHeight, undefined, "FAST");
-    y += imgHeight + 8;
+    if (photo.kind === "image") {
+      const imgWidth = Math.min(contentWidth, 110);
+      const imgHeight = 58;
+      pdf.addImage(photo.data, photo.format, margin, y, imgWidth, imgHeight, undefined, "FAST");
+      y += imgHeight + 8;
+    } else {
+      // A document that could not be rasterized is named in the report
+      // instead of being silently dropped.
+      pdf.setFont("helvetica", "normal");
+      pdf.setFontSize(8);
+      pdf.setTextColor(...muted);
+      pdf.text(photo.text, margin, y);
+      y += 10;
+    }
   }
   if (photoEntries.length === 0) {
     pdf.setFont("helvetica", "normal");
