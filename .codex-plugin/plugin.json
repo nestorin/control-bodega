@@ -1,0 +1,21 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "mycelium-ai-brain-starter-codex",
+  "version": "0.1.0",
+  "description": "Project-local Mycelium context and verification workflows for Codex.",
+  "skills": [
+    "./.agents/skills/mycelium-journal",
+    "./.agents/skills/mycelium-capture",
+    "./.agents/skills/mycelium-patterns",
+    "./.agents/skills/mycelium-status"
+  ],
+  "extensions": {
+    "com.openai": {
+      "interface": {
+        "displayName": "Mycelium AI Brain Starter (Codex)",
+        "shortDescription": "Isolated local context workflows",
+        "developerName": "Project-local"
+      }
+    }
+  }
+}

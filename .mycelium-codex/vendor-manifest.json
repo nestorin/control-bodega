@@ -1,0 +1,21 @@
+{
+  "version": 1,
+  "policy": "local_source_only",
+  "checkout_root": ".mycelium-codex/vendor",
+  "status": "staged_not_enabled",
+  "global_configuration_changed": false,
+  "authentication_attempted": false,
+  "codex_plugins": [
+    {"id":"slack@openai-curated","status":"installed_enabled","version":"0722921d","auth":"not_authenticated"},
+    {"id":"linear@openai-curated","status":"installed_enabled","version":"0722921d","auth":"not_authenticated"},
+    {"id":"google-drive@openai-curated","status":"installed_enabled","version":"0722921d","auth":"not_authenticated"}
+  ],
+  "repositories": [
+    {"name":"ai-brain-starter","commit":"7b19fdc624957c3a5c656bf0e1570504264d4ba3","license":"MIT"},
+    {"name":"google-workspace-mcp","commit":"6b0af91ce33194d47e8c9e87c42c5a3db2023778","license":"MIT"},
+    {"name":"whatsapp-mcp","commit":"6901bf49fb581389fcaccc2621aa45c658703628","license":"MIT"},
+    {"name":"slack-mcp","commit":"bf59f23c9f3e0808f940413399936a302a38cc","license":"MIT"},
+    {"name":"linear-mcp","commit":"13f368cd925212cfae98de801eef3156eee50a40","license":"MIT"},
+    {"name":"investor-relations-mcp","commit":"91f5da64a309aaefa6ac80e7e34567a18c10cdad","license":"MIT"}
+  ]
+}

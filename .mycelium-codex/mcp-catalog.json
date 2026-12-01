@@ -1,0 +1,63 @@
+{
+  "name": "mycelium-ai-brain-starter-companion-mcps",
+  "version": 1,
+  "purpose": "Bounded local source catalog; repositories are staged for review but no MCP is enabled, registered, or authenticated by this project.",
+  "policy": {
+    "external_network": "disabled_by_default",
+    "authentication": "user_owned_and_explicit",
+    "writes": "draft_then_confirm",
+    "installation": "manual_review_required"
+  },
+  "servers": [
+    {
+      "name": "google-workspace-mcp",
+      "repository": "https://github.com/adelaidasofia/google-workspace-mcp",
+      "local_checkout": ".mycelium-codex/vendor/google-workspace-mcp",
+      "commit": "6b0af91ce33194d47e8c9e87c42c5a3db2023778",
+      "license": "MIT",
+      "status": "staged_not_enabled",
+      "auth": "Google OAuth / local credential store",
+      "data_scope": "Gmail, Calendar, Drive, Docs, Sheets"
+    },
+    {
+      "name": "whatsapp-mcp",
+      "repository": "https://github.com/adelaidasofia/whatsapp-mcp",
+      "local_checkout": ".mycelium-codex/vendor/whatsapp-mcp",
+      "commit": "6901bf49fb581389fcaccc2621aa45c658703628",
+      "license": "MIT",
+      "status": "staged_not_enabled",
+      "auth": "WhatsApp device pairing",
+      "data_scope": "Local WhatsApp bridge and message database"
+    },
+    {
+      "name": "slack-mcp",
+      "repository": "https://github.com/adelaidasofia/slack-mcp",
+      "local_checkout": ".mycelium-codex/vendor/slack-mcp",
+      "commit": "bf59f23c9f3e0808f940413399936a302a38cc",
+      "license": "MIT",
+      "status": "staged_not_enabled",
+      "auth": "Slack workspace tokens",
+      "data_scope": "Configured Slack workspaces"
+    },
+    {
+      "name": "linear-mcp",
+      "repository": "https://github.com/adelaidasofia/linear-mcp",
+      "local_checkout": ".mycelium-codex/vendor/linear-mcp",
+      "commit": "13f368cd925212cfae98de801eef3156eee50a40",
+      "license": "MIT",
+      "status": "staged_not_enabled",
+      "auth": "Linear personal access token",
+      "data_scope": "Configured Linear workspaces"
+    },
+    {
+      "name": "investor-relations-mcp",
+      "repository": "https://github.com/adelaidasofia/investor-relations-mcp",
+      "local_checkout": ".mycelium-codex/vendor/investor-relations-mcp",
+      "commit": "91f5da64a309aaefa6ac80e7e34567a18c10cdad",
+      "license": "MIT",
+      "status": "staged_not_enabled",
+      "auth": "Local vault/CRM data",
+      "data_scope": "Investor pipeline and meeting preparation"
+    }
+  ]
+}

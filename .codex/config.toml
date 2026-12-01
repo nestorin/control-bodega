@@ -1,0 +1,15 @@
+# Project-local Codex settings. No global configuration is changed.
+model_reasoning_effort = "medium"
+
+[hooks]
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "python3 \"$(git rev-parse --show-toplevel)/.mycelium-codex/tools/hooks.py\" SessionStart"
+statusMessage = "Loading Mycelium project context"
+
+[[hooks.SessionEnd]]
+[[hooks.SessionEnd.hooks]]
+type = "command"
+command = "python3 \"$(git rev-parse --show-toplevel)/.mycelium-codex/tools/hooks.py\" SessionEnd"
+statusMessage = "Saving Mycelium project status"

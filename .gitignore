@@ -69,3 +69,11 @@ playwright-report/
 # One-off backfill output (not part of the deliverable)
 /backfill_reception_id_report_*.csv
 /functions/scripts/
+
+# Project-local Mycelium runtime data (keep the policy file, ignore the vault)
+/.mycelium/*
+!/.mycelium/.gitignore
+# Local upstream MCP checkouts (tracked through the manifest, not vendored)
+/.mycelium-codex/vendor/
+# Local AI runtime state
+.atl/
