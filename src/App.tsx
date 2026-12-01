@@ -62,6 +62,7 @@ import { useReceptionSession } from "@/domains/reception/useReceptionSession";
 import { LabelingBatchProvider } from "@/context/LabelingBatchContext";
 import { LabelingCatalogProvider } from "@/context/LabelingCatalogContext";
 import { SecondBrainFixtureRoute } from "@/second-brain/SecondBrainFixtureRoute";
+import { SecondBrainRoute } from "@/second-brain/SecondBrainRoute";
 
 const assetPathPrefix = "/assets";
 const imgPackage = `${assetPathPrefix}/4cca0.svg`;
@@ -112,6 +113,7 @@ interface HeaderConfig {
 
 export default function App() {
   const fixtureRouteEnabled = import.meta.env.VITE_ENABLE_SECOND_BRAIN_FIXTURE === "true";
+
   return (
     <BrowserRouter>
       <AuthProvider>
@@ -122,6 +124,14 @@ export default function App() {
                 <Routes>
                   <Route path="/login" element={<Login />} />
                   <Route path="/unauthorized" element={<Unauthorized />} />
+                  <Route
+                    path="/second-brain"
+                    element={
+                      <ProtectedRoute>
+                        <SecondBrainRoute />
+                      </ProtectedRoute>
+                    }
+                  />
                   <Route
                     path="/second-brain/fixture"
                     element={
