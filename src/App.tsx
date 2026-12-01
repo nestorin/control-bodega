@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import { ReceptionProvider, useReceptionContext } from "@/context/ReceptionContext";
 import { CatalogosProvider } from "@/context/CatalogosContext";
@@ -61,6 +61,7 @@ import {
 import { useReceptionSession } from "@/domains/reception/useReceptionSession";
 import { LabelingBatchProvider } from "@/context/LabelingBatchContext";
 import { LabelingCatalogProvider } from "@/context/LabelingCatalogContext";
+import { SecondBrainFixtureRoute } from "@/second-brain/SecondBrainFixtureRoute";
 
 const assetPathPrefix = "/assets";
 const imgPackage = `${assetPathPrefix}/4cca0.svg`;
@@ -110,6 +111,7 @@ interface HeaderConfig {
 }
 
 export default function App() {
+  const fixtureRouteEnabled = import.meta.env.VITE_ENABLE_SECOND_BRAIN_FIXTURE === "true";
   return (
     <BrowserRouter>
       <AuthProvider>
@@ -120,6 +122,14 @@ export default function App() {
                 <Routes>
                   <Route path="/login" element={<Login />} />
                   <Route path="/unauthorized" element={<Unauthorized />} />
+                  <Route
+                    path="/second-brain/fixture"
+                    element={
+                      <ProtectedRoute>
+                        {fixtureRouteEnabled ? <SecondBrainFixtureRoute /> : <Navigate to="/" replace />}
+                      </ProtectedRoute>
+                    }
+                  />
                   <Route
                     path="/*"
                     element={

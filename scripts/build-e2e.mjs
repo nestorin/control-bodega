@@ -73,6 +73,7 @@ const child = spawnSync("pnpm", ["run", "build"], {
     CI: process.env.CI,
     VITE_USE_FIREBASE_EMULATORS: "true",
     VITE_E2E_MODE: "true",
+    VITE_ENABLE_SECOND_BRAIN_FIXTURE: "true",
     VITE_E2E_AUTH_EMULATOR_PORT: String(emulatorPorts.auth),
     VITE_E2E_FIRESTORE_EMULATOR_PORT: String(emulatorPorts.firestore),
     VITE_E2E_FUNCTIONS_EMULATOR_PORT: String(emulatorPorts.functions),
