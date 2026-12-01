@@ -44,13 +44,32 @@ const quantityAliases = [
 const aliases: Record<string, string> = {
   productid: "productId",
   sku: "productId",
+  codigo: "productId",
   ...Object.fromEntries(productNameAliases.map((a) => [a, "productName"])),
   ...Object.fromEntries(warehouseAliases.map((a) => [a, "warehouseId"])),
   ...Object.fromEntries(quantityAliases.map((a) => [a, "quantity"])),
 };
 
+/** Repair the UTF-8-as-Latin-1 mojibake produced by some XLSX CSV imports. */
+function repairMojibake(value: string): string {
+  return value
+    .replace(/Ã¡/g, "á")
+    .replace(/Ã©/g, "é")
+    .replace(/Ã­/g, "í")
+    .replace(/Ã³/g, "ó")
+    .replace(/Ãº/g, "ú")
+    .replace(/Ã±/g, "ñ")
+    .replace(/Ã/g, "Á")
+    .replace(/Ã‰/g, "É")
+    .replace(/Ã/g, "Í")
+    .replace(/Ã“/g, "Ó")
+    .replace(/Ãš/g, "Ú")
+    .replace(/Ã‘/g, "Ñ")
+    .replace(/Â/g, "");
+}
+
 function normalizeHeader(value: unknown): string {
-  return String(value ?? "")
+  return repairMojibake(String(value ?? ""))
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
@@ -179,8 +198,10 @@ export function parseInventoryImport(
       return;
     }
 
+    const productId = String(mapped.productId ?? "").trim();
     validRows.push({
       rowNumber: index + 2,
+      ...(productId ? { productId } : {}),
       productName,
       warehouseId: whId,
       quantity: qty,

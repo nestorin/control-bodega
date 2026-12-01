@@ -61,7 +61,12 @@ describe("inventory import", () => {
     XLSX.utils.book_append_sheet(
       workbook,
       XLSX.utils.json_to_sheet([
-        { Código: "CB0301", Descripción: "BEBIDA SABOR COLA", "Unidad de medida": "Caja", Existencia: 1193 },
+        {
+          Código: "CB0301",
+          Descripción: "BEBIDA SABOR COLA",
+          "Unidad de medida": "Caja",
+          Existencia: 1193,
+        },
       ]),
       "Inventory",
     );
@@ -72,7 +77,40 @@ describe("inventory import", () => {
     );
     expect(preview.errors).toEqual([]);
     expect(preview.validRows).toEqual([
-      { rowNumber: 2, productName: "BEBIDA SABOR COLA", warehouseId: "wh-tehuacan-1", quantity: 1193 },
+      {
+        rowNumber: 2,
+        productId: "CB0301",
+        productName: "BEBIDA SABOR COLA",
+        warehouseId: "wh-tehuacan-1",
+        quantity: 1193,
+      },
+    ]);
+  });
+
+  it("accepts mojibake CSV headers emitted by XLSX", () => {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet([
+        { "CÃ³digo": "CB0401", "DescripciÃ³n": "AGUA MINERAL", Existencia: 24 },
+      ]),
+      "Inventory",
+    );
+    const preview = parseInventoryImport(
+      XLSX.write(workbook, { type: "array", bookType: "xlsx" }),
+      "inventory.csv",
+      "wh-tehuacan-2",
+    );
+
+    expect(preview.errors).toEqual([]);
+    expect(preview.validRows).toEqual([
+      {
+        rowNumber: 2,
+        productId: "CB0401",
+        productName: "AGUA MINERAL",
+        warehouseId: "wh-tehuacan-2",
+        quantity: 24,
+      },
     ]);
   });
 });
