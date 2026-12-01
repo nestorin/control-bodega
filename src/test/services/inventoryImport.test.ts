@@ -55,4 +55,24 @@ describe("inventory import", () => {
     });
     expect(rows).toEqual([{ rowNumber: 3, productName: "p-1", warehouseId: "wh-1", quantity: 10 }]);
   });
+
+  it("accepts the Spanish inventory headers used by warehouse CSVs", () => {
+    const workbook = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(
+      workbook,
+      XLSX.utils.json_to_sheet([
+        { Código: "CB0301", Descripción: "BEBIDA SABOR COLA", "Unidad de medida": "Caja", Existencia: 1193 },
+      ]),
+      "Inventory",
+    );
+    const preview = parseInventoryImport(
+      XLSX.write(workbook, { type: "array", bookType: "xlsx" }),
+      "tehuacan.csv",
+      "wh-tehuacan-1",
+    );
+    expect(preview.errors).toEqual([]);
+    expect(preview.validRows).toEqual([
+      { rowNumber: 2, productName: "BEBIDA SABOR COLA", warehouseId: "wh-tehuacan-1", quantity: 1193 },
+    ]);
+  });
 });
