@@ -235,12 +235,16 @@ function RowMenu({
   evId,
   onEdit,
   onDownload,
+  onView,
   onDelete,
+  canManage,
 }: {
   evId: string;
   onEdit: () => void;
   onDownload: () => void;
+  onView: () => void;
   onDelete: () => void;
+  canManage: boolean;
 }) {
   const [open, setOpen] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
@@ -270,7 +274,7 @@ function RowMenu({
 
       {open && (
         <div className="absolute right-0 top-10 z-50 bg-white border border-[#dce4e7] rounded-[14px] shadow-[0px_12px_28px_rgba(22,52,63,0.14)] overflow-hidden min-w-[160px]">
-          <button
+          {canManage && <button
             onClick={() => {
               setOpen(false);
               onEdit();
@@ -300,7 +304,7 @@ function RowMenu({
             >
               Editar
             </span>
-          </button>
+          </button>}
           <button
             onClick={() => {
               setOpen(false);
@@ -331,7 +335,7 @@ function RowMenu({
           <button
             onClick={() => {
               setOpen(false);
-              alert(`Ver fotos de ${evId}`);
+              onView();
             }}
             className="flex items-center gap-3 w-full px-4 py-3 text-left hover:bg-[#f4f7f8] transition-colors border-b border-[#edf1f3]"
           >
@@ -359,7 +363,7 @@ function RowMenu({
               Ver fotos
             </span>
           </button>
-          <button
+          {canManage && <button
             onClick={() => {
               setOpen(false);
               onDelete();
@@ -391,7 +395,7 @@ function RowMenu({
             >
               Borrar
             </span>
-          </button>
+          </button>}
         </div>
       )}
     </div>
@@ -401,7 +405,10 @@ function RowMenu({
 interface Props {}
 
 export default function Evidencias() {
-  const { canQuery } = useAuthorization();
+  const { canQuery, hasAnyRole, profile, user } = useAuthorization();
+  const canManageEvidence = hasAnyRole(["ADMIN", "SUPER_ADMIN"]);
+  const actorUserId = profile?.userId ?? user?.uid ?? "";
+  const operationId = `ev-${Date.now()}`;
   const { accessibleWarehouseIds, warehouseScopeKey } = useWarehouseScope();
   const { setSelectedEvidencia, navigate } = useReceptionFlow();
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_EVIDENCIAS") && !!db && canQuery;
@@ -564,6 +571,30 @@ export default function Evidencias() {
       console.error("Evidence PDF generation failed:", error);
       setDownloadError("No se pudo descargar la evidencia. Verificá las fotos y la conexión.");
     } finally {
+    }
+  }
+
+  async function handleDelete(evidence: EvidenciaData) {
+    if (!fsServices || !canManageEvidence) return;
+    try {
+      if (evidence.source === "reception" && evidence.receptionId) {
+        await fsServices.receptions.delete(
+          evidence.receptionId,
+          actorUserId,
+          operationId,
+        );
+      } else if (evidence.source === "shipment" && evidence.shipmentId) {
+        await fsServices.shipments.delete(
+          evidence.shipmentId,
+          actorUserId,
+          operationId,
+        );
+      }
+      setListaLocal((prev) => prev.filter((e) => e.id !== evidence.id));
+      setDownloadError(null);
+    } catch (error) {
+      console.error("Error borrando evidencia:", error);
+      setDownloadError("No se pudo borrar la evidencia. Intentá de nuevo.");
     }
   }
 
@@ -810,9 +841,25 @@ export default function Evidencias() {
                 </div>
                 <RowMenu
                   evId={ev.id}
-                  onEdit={() => alert(`Editando evidencia ${ev.id}`)}
+                  canManage={canManageEvidence}
+                  onEdit={() => {
+                    setSelectedEvidencia(ev);
+                    navigate("evidencia-detalle", "evidencias");
+                  }}
+                  onView={() => {
+                    setSelectedEvidencia(ev);
+                    navigate("evidencia-detalle", "evidencias");
+                  }}
                   onDownload={() => void downloadEvidence(ev)}
-                  onDelete={() => setListaLocal((prev) => prev.filter((e) => e.id !== ev.id))}
+                  onDelete={() => {
+                    if (
+                      window.confirm(
+                        `¿Borrar evidencia ${ev.id}? Esta acción no se puede deshacer.`,
+                      )
+                    ) {
+                      void handleDelete(ev);
+                    }
+                  }}
                 />
               </div>
             </div>

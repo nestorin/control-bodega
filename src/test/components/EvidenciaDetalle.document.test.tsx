@@ -11,7 +11,7 @@ vi.mock("firebase/storage", () => ({
 }));
 vi.mock("@/services/pdfGenerator", () => ({ downloadBlob: mocks.downloadBlob }));
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ user: { uid: "user-1" }, canQuery: true }),
+  useAuthorization: () => ({ user: { uid: "user-1" }, canQuery: true, hasAnyRole: () => false }),
   isPermissionDenied: () => false,
 }));
 vi.mock("@/config/featureFlags", () => ({ isFeatureEnabled: () => true }));

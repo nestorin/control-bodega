@@ -10,7 +10,7 @@ const { generateEvidencePdf, downloadBlob } = vi.hoisted(() => ({
 
 vi.mock("@/config/featureFlags", () => ({ isFeatureEnabled: () => false }));
 vi.mock("@/lib/firebase", () => ({ db: null }));
-vi.mock("@/hooks/useAuthorization", () => ({ useAuthorization: () => ({ canQuery: false }) }));
+vi.mock("@/hooks/useAuthorization", () => ({ useAuthorization: () => ({ canQuery: false, hasAnyRole: () => false, profile: null, user: null }) }));
 vi.mock("@/services/firestore", () => ({ createFirestoreServices: vi.fn() }));
 vi.mock("@/services/evidencePdf", () => ({ generateEvidencePdf }));
 vi.mock("@/services/pdfGenerator", () => ({ downloadBlob }));

@@ -7,8 +7,11 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { getBlob, ref } from "firebase/storage";
-import { storage } from "@/lib/firebase";
+import { loadEvidenceBlob, resolveEvidenceStorageReference } from "@/services/evidenceStorage";
+import { deleteObject, getBlob, ref, uploadBytes } from "firebase/storage";
+import { db, storage } from "@/lib/firebase";
+import { createFirestoreServices } from "@/services/firestore";
+import { useAuthorization } from "@/hooks/useAuthorization";
 import { downloadBlob } from "@/services/pdfGenerator";
 import { generateEvidencePdf, type EvidencePalletRow } from "@/services/evidencePdf";
 import {
@@ -31,15 +34,19 @@ function WhatsAppIcon() {
 function EditablePhotoCard({
   label,
   src,
+  loading = false,
+  error = false,
   isPdf,
   editing,
   onFile,
 }: {
   label: string;
   src: string | null;
+  loading?: boolean;
+  error?: boolean;
   isPdf?: boolean;
   editing: boolean;
-  onFile: (url: string) => void;
+  onFile: (file: File, url: string) => void;
 }) {
   const ref = useRef<HTMLInputElement>(null);
   return (
@@ -127,7 +134,13 @@ function EditablePhotoCard({
                 color: editing ? "#3276a8" : "#607078",
               }}
             >
-              {editing ? "Toca para agregar foto" : "Sin foto"}
+              {editing
+                ? "Toca para agregar foto"
+                : loading
+                  ? "Cargando foto…"
+                  : error
+                    ? "No se pudo cargar la foto"
+                    : "Sin foto"}
             </p>
           </div>
         )}
@@ -139,7 +152,7 @@ function EditablePhotoCard({
           className="hidden"
           onChange={(e) => {
             const f = e.target.files?.[0];
-            if (f) onFile(URL.createObjectURL(f));
+            if (f) onFile(f, URL.createObjectURL(f));
           }}
         />
       </div>
@@ -202,41 +215,64 @@ function EditRow({
  * a document has no image preview, so the UI names the format and offers to
  * open it instead of rendering a broken image.
  */
-type ProtectedEvidenceImage = { src: string | null; isPdf: boolean };
+type ProtectedEvidenceImage = {
+  src: string | null;
+  isPdf: boolean;
+  loading: boolean;
+  error: boolean;
+};
 
 function looksLikePdfPath(path: string): boolean {
   return /\.pdf($|[?#])/i.test(path) || path.toLowerCase().startsWith("data:application/pdf");
 }
 
+function evidenceExtension(file: File): "jpg" | "png" | "webp" {
+  if (file.type === "image/png") return "png";
+  if (file.type === "image/webp") return "webp";
+  if (file.type !== "image/jpeg") throw new Error("La evidencia debe ser JPG, PNG o WebP");
+  return "jpg";
+}
+
+function operationId(prefix: string): string {
+  return `${prefix}-${Date.now()}-${crypto.randomUUID().slice(0, 8)}`;
+}
+
 function useProtectedEvidenceImage(path: string | null): ProtectedEvidenceImage {
-  const [image, setImage] = useState<ProtectedEvidenceImage>({ src: null, isPdf: false });
+  const [image, setImage] = useState<ProtectedEvidenceImage>({
+    src: null,
+    isPdf: false,
+    loading: false,
+    error: false,
+  });
 
   useEffect(() => {
     if (!path) {
-      setImage({ src: null, isPdf: false });
+      setImage({ src: null, isPdf: false, loading: false, error: false });
       return;
     }
     // Previews are valid only in the active tab. New evidence always uses the
     // canonical protected Storage path below.
     if (path.startsWith("blob:") || path.startsWith("data:")) {
-      setImage({ src: path, isPdf: looksLikePdfPath(path) });
-      return;
-    }
-    if (!storage || !path.startsWith("organizations/")) {
-      setImage({ src: null, isPdf: false });
+      setImage({ src: path, isPdf: looksLikePdfPath(path), loading: false, error: false });
       return;
     }
     let active = true;
     let objectUrl: string | null = null;
-    getBlob(ref(storage, path))
+    setImage({ src: null, isPdf: false, loading: true, error: false });
+    loadEvidenceBlob(path)
       .then((blob) => {
         objectUrl = URL.createObjectURL(blob);
         if (active) {
-          setImage({ src: objectUrl, isPdf: !blob.type.startsWith("image/") });
+          setImage({
+            src: objectUrl,
+            isPdf: !blob.type.startsWith("image/"),
+            loading: false,
+            error: false,
+          });
         }
       })
       .catch(() => {
-        if (active) setImage({ src: null, isPdf: false });
+        if (active) setImage({ src: null, isPdf: false, loading: false, error: true });
       });
     return () => {
       active = false;
@@ -248,8 +284,13 @@ function useProtectedEvidenceImage(path: string | null): ProtectedEvidenceImage 
 }
 
 function ProtectedEvidenceThumbnail({ path, label }: { path: string; label: string }) {
-  const { src, isPdf } = useProtectedEvidenceImage(path);
-  if (!src) return null;
+  const { src, isPdf, loading, error } = useProtectedEvidenceImage(path);
+  if (!src)
+    return loading || error ? (
+      <span className="text-[10px] text-[#607078]">
+        {loading ? "Cargando evidencia…" : "No se pudo cargar la evidencia"}
+      </span>
+    ) : null;
   return (
     <div className="flex flex-col gap-1">
       {isPdf ? (
@@ -284,6 +325,8 @@ export default function EvidenciaDetalle() {
   } = useReceptionFlow();
 
   const { closeSidebarOnMobile } = useUIContext();
+  const { canQuery, hasAnyRole, user } = useAuthorization();
+  const canManageEvidence = canQuery && hasAnyRole(["ADMIN", "SUPER_ADMIN"]);
 
   // ============================================
   // Legacy Props Fallback (for migration period)
@@ -294,25 +337,22 @@ export default function EvidenciaDetalle() {
     closeSidebarOnMobile();
     navigate("evidencias");
   };
-  const onDeleteLegacy = () => {
-    // Delete is handled by the list screen
-    navigate("evidencias");
-  };
-
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState<EvidenciaData | null>(ev ? ev : null);
+  const [pendingFiles, setPendingFiles] = useState<{ trailer?: File; product?: File }>({});
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
 
-  // Early return if no evidence data
-  if (!draft) {
-    return (
-      <main className="mx-auto max-w-3xl p-6" role="status" aria-live="polite">
-        <h1 className="text-xl font-semibold">Evidencia no encontrada</h1>
-        <p className="mt-2 text-gray-600">No se pudo cargar la evidencia seleccionada.</p>
-      </main>
-    );
-  }
   const [downloadError, setDownloadError] = useState<string | null>(null);
+
+  function operationId(action: string): string {
+    return `ev-${action}-${Date.now()}`;
+  }
+
+  function evidenceExtension(file: File): string {
+    return file.name.split(".").pop() ?? "jpg";
+  }
 
   // Sync draft with selectedEvidencia changes
   useEffect(() => {
@@ -335,6 +375,132 @@ export default function EvidenciaDetalle() {
         if (!d) return d;
         return { ...d, [key]: key === "tarimas" ? Number(v) : v };
       });
+  }
+
+  async function persistEdits() {
+    if (!draft || !canManageEvidence || !db || !storage) {
+      setSaveError("Solo ADMIN y SUPER_ADMIN pueden editar evidencias.");
+      return;
+    }
+    if (!draft.receptionId && !draft.shipmentId) {
+      setSaveError("Esta evidencia no tiene una operación persistida para actualizar.");
+      return;
+    }
+
+    setSaving(true);
+    setSaveError(null);
+    const services = createFirestoreServices(db, "org_exepa_001");
+    try {
+      if (draft.receptionId) {
+        const base = `organizations/org_exepa_001/warehouses/${draft.warehouse}/receptions/${draft.receptionId}/evidence`;
+        const patch: { trailer?: string; product?: string } = {};
+        for (const [slot, file] of Object.entries(pendingFiles) as Array<["trailer" | "product", File]>) {
+          const path = `${base}/${slot}.${evidenceExtension(file)}`;
+          await uploadBytes(ref(storage, path), file, { contentType: file.type });
+          patch[slot] = path;
+        }
+        await services.receptions.saveEvidence(
+          draft.receptionId,
+          patch,
+          operationId("edit-reception-evidence"),
+          {
+            productName: draft.item,
+            supplierName: draft.proveedor,
+            logisticsProvider: draft.proveedorLogistico,
+            purchaseOrderNumber: draft.ocFolio,
+            palletCount: draft.tarimas,
+          },
+        );
+        const next = { ...draft, ...patch };
+        if (patch.trailer) next.fotoTrailer = patch.trailer;
+        if (patch.product) next.fotoProducto = patch.product;
+        setDraft(next);
+        ctxSetSelectedEvidencia(next);
+      } else if (draft.shipmentId) {
+        const base = `organizations/org_exepa_001/warehouses/${draft.warehouse}/shipments/${draft.shipmentId}/evidence`;
+        const patch: { trailerBox?: string; externalSeal?: string } = {};
+        if (pendingFiles.trailer) {
+          const path = `${base}/trailer-box.${evidenceExtension(pendingFiles.trailer)}`;
+          await uploadBytes(ref(storage, path), pendingFiles.trailer, { contentType: pendingFiles.trailer.type });
+          patch.trailerBox = path;
+        }
+        if (pendingFiles.product) {
+          const path = `${base}/external-seal.${evidenceExtension(pendingFiles.product)}`;
+          await uploadBytes(ref(storage, path), pendingFiles.product, { contentType: pendingFiles.product.type });
+          patch.externalSeal = path;
+        }
+        await services.shipments.saveEvidence(
+          draft.shipmentId,
+          patch,
+          user?.uid ?? "",
+          operationId("edit-shipment-evidence"),
+          { evidenceMetadata: { clientName: draft.proveedor, folio: draft.ocFolio } },
+        );
+        const next = { ...draft };
+        if (patch.trailerBox) next.fotoTrailer = patch.trailerBox;
+        if (patch.externalSeal) next.fotoProducto = patch.externalSeal;
+        setDraft(next);
+        ctxSetSelectedEvidencia(next);
+      }
+      setPendingFiles({});
+      setEditing(false);
+    } catch (error) {
+      console.error("Evidence edit failed:", error);
+      setSaveError(error instanceof Error ? error.message : "No se pudo guardar la evidencia.");
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  async function deleteEvidence() {
+    if (!draft || !canManageEvidence || !db || !storage) {
+      setSaveError("Solo ADMIN y SUPER_ADMIN pueden borrar evidencias.");
+      return;
+    }
+    setSaving(true);
+    setSaveError(null);
+    const services = createFirestoreServices(db, "org_exepa_001");
+    const paths = Array.from(
+      new Set([
+        ...(draft.evidenceImages ?? []),
+        draft.documento,
+        draft.purchaseOrderPhoto,
+        draft.supplierInvoicePhoto,
+        draft.fotoTrailer,
+        draft.fotoProducto,
+      ].filter((path): path is string => typeof path === "string" && path.startsWith("organizations/"))),
+    );
+    try {
+      if (draft.receptionId) {
+        await services.receptions.saveEvidence(
+          draft.receptionId,
+          { trailer: null, product: null, documentation: null, purchaseOrder: null, supplierInvoice: null },
+          operationId("delete-reception-evidence"),
+        );
+      } else if (draft.shipmentId) {
+        await services.shipments.saveEvidence(
+          draft.shipmentId,
+          {},
+          user?.uid ?? "",
+          operationId("delete-shipment-evidence"),
+          { clearEvidence: true },
+        );
+      }
+      // Firestore metadata has been cleared by an admin-only callable. Storage
+      // cleanup is explicit: a failure is reported rather than silently hidden.
+      if (storage) {
+        const storageRef = storage as import("firebase/storage").FirebaseStorage;
+        await Promise.all(paths.map((path) => deleteObject(resolveEvidenceStorageReference(storageRef, path))));
+      }
+      ctxSetSelectedEvidencia(null);
+      navigate("evidencias");
+    } catch (error) {
+      console.error("Evidence deletion failed:", error);
+      setSaveError(error instanceof Error ? error.message : "No se pudo borrar la evidencia.");
+    } finally {
+      setSaving(false);
+      setShowDeleteConfirm(false);
+    }
   }
 
   function sendWhatsApp() {
@@ -393,14 +559,7 @@ export default function EvidenciaDetalle() {
     setDownloadError(null);
     try {
       const path = draft!.documento;
-      if (
-        !/^organizations\/org_exepa_001\/warehouses\/[^/]+\/(receptions|shipments)\/[^/]+\/evidence\/(documentation|purchase-order|supplier-invoice|invoice|signed-document)\.(pdf|jpg|jpeg|png|webp)$/.test(
-          path,
-        )
-      ) {
-        throw new Error("Invalid evidence document path");
-      }
-      const blob = await getBlob(ref(storage, path));
+      const blob = await getBlob(resolveEvidenceStorageReference(storage, path));
       const extension = path.split(".").pop() || "pdf";
       downloadBlob(
         blob,
@@ -410,6 +569,15 @@ export default function EvidenciaDetalle() {
       console.error("Evidence document download failed:", error);
       setDownloadError("No se pudo descargar la orden de compra o factura.");
     }
+  }
+
+  if (!draft) {
+    return (
+      <main className="mx-auto max-w-3xl p-6" role="status" aria-live="polite">
+        <h1 className="text-xl font-semibold">Evidencia no encontrada</h1>
+        <p className="mt-2 text-gray-600">No se pudo cargar la evidencia seleccionada.</p>
+      </main>
+    );
   }
 
   return (
@@ -470,25 +638,25 @@ export default function EvidenciaDetalle() {
               label="Mercancía en tráiler"
               src={trailerPhoto.src}
               isPdf={trailerPhoto.isPdf}
+              loading={trailerPhoto.loading}
+              error={trailerPhoto.error}
               editing={editing}
-              onFile={(url) =>
-                setDraft((d) => {
-                  if (!d) return d;
-                  return { ...d, fotoTrailer: url };
-                })
-              }
+              onFile={(file, url) => {
+                setPendingFiles((current) => ({ ...current, trailer: file }));
+                setDraft((d) => (d ? { ...d, fotoTrailer: url } : d));
+              }}
             />
             <EditablePhotoCard
               label="Producto y caducidad"
               src={productPhoto.src}
               isPdf={productPhoto.isPdf}
+              loading={productPhoto.loading}
+              error={productPhoto.error}
               editing={editing}
-              onFile={(url) =>
-                setDraft((d) => {
-                  if (!d) return d;
-                  return { ...d, fotoProducto: url };
-                })
-              }
+              onFile={(file, url) => {
+                setPendingFiles((current) => ({ ...current, product: file }));
+                setDraft((d) => (d ? { ...d, fotoProducto: url } : d));
+              }}
             />
           </div>
 
@@ -549,6 +717,7 @@ export default function EvidenciaDetalle() {
 
       {/* Right column */}
       <div className="flex-1 min-w-0 flex flex-col gap-4 lg:gap-[14px]">
+        {saveError && <p className="rounded-lg bg-[#fce9e7] px-3 py-2 text-sm text-[#c54b45]" role="alert">{saveError}</p>}
         {/* Header card */}
         <div className="bg-white shadow-[0px_8px_12px_rgba(22,52,63,0.08)] flex flex-col gap-3 items-start p-4 lg:p-5 rounded-[20px] w-full">
           <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between w-full gap-3">
@@ -576,7 +745,8 @@ export default function EvidenciaDetalle() {
               {editing ? (
                 <>
                   <button
-                    onClick={() => setEditing(false)}
+                    onClick={() => { setEditing(false); setPendingFiles({}); setDraft(ev ?? null); }}
+                    disabled={saving}
                     className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors touch-target"
                   >
                     <span
@@ -590,7 +760,8 @@ export default function EvidenciaDetalle() {
                     </span>
                   </button>
                   <button
-                    onClick={() => setEditing(false)}
+                    onClick={() => void persistEdits()}
+                    disabled={saving}
                     className="flex items-center gap-2 h-9 lg:h-10 px-4 rounded-[10px] bg-[#16343f] hover:bg-[#1e4456] transition-colors touch-target"
                   >
                     <svg
@@ -618,7 +789,7 @@ export default function EvidenciaDetalle() {
                 </>
               ) : (
                 <>
-                  <button
+                  {canManageEvidence && <button
                     onClick={() => setEditing(true)}
                     className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors touch-target"
                   >
@@ -644,7 +815,7 @@ export default function EvidenciaDetalle() {
                     >
                       Editar
                     </span>
-                  </button>
+                  </button>}
                   <button
                     onClick={() => window.print()}
                     className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors touch-target"
@@ -661,7 +832,7 @@ export default function EvidenciaDetalle() {
                       Descargar PDF
                     </span>
                   </button>
-                  <button
+                  {canManageEvidence && <button
                     onClick={() => setShowDeleteConfirm(true)}
                     className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#fce9e7] bg-[#fce9e7] hover:bg-[#f9d8d5] transition-colors touch-target"
                   >
@@ -689,7 +860,7 @@ export default function EvidenciaDetalle() {
                     >
                       Borrar
                     </span>
-                  </button>
+                  </button>}
                 </>
               )}
             </div>
@@ -769,11 +940,8 @@ export default function EvidenciaDetalle() {
                   Cancelar
                 </button>
                 <button
-                  onClick={() => {
-                    setShowDeleteConfirm(false);
-                    onDeleteLegacy();
-                    onBackLegacy();
-                  }}
+                  onClick={() => void deleteEvidence()}
+                  disabled={saving}
                   className="flex-1 h-11 lg:h-12 rounded-[12px] border-none hover:opacity-90 transition-opacity touch-target"
                   style={{
                     fontFamily: "'Inter', sans-serif",
@@ -807,40 +975,39 @@ export default function EvidenciaDetalle() {
           <div className="w-full">
             {editing ? (
               <>
-                <EditRow label="Ítem recibido" value={field("item")} onChange={set("item")} />
+                {draft.source !== "shipment" && (
+                  <EditRow label="Ítem recibido" value={field("item")} onChange={set("item")} />
+                )}
                 <EditRow
                   label="Proveedor de mercancía"
                   value={field("proveedor")}
                   onChange={set("proveedor")}
                 />
-                <EditRow
-                  label="Proveedor logístico"
-                  value={field("proveedorLogistico")}
-                  onChange={set("proveedorLogistico")}
-                />
+                {draft.source !== "shipment" && (
+                  <EditRow
+                    label="Proveedor logístico"
+                    value={field("proveedorLogistico")}
+                    onChange={set("proveedorLogistico")}
+                  />
+                )}
                 <EditRow
                   label="Orden de compra"
                   value={field("ocFolio")}
                   onChange={set("ocFolio")}
                 />
-                <EditRow label="Lote" value={field("lote")} onChange={set("lote")} />
-                <EditRow
-                  label="Tarimas recibidas"
-                  value={field("tarimas")}
-                  onChange={set("tarimas")}
-                  type="number"
-                />
-                <EditRow
-                  label="Caducidad del producto"
-                  value={field("caducidad")}
-                  onChange={set("caducidad")}
-                  type="date"
-                />
-                <EditRow
-                  label="Fecha de recepción"
-                  value={field("fecha")}
-                  onChange={set("fecha")}
-                />
+                <InfoRow label="Lote" value={draft.lote} />
+                {draft.source !== "shipment" ? (
+                  <EditRow
+                    label="Tarimas recibidas"
+                    value={field("tarimas")}
+                    onChange={set("tarimas")}
+                    type="number"
+                  />
+                ) : (
+                  <InfoRow label="Tarimas recibidas" value={`${draft.tarimas} tarimas`} />
+                )}
+                <InfoRow label="Caducidad del producto" value={draft.caducidad} />
+                <InfoRow label="Fecha de recepción" value={`${draft.fecha} · ${draft.hora}`} />
               </>
             ) : (
               <>
