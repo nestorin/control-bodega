@@ -6,6 +6,9 @@ import { CatalogosProvider } from "@/context/CatalogosContext";
 import { InventoryProvider } from "@/context/InventoryContext";
 import { UIProvider } from "@/context/UIContext";
 import { useAuthorization } from "@/hooks/useAuthorization";
+import { useWarehouseScope } from "@/hooks/useWarehouseScope";
+import { useWorkingWarehouseSelection } from "@/hooks/useWorkingWarehouseSelection";
+import { getWarehouseName } from "@/config/warehouses";
 import {
   CANONICAL_WAREHOUSE_IDS,
   isGlobalMembershipRole,
@@ -211,6 +214,8 @@ function LabelingUnavailable() {
 // Separate layout component for cleaner code
 function AppLayout() {
   const { user, profile, logout, canQuery } = useAuthorization();
+  const { accessibleWarehouseIds, primaryWarehouseId } = useWarehouseScope();
+  const { warehouseId: workingWarehouseId } = useWorkingWarehouseSelection();
   const receptionSession = useReceptionSession();
   // ReceptionContext is the single source of truth for the reception in
   // progress, the selected evidence and the scanned QR code. The screens read
@@ -1087,7 +1092,7 @@ function AppLayout() {
                 className="text-[#b9c9cf] text-[10px] truncate"
                 style={{ fontFamily: "'Inter', sans-serif", fontWeight: 400 }}
               >
-                {profile?.warehouseId === "wh_tehuacan_2" ? "Tehuacan-2" : "Tehuacan-1"}
+                {getWarehouseName((workingWarehouseId || primaryWarehouseId || profile?.warehouseId) ?? undefined) ?? "Sin almacén"}
               </p>
             </div>
           </div>

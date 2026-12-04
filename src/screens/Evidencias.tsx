@@ -666,7 +666,33 @@ export default function Evidencias() {
               Firestore
             </span>
           )}
+          {!useFirestore && import.meta.env.PROD && (
+            <span className="bg-[#c0392b] px-2 py-0.5 rounded text-[10px] font-medium">
+              Firestore desactivado
+            </span>
+          )}
         </div>
+
+        {!useFirestore && import.meta.env.PROD && (
+          <div
+            className="flex items-center gap-2 text-[12px] text-[#c0392b] bg-[#fdecea] border border-[#f5c6c2] rounded-[10px] px-3 py-2 w-full"
+            style={{ fontFamily: "'Inter', sans-serif" }}
+          >
+            <svg
+              width="15"
+              height="15"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+            >
+              <circle cx="12" cy="12" r="10" />
+              <line x1="12" y1="8" x2="12" y2="12" />
+              <line x1="12" y1="16" x2="12.01" y2="16" />
+            </svg>
+            Evidencias está usando datos locales. Contactá a un administrador para activar Firestore en producción.
+          </div>
+        )}
       </div>
 
       {/* Loading / Error states for Firestore */}
