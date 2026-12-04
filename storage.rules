@@ -6,8 +6,9 @@ service firebase.storage {
     // branch. Re-fetching it through nested helpers can exhaust the Storage
     // rules expression budget before a valid upload is evaluated.
     function membership(orgId) {
-      return request.auth == null ? null :
-        firestore.get(/databases/(default)/documents/organizations/$(orgId)/users/$(request.auth.uid)).data;
+      if (request.auth == null) return null;
+      let doc = firestore.get(/databases/(default)/documents/organizations/$(orgId)/users/$(request.auth.uid));
+      return doc == null ? null : doc.data;
     }
 
     function hasActiveMembership(member, orgId) {
@@ -23,9 +24,11 @@ service firebase.storage {
     }
 
     function membershipHasWarehouseAccess(member, warehouseId) {
-      return member.role in ['SUPER_ADMIN', 'ADMIN'] ||
+      return member != null && (
+        member.role in ['SUPER_ADMIN', 'ADMIN'] ||
         member.warehouseId == warehouseId ||
-        (member.warehouseIds is list && member.warehouseIds.hasAny([warehouseId]));
+        ('warehouseIds' in member && member.warehouseIds is list && member.warehouseIds.hasAny([warehouseId]))
+      );
     }
 
     function hasWarehouseAccess(orgId, warehouseId) {
@@ -42,13 +45,13 @@ service firebase.storage {
 
     function receptionIsInScope(orgId, warehouseId, receptionId) {
       let reception = firestore.get(/databases/(default)/documents/organizations/$(orgId)/receptions/$(receptionId));
-      return reception.data != null && reception.data.organizationId == orgId &&
+      return reception != null && reception.data != null && reception.data.organizationId == orgId &&
         reception.data.warehouseId == warehouseId;
     }
 
     function shipmentIsInScope(orgId, warehouseId, shipmentId) {
       let shipment = firestore.get(/databases/(default)/documents/organizations/$(orgId)/shipments/$(shipmentId));
-      return shipment.data != null && shipment.data.organizationId == orgId &&
+      return shipment != null && shipment.data != null && shipment.data.organizationId == orgId &&
         shipment.data.warehouseId == warehouseId;
     }
 
@@ -60,8 +63,9 @@ service firebase.storage {
     // that so the `in` operator never evaluates on null.
     function receptionEvidenceSlotIsMissing(orgId, receptionId, fileName) {
       let reception = firestore.get(/databases/(default)/documents/organizations/$(orgId)/receptions/$(receptionId));
-      let photos = reception.data.get('evidencePhotos', {});
-      let photosMap = photos is map ? photos : {};
+      if (reception == null || reception.data == null) return false;
+      let photosMap = ('evidencePhotos' in reception.data && reception.data.evidencePhotos is map)
+        ? reception.data.evidencePhotos : {};
       return (fileName.matches('^trailer\\.') && !('trailer' in photosMap)) ||
         (fileName.matches('^product\\.') && !('product' in photosMap)) ||
         (fileName.matches('^documentation\\.') && !('documentation' in photosMap)) ||
@@ -72,8 +76,9 @@ service firebase.storage {
 
     function shipmentEvidenceSlotIsMissing(orgId, shipmentId, fileName) {
       let shipment = firestore.get(/databases/(default)/documents/organizations/$(orgId)/shipments/$(shipmentId));
-      let photos = shipment.data.get('evidencePhotos', {});
-      let photosMap = photos is map ? photos : {};
+      if (shipment == null || shipment.data == null) return false;
+      let photosMap = ('evidencePhotos' in shipment.data && shipment.data.evidencePhotos is map)
+        ? shipment.data.evidencePhotos : {};
       return (fileName.matches('^loaded-[A-Za-z0-9-]+\\.') && !('loadedTrailer' in photosMap)) ||
         (fileName.matches('^trailer-box\\.') && !('trailerBox' in photosMap)) ||
         (fileName.matches('^internal-seal\\.') && !('internalSeal' in photosMap)) ||
@@ -90,6 +95,11 @@ service firebase.storage {
     function validDocumentUpload() {
       return request.resource.size <= 10 * 1024 * 1024 &&
         request.resource.contentType == 'application/pdf';
+    }
+
+    function receptionActor(orgId, receptionId) {
+      let doc = firestore.get(/databases/(default)/documents/organizations/$(orgId)/receptions/$(receptionId));
+      return doc != null && doc.data != null ? doc.data.actorUserId : '';
     }
 
     // Canonical path. The warehouse segment is checked against the reception document.
@@ -147,17 +157,17 @@ service firebase.storage {
     }
 
     // Legacy compatibility path, bounded while clients migrate to the canonical path.
-    // The file-name check inside each rule mirrors the canonical blocks: the
-    // wildcard matches any legacy object, only invoice previews are admitted.
+    // Only the reception actor can create, update or delete legacy previews.
     match /receptions/{receptionId}/{fileName} {
       allow read: if fileName.matches('^invoice-preview\\.(jpg|jpeg)$') &&
         (hasActiveMembership(membership('org_exepa_001'), 'org_exepa_001') || hasSuperAdminClaim('org_exepa_001')) &&
-        firestore.get(/databases/(default)/documents/organizations/org_exepa_001/receptions/$(receptionId)).data.actorUserId == request.auth.uid;
+        receptionActor('org_exepa_001', receptionId) == request.auth.uid;
       allow create: if fileName.matches('^invoice-preview\\.(jpg|jpeg)$') &&
         hasRole('org_exepa_001', ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
-        firestore.get(/databases/(default)/documents/organizations/org_exepa_001/receptions/$(receptionId)).data.actorUserId == request.auth.uid && validEvidenceUpload();
+        receptionActor('org_exepa_001', receptionId) == request.auth.uid && validEvidenceUpload();
       allow update, delete: if fileName.matches('^invoice-preview\\.(jpg|jpeg)$') &&
-        hasRole('org_exepa_001', ['SUPER_ADMIN', 'ADMIN']);
+        hasRole('org_exepa_001', ['SUPER_ADMIN', 'ADMIN']) &&
+        receptionActor('org_exepa_001', receptionId) == request.auth.uid;
     }
   }
 }

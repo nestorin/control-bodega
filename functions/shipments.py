@@ -498,7 +498,7 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
     if clear_evidence and evidence:
         raise https_fn.HttpsError("invalid-argument", "clearEvidence cannot include an evidence patch")
     if not clear_evidence and not evidence and not metadata:
-        raise https_fn.HttpsError("invalid-argument", "shipment evidence patch is empty")
+        raise https_fn.HttpsError("invalid-argument", "Shipment evidence patch is empty")
     if not set(metadata).issubset({"clientName", "folio"}):
         raise https_fn.HttpsError("invalid-argument", "shipment evidence metadata is invalid")
     if any(not isinstance(value, str) or not value.strip() or len(value) > 256 for value in metadata.values()):
