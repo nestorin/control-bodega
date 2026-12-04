@@ -139,7 +139,9 @@ test.describe("Flujo: Evidencia Detalle (P0)", () => {
     await home.expectLoaded();
   });
 
-  test("detalle legacy mode: ver evidencia -> editar -> guardar -> WhatsApp", async ({ page }) => {
+  test("detalle legacy mode: ver evidencia -> editar -> guardar sin operación persistida -> WhatsApp", async ({
+    page,
+  }) => {
     const detalle = new EvidenciaDetallePage(page);
 
     // Ir directo a legacy mode
@@ -163,16 +165,25 @@ test.describe("Flujo: Evidencia Detalle (P0)", () => {
     await expect(page.getByRole("button", { name: "Cancelar" })).toBeVisible();
 
     // Cambiar un campo
+    // "Lote" es de solo lectura: el lote es un dato de inventario y no forma
+    // parte de la superficie editable de la evidencia.
     await detalle.editField("Ítem recibido", "Producto actualizado E2E");
-    await detalle.editField("Lote", "LT-E2E-001");
+    await detalle.editField("Orden de compra", "OC-E2E-001");
 
-    // Guardar cambios
+    // Guardar: la evidencia legacy no tiene una operación persistida, así que
+    // la app lo informa en vez de fingir un guardado que nunca ocurrió.
     await detalle.clickSave();
+    await expect(
+      page.getByText("Esta evidencia no tiene una operación persistida para actualizar."),
+    ).toBeVisible({ timeout: 5000 });
+    // El modo edición sigue abierto: no se fingió un guardado exitoso.
+    await expect(page.getByRole("button", { name: "Guardar" })).toBeVisible();
 
-    // Verificar que salió del modo edición
-    await expect(page.getByRole("button", { name: "Editar" })).toBeVisible({
-      timeout: 5000,
-    });
+    // Cancelar descarta los cambios y vuelve a la vista de lectura.
+    await detalle.clickCancel();
+    await expect(page.getByRole("button", { name: "Editar" })).toBeVisible({ timeout: 5000 });
+    await expect(page.getByText("Producto actualizado E2E")).toHaveCount(0);
+    await expect(page.getByText("Agua mineral 600 ml").first()).toBeVisible();
 
     // Enviar por WhatsApp
     await detalle.clickWhatsApp();

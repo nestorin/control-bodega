@@ -7,8 +7,12 @@
  */
 
 import { useEffect, useRef, useState } from "react";
-import { loadEvidenceBlob, resolveEvidenceStorageReference } from "@/services/evidenceStorage";
-import { deleteObject, getBlob, ref, uploadBytes } from "firebase/storage";
+import {
+  loadEvidenceBlob,
+  resolveEvidenceStorageReference,
+  versionedEvidenceFileName,
+} from "@/services/evidenceStorage";
+import { getBlob, ref, uploadBytes } from "firebase/storage";
 import { db, storage } from "@/lib/firebase";
 import { createFirestoreServices } from "@/services/firestore";
 import { useAuthorization } from "@/hooks/useAuthorization";
@@ -397,7 +401,11 @@ export default function EvidenciaDetalle() {
         for (const [slot, file] of Object.entries(pendingFiles) as Array<
           ["trailer" | "product", File]
         >) {
-          const path = `${base}/${slot}.${evidenceExtension(file)}`;
+          // Every change writes a NEW versioned file. The previous one stays in
+          // Storage: an evidence file is the physical proof of a custody event
+          // and is never overwritten. Firestore holds the reference to the
+          // version that is currently valid.
+          const path = `${base}/${versionedEvidenceFileName(slot, evidenceExtension(file))}`;
           await uploadBytes(ref(storage, path), file, { contentType: file.type });
           patch[slot] = path;
         }
@@ -437,14 +445,14 @@ export default function EvidenciaDetalle() {
         const base = `organizations/org_exepa_001/warehouses/${draft.warehouse}/shipments/${draft.shipmentId}/evidence`;
         const patch: { trailerBox?: string; externalSeal?: string } = {};
         if (pendingFiles.trailer) {
-          const path = `${base}/trailer-box.${evidenceExtension(pendingFiles.trailer)}`;
+          const path = `${base}/${versionedEvidenceFileName("trailer-box", evidenceExtension(pendingFiles.trailer))}`;
           await uploadBytes(ref(storage, path), pendingFiles.trailer, {
             contentType: pendingFiles.trailer.type,
           });
           patch.trailerBox = path;
         }
         if (pendingFiles.product) {
-          const path = `${base}/external-seal.${evidenceExtension(pendingFiles.product)}`;
+          const path = `${base}/${versionedEvidenceFileName("external-seal", evidenceExtension(pendingFiles.product))}`;
           await uploadBytes(ref(storage, path), pendingFiles.product, {
             contentType: pendingFiles.product.type,
           });
@@ -488,27 +496,13 @@ export default function EvidenciaDetalle() {
   }
 
   async function deleteEvidence() {
-    if (!draft || !canManageEvidence || !db || !storage) {
+    if (!draft || !canManageEvidence || !db) {
       setSaveError("Solo ADMIN y SUPER_ADMIN pueden borrar evidencias.");
       return;
     }
     setSaving(true);
     setSaveError(null);
     const services = createFirestoreServices(db, "org_exepa_001");
-    const paths = Array.from(
-      new Set(
-        [
-          ...(draft.evidenceImages ?? []),
-          draft.documento,
-          draft.purchaseOrderPhoto,
-          draft.supplierInvoicePhoto,
-          draft.fotoTrailer,
-          draft.fotoProducto,
-        ].filter(
-          (path): path is string => typeof path === "string" && path.startsWith("organizations/"),
-        ),
-      ),
-    );
     try {
       if (draft.receptionId) {
         await services.receptions.saveEvidence(
@@ -531,14 +525,12 @@ export default function EvidenciaDetalle() {
           { clearEvidence: true },
         );
       }
-      // Firestore metadata has been cleared by an admin-only callable. Storage
-      // cleanup is explicit: a failure is reported rather than silently hidden.
-      if (storage) {
-        const storageRef = storage as import("firebase/storage").FirebaseStorage;
-        await Promise.all(
-          paths.map((path) => deleteObject(resolveEvidenceStorageReference(storageRef, path))),
-        );
-      }
+      // SOFT DELETE: the evidence record is cleared in Firestore, but the
+      // stored files are NEVER deleted. An evidence file is the physical proof
+      // of a custody event: once it exists, removing it would destroy the
+      // trail. Firestore holds the reference to the CURRENT picture, so the
+      // app always resolves the right file, and every previous version stays
+      // available in Storage.
       ctxSetSelectedEvidencia(null);
       navigate("evidencias");
     } catch (error) {
@@ -800,6 +792,9 @@ export default function EvidenciaDetalle() {
                       setEditing(false);
                       setPendingFiles({});
                       setDraft(ev ?? null);
+                      // Cancelling discards the attempt, so the previous error
+                      // must not survive the edit session.
+                      setSaveError(null);
                     }}
                     disabled={saving}
                     className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors touch-target"
@@ -980,8 +975,8 @@ export default function EvidenciaDetalle() {
                     lineHeight: 1.5,
                   }}
                 >
-                  Se eliminará <strong style={{ color: "#172126" }}>{draft.id}</strong> y sus fotos.
-                  Esta acción no se puede deshacer.
+                  Se eliminará el registro <strong style={{ color: "#172126" }}>{draft.id}</strong>.
+                  Los archivos quedan guardados en el almacén: la evidencia física nunca se borra.
                 </p>
               </div>
               <div className="flex flex-col lg:flex-row gap-3 w-full">

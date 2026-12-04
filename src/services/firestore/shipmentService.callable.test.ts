@@ -52,6 +52,29 @@ describe("Shipment write services", () => {
     });
   });
 
+  it("pins the soft-delete payload: the slots are cleared, the files stay", async () => {
+    const callable = vi.fn().mockResolvedValue({ data: { idempotent: false } });
+    vi.mocked(httpsCallable).mockReturnValue(callable as never);
+
+    await new ShipmentService({} as never, ORG_ID).saveEvidence(
+      SHIPMENT_ID,
+      {},
+      "operator-1",
+      "op-evidence-3",
+      { clearEvidence: true },
+    );
+
+    // clearEvidence empties the Firestore map. Nothing in this payload can
+    // delete a file from Storage.
+    expect(callable).toHaveBeenCalledWith({
+      shipmentId: SHIPMENT_ID,
+      evidencePhotos: {},
+      clearEvidence: true,
+      evidenceMetadata: {},
+      operationId: "op-evidence-3",
+    });
+  });
+
   it("sends the uploaded slot only, so the other evidence slots are never touched", async () => {
     const callable = vi.fn().mockResolvedValue({ data: { idempotent: false } });
     vi.mocked(httpsCallable).mockReturnValue(callable as never);
@@ -66,15 +89,11 @@ describe("Shipment write services", () => {
     const payload = callable.mock.calls[0]?.[0] as {
       shipmentId: string;
       evidencePhotos: Record<string, unknown>;
-      clearEvidence: boolean;
-      evidenceMetadata: Record<string, unknown>;
       operationId: string;
     };
     expect(payload.shipmentId).toBe(SHIPMENT_ID);
     expect(payload.operationId).toBe("op-evidence-2");
     expect(payload.evidencePhotos).toEqual({ invoice: INVOICE_PATH });
     expect(Object.keys(payload.evidencePhotos)).toEqual(["invoice"]);
-    expect(payload.clearEvidence).toBe(false);
-    expect(payload.evidenceMetadata).toEqual({});
   });
 });

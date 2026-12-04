@@ -816,8 +816,13 @@ def _update_reception(req, action):
             for field, path in evidence.items():
                 if path is None:
                     continue
-                expected = re.escape(prefix + EVIDENCE_FIELDS[field])
-                if not re.fullmatch(expected + r"(jpg|jpeg|png|webp|pdf)", path):
+                expected = re.escape(prefix + EVIDENCE_FIELDS[field].rstrip("."))
+                # An edit writes a NEW object under a versioned name, so the
+                # previous file is never overwritten. The canonical slot name
+                # stays valid.
+                if not re.fullmatch(
+                    expected + r"(-[A-Za-z0-9]{1,40})?\.(jpg|jpeg|png|webp|pdf)", path
+                ):
                     raise https_fn.HttpsError("invalid-argument", "evidencePhotos path is invalid")
         previous = _transaction_snapshot(transaction, operation_ref)
         if previous is not None and previous.exists:

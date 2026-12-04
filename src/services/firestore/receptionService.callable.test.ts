@@ -67,6 +67,26 @@ describe("Reception write services", () => {
     });
   });
 
+  it("sends the editable metadata and the cleared slots to the callable", async () => {
+    const callable = vi.fn().mockResolvedValue({ data: { idempotent: false } });
+    vi.mocked(httpsCallable).mockReturnValue(callable as never);
+
+    await new ReceptionService({} as never, "org_exepa_001").saveEvidence(
+      "reception-op-1",
+      { trailer: null, product: null },
+      "op-evidence-2",
+      { productName: "AGUA MINERAL", palletCount: 2 },
+    );
+
+    // A null clears the slot in Firestore; the stored file is never deleted.
+    expect(callable).toHaveBeenCalledWith({
+      receptionId: "reception-op-1",
+      evidencePhotos: { trailer: null, product: null },
+      evidenceMetadata: { productName: "AGUA MINERAL", palletCount: 2 },
+      operationId: "op-evidence-2",
+    });
+  });
+
   it("confirms a reception through the authorized callable", async () => {
     const callable = vi.fn().mockResolvedValue({ data: { idempotent: false } });
     vi.mocked(httpsCallable).mockReturnValue(callable as never);
