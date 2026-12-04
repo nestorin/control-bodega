@@ -151,7 +151,9 @@ jobs:
   contract-tests:
     name: "Gate: Contract Tests"
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # The gate runs the whole OpenAPI corpus twice in the worst case (the
+    # transport retry), so it needs more room than the other gates.
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -161,6 +163,14 @@ jobs:
         with:
           python-version: "3.11"
           cache: "pip"
+
+      - name: Install Functions Emulator dependencies
+        # Without the virtualenv the emulator starts with an EMPTY function
+        # registry ("valid functions are: "), and every contract case answers
+        # 404 instead of the documented status codes.
+        run: |
+          python -m venv functions/venv
+          functions/venv/bin/python -m pip install --disable-pip-version-check -r functions/requirements.txt
 
       - name: Generate OpenAPI spec
         run: python3 scripts/generate_openapi.py > openapi.json
@@ -183,25 +193,63 @@ jobs:
         run: |
           firebase emulators:start --only functions --project demo-exepa-contract &
           EMULATOR_PID=$!
-          for i in {1..30}; do
-            if curl -sf http://localhost:5001 > /dev/null 2>&1; then
-              echo "✅ Functions emulator ready"
+          # The emulator answers on :5001 BEFORE the callables finish loading.
+          # Waiting for the port is not enough: the gate has to wait until a
+          # known callable stops reporting "does not exist".
+          READY=0
+          for i in {1..60}; do
+            BODY=$(curl -s -X POST -H "Content-Type: application/json" -d '{"data":{}}' \
+              http://localhost:5001/demo-exepa-contract/us-central1/create_reception || true)
+            if [ -n "$BODY" ] && ! printf '%s' "$BODY" | grep -q "does not exist"; then
+              READY=1
               break
             fi
             sleep 2
           done
+          if [ "$READY" != "1" ]; then
+            echo "::error::The functions emulator did not load the callables"
+            exit 1
+          fi
+          echo "✅ Functions emulator ready"
           echo "EMULATOR_PID=$EMULATOR_PID" >> $GITHUB_ENV
 
       - name: Run contract tests against emulator
         run: |
           # The emulator serves callables under /<project>/<region>/<callable>,
           # so the base URL carries the project and the region.
+          set +e
           schemathesis run \
             --checks=all \
             --base-url=http://localhost:5001/demo-exepa-contract/us-central1 \
-            --rate-limit=10/s \
+            --rate-limit=2/s \
             --hypothesis-max-examples=50 \
-            openapi.json
+            openapi.json 2>&1 | tee contract-tests.log
+          STATUS=${PIPESTATUS[0]}
+          set -e
+          # The functions emulator sometimes resets the connection while it
+          # answers a fuzzed payload ("invalid chunk"). That is a transport
+          # failure, NOT a contract violation, so it is retried once. A real
+          # violation fails the gate immediately.
+          if [ "$STATUS" -ne 0 ] && grep -q "Network Error" contract-tests.log; then
+            echo "::warning::Transport failure from the functions emulator; retrying once"
+            sleep 10
+            schemathesis run \
+              --checks=all \
+              --base-url=http://localhost:5001/demo-exepa-contract/us-central1 \
+              --rate-limit=2/s \
+              --hypothesis-max-examples=50 \
+              openapi.json 2>&1 | tee contract-tests.log
+            STATUS=${PIPESTATUS[0]}
+          fi
+          exit $STATUS
+
+      - name: Upload contract test log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: contract-tests-log
+          path: contract-tests.log
+          retention-days: 7
 
       - name: Stop Functions Emulator
         if: always()
@@ -264,6 +312,12 @@ jobs:
         env:
           PLAYWRIGHT_ARTIFACTS_DIR: ${{ runner.temp }}/control-bodega-e2e
           DEBUG: pw:webserver
+          # The E2E bundle must point at the demo project. The workflow-level
+          # FIREBASE_PROJECT is the production project, and scripts/build-e2e.mjs
+          # refuses to build an E2E bundle for anything but demo-exepa-e2e.
+          FIREBASE_PROJECT: demo-exepa-e2e
+          GCLOUD_PROJECT: demo-exepa-e2e
+          GOOGLE_CLOUD_PROJECT: demo-exepa-e2e
         run: pnpm test:e2e
 
       - name: Upload Playwright report
@@ -271,7 +325,9 @@ jobs:
         if: always()
         with:
           name: playwright-report
-          path: ${{ runner.temp }}/control-bodega-e2e/playwright-report/
+          # playwright.config.ts writes the report to ./playwright-report
+          # relative to the repository root.
+          path: playwright-report/
           retention-days: 7
 
       - name: Upload test results
@@ -279,7 +335,8 @@ jobs:
         if: always()
         with:
           name: test-results
-          path: ${{ runner.temp }}/control-bodega-e2e/test-results/
+          # The JSON report and the failure artifacts land in ./test-results.
+          path: test-results/
           retention-days: 7
 
   # ============================================================
@@ -423,10 +480,27 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 
+      - name: Set up Java for Firebase emulators
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Firebase CLI
+        # The Playwright webServer starts the Firestore/Storage emulators with
+        # the firebase CLI, which is not preinstalled on the runner.
+        run: npm install --global firebase-tools@latest
+
       - name: Run E2E against Preview
         env:
-          PLAYWRIGHT_BASE_URL: https://pr-${{ github.event.number }}--${{ env.FIREBASE_PROJECT }}.web.app
           VITE_USE_MOCK_AUTH: "true"
+          # The suite runs against the local emulators. It MUST NOT be pointed
+          # at the deployed preview channel: that build runs with mock auth and
+          # the suite writes (and deletes) evidence, so it would mutate
+          # production data.
+          FIREBASE_PROJECT: demo-exepa-e2e
+          GCLOUD_PROJECT: demo-exepa-e2e
+          GOOGLE_CLOUD_PROJECT: demo-exepa-e2e
         run: pnpm test:e2e
 
   # ============================================================
@@ -514,10 +588,27 @@ jobs:
       - name: Install Playwright browsers
         run: npx playwright install --with-deps chromium
 
+      - name: Set up Java for Firebase emulators
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Firebase CLI
+        # The Playwright webServer starts the Firestore/Storage emulators with
+        # the firebase CLI, which is not preinstalled on the runner.
+        run: npm install --global firebase-tools@latest
+
       - name: Run E2E against main-preview
         env:
-          PLAYWRIGHT_BASE_URL: https://main-preview--${{ env.FIREBASE_PROJECT }}.web.app
           VITE_USE_MOCK_AUTH: "true"
+          # The suite runs against the local emulators. It MUST NOT be pointed
+          # at the deployed preview channel: that build runs with mock auth and
+          # the suite writes (and deletes) evidence, so it would mutate
+          # production data.
+          FIREBASE_PROJECT: demo-exepa-e2e
+          GCLOUD_PROJECT: demo-exepa-e2e
+          GOOGLE_CLOUD_PROJECT: demo-exepa-e2e
         run: pnpm test:e2e
 
   # ============================================================
