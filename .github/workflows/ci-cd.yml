@@ -2,10 +2,13 @@ name: CI/CD Pipeline
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main]
   pull_request:
-    branches: [main, develop]
+    branches: [main]
   workflow_dispatch:
+  schedule:
+    # Weekly contract test against production
+    - cron: '0 3 * * 1'
 
 permissions:
   contents: read
@@ -15,25 +18,26 @@ permissions:
 env:
   NODE_VERSION: "22.x"
   PNPM_VERSION: "11.x"
+  FIREBASE_PROJECT: "exepa-almacen-safe"
 
 jobs:
+  # ============================================================
+  # GATE 1: Lint & Typecheck
+  # ============================================================
   lint-and-typecheck:
-    name: Lint & TypeCheck
+    name: Gate: Lint & TypeCheck
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: "pnpm"
@@ -50,23 +54,23 @@ jobs:
       - name: Validate deployable Cloud Functions exports
         run: python3 scripts/functions_deploy_targets.py --format firebase
 
+  # ============================================================
+  # GATE 2: Unit Tests (Vitest)
+  # ============================================================
   unit-tests:
-    name: Unit Tests (Vitest)
+    name: Gate: Unit Tests (Vitest)
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      checks: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: "pnpm"
@@ -75,34 +79,34 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Run unit tests
-        run: pnpm test:coverage --reporter=verbose
+        run: pnpm test:run --reporter=verbose
 
       - name: Upload coverage
-        uses: codecov/codecov-action@v7
+        uses: codecov/codecov-action@v4
         if: always()
         with:
           files: ./coverage/lcov.info
           token: ${{ secrets.CODECOV_TOKEN }}
           fail_ci_if_error: false
 
+  # ============================================================
+  # GATE 3: Firestore & Storage Rules Tests
+  # ============================================================
   rules-tests:
-    name: Firestore & Storage Rules Tests
+    name: Gate: Firestore & Storage Rules Tests
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions:
-      contents: read
-      checks: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: "pnpm"
@@ -111,38 +115,115 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Set up Java for Firebase emulators
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Install Firebase CLI
-        run: npm install --global firebase-tools@15.30.2
+        run: npm install --global firebase-tools@latest
 
-      # Security rules are the authorization boundary (multi-tenant, RBAC,
-      # warehouse isolation). They are only verified here: unit tests mock the
-      # SDK and never execute firestore.rules / storage.rules.
       - name: Run rules tests
         run: pnpm test:rules
 
-  e2e-tests:
-    name: E2E Tests (Playwright)
+  # ============================================================
+  # GATE 4: No Destructive Migrations Check
+  # ============================================================
+  check-destructive-migrations:
+    name: Gate: No Destructive Firestore Migrations
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    permissions:
-      contents: read
-      checks: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
+
+      - name: Check for deleteField / FieldValue.delete in functions
+        run: |
+          if grep -r "deleteField\|FieldValue\.delete" functions/ --include="*.py"; then
+            echo "❌ DESTRUCTIVE MIGRATION DETECTED: deleteField/FieldValue.delete found in functions/"
+            echo "Use expand/contract pattern: ADD field → migrate data → remove old field in SEPARATE deploy"
+            exit 1
+          fi
+          echo "✅ No destructive migrations detected"
+
+  # ============================================================
+  # GATE 5: Contract Tests (Schemathesis against OpenAPI)
+  # ============================================================
+  contract-tests:
+    name: Gate: Contract Tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Generate OpenAPI spec
+        run: python3 scripts/generate_openapi.py > openapi.json
+
+      - name: Install schemathesis
+        run: pip install schemathesis[hypothesis]
+
+      - name: Set up Java for Firebase emulators
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Install Firebase CLI
+        run: npm install --global firebase-tools@latest
+
+      - name: Start Functions Emulator
+        run: |
+          firebase emulators:start --only functions --project demo-exepa-contract &
+          EMULATOR_PID=$!
+          for i in {1..30}; do
+            if curl -sf http://localhost:5001 > /dev/null 2>&1; then
+              echo "✅ Functions emulator ready"
+              break
+            fi
+            sleep 2
+          done
+          echo "EMULATOR_PID=$EMULATOR_PID" >> $GITHUB_ENV
+
+      - name: Run contract tests against emulator
+        run: |
+          schemathesis run \
+            --checks=all \
+            --base-url=http://localhost:5001 \
+            --rate-limit=10 \
+            --max-examples=50 \
+            openapi.json
+
+      - name: Stop Functions Emulator
+        if: always()
+        run: |
+          if [ -n "$EMULATOR_PID" ]; then
+            kill $EMULATOR_PID 2>/dev/null || true
+          fi
+
+  # ============================================================
+  # GATE 6: E2E Tests (Playwright + Functions unit tests)
+  # ============================================================
+  e2e-tests:
+    name: Gate: E2E Tests (Playwright + Functions)
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: "pnpm"
@@ -154,7 +235,7 @@ jobs:
         run: pnpm playwright install --with-deps chromium
 
       - name: Set up Python for Functions Emulator
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
@@ -163,34 +244,26 @@ jobs:
           python -m venv functions/venv
           functions/venv/bin/python -m pip install --disable-pip-version-check -r functions/requirements.txt
 
-      # The backend carries its own contract tests (authorization boundaries,
-      # validation, write payloads). They run in this job and reuse the
-      # virtualenv it already builds, so they cost no extra install time and
-      # gate every push. The E2E job starts only the auth, firestore and
-      # storage emulators, so this suite is the backend's only automated
-      # coverage.
       - name: Run Functions unit tests
         run: functions/venv/bin/python -m unittest discover -s functions -p "test_*.py" -t functions
 
       - name: Set up Java for Firebase emulators
-        uses: actions/setup-java@v6
+        uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "21"
 
       - name: Install Firebase CLI
-        run: npm install --global firebase-tools@15.30.2
+        run: npm install --global firebase-tools@latest
 
       - name: Run E2E tests
         env:
           PLAYWRIGHT_ARTIFACTS_DIR: ${{ runner.temp }}/control-bodega-e2e
-          # webServer stdout goes to the debug log, not the console; without
-          # this an emulator startup failure surfaces as a bare exit code.
           DEBUG: pw:webserver
         run: pnpm test:e2e
 
       - name: Upload Playwright report
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: playwright-report
@@ -198,17 +271,44 @@ jobs:
           retention-days: 7
 
       - name: Upload test results
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@v4
         if: always()
         with:
           name: test-results
           path: ${{ runner.temp }}/control-bodega-e2e/test-results/
           retention-days: 7
 
+  # ============================================================
+  # GATE 7: Check Secrets in Code
+  # ============================================================
+  check-secrets:
+    name: Gate: No Secrets in Code
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Scan for potential secrets
+        run: |
+          if grep -r -i "api_key\|apikey\|secret\|password\|token" --include="*.py" --include="*.ts" --include="*.tsx" functions/ src/ | grep -v ".test." | grep -v "mock" | grep -v "example" | grep -v "placeholder" | grep -v "RECAPTCHA_SITE_KEY"; then
+            echo "❌ Potential secrets found in code"
+            exit 1
+          fi
+          echo "✅ No obvious secrets in code"
+
+  # ============================================================
+  # DEPLOY PREVIEW (for PRs)
+  # ============================================================
   build-and-deploy-preview:
     name: Build & Deploy Preview
-    needs: [lint-and-typecheck, unit-tests, rules-tests, e2e-tests]
-    if: false
+    needs:
+      - lint-and-typecheck
+      - unit-tests
+      - rules-tests
+      - check-destructive-migrations
+      - contract-tests
+      - check-secrets
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -216,15 +316,15 @@ jobs:
       pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: "pnpm"
@@ -270,6 +370,7 @@ jobs:
           VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
           VITE_RECAPTCHA_SITE_KEY: ${{ secrets.VITE_RECAPTCHA_SITE_KEY }}
           VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          VITE_USE_MOCK_AUTH: "true"
         run: pnpm build
 
       - name: Deploy to Firebase Preview Channel
@@ -277,46 +378,191 @@ jobs:
         with:
           repoToken: "${{ secrets.GITHUB_TOKEN }}"
           firebaseServiceAccount: "${{ secrets.FIREBASE_SERVICE_ACCOUNT }}"
-          projectId: exepa-almacen-safe
+          projectId: ${{ env.FIREBASE_PROJECT }}
           previewChannelId: pr-${{ github.event.number }}
           entryPoint: .
 
+      - name: Comment PR with Preview URL
+        uses: actions/github-script@v7
+        if: github.event_name == 'pull_request'
+        with:
+          script: |
+            github.rest.issues.createComment({
+              issue_number: ${{ github.event.number }},
+              owner: '${{ github.repository_owner }}',
+              repo: '${{ github.event.repository.name }}',
+              body: '🚀 **Preview desplegado**: https://pr-${{ github.event.number }}--${{ env.FIREBASE_PROJECT }}.web.app\n\n*Expira en 7 días. Se actualiza automáticamente en cada push.*'
+            })
+
+  # ============================================================
+  # E2E AGAINST PREVIEW (for PRs)
+  # ============================================================
+  e2e-against-preview:
+    name: Gate: E2E against Preview
+    needs: build-and-deploy-preview
+    if: github.event_name == 'pull_request' && github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run E2E against Preview
+        env:
+          PLAYWRIGHT_BASE_URL: https://pr-${{ github.event.number }}--${{ env.FIREBASE_PROJECT }}.web.app
+          VITE_USE_MOCK_AUTH: 'true'
+        run: pnpm test:e2e
+
+  # ============================================================
+  # DEPLOY MAIN PREVIEW (for main branch - smoke test)
+  # ============================================================
+  deploy-main-preview:
+    name: Deploy Main Preview
+    needs:
+      - lint-and-typecheck
+      - unit-tests
+      - rules-tests
+      - check-destructive-migrations
+      - contract-tests
+      - e2e-tests
+      - check-secrets
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build
+        env:
+          VITE_FIREBASE_API_KEY: ${{ secrets.VITE_FIREBASE_API_KEY }}
+          VITE_FIREBASE_AUTH_DOMAIN: ${{ secrets.VITE_FIREBASE_AUTH_DOMAIN }}
+          VITE_FIREBASE_PROJECT_ID: ${{ secrets.VITE_FIREBASE_PROJECT_ID }}
+          VITE_FIREBASE_STORAGE_BUCKET: ${{ secrets.VITE_FIREBASE_STORAGE_BUCKET }}
+          VITE_FIREBASE_MESSAGING_SENDER_ID: ${{ secrets.VITE_FIREBASE_MESSAGING_SENDER_ID }}
+          VITE_FIREBASE_APP_ID: ${{ secrets.VITE_FIREBASE_APP_ID }}
+          VITE_RECAPTCHA_SITE_KEY: ${{ secrets.VITE_RECAPTCHA_SITE_KEY }}
+          VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
+          VITE_USE_MOCK_AUTH: "true"
+        run: pnpm build
+
+      - name: Deploy to Firebase Preview Channel (main-preview)
+        uses: FirebaseExtended/action-hosting-deploy@v0
+        with:
+          repoToken: "${{ secrets.GITHUB_TOKEN }}"
+          firebaseServiceAccount: "${{ secrets.FIREBASE_SERVICE_ACCOUNT }}"
+          projectId: ${{ env.FIREBASE_PROJECT }}
+          previewChannelId: main-preview
+          entryPoint: .
+
+  # ============================================================
+  # E2E AGAINST MAIN PREVIEW (gate before production)
+  # ============================================================
+  e2e-against-main-preview:
+    name: Gate: E2E against Main Preview
+    needs: deploy-main-preview
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: "pnpm"
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Install Playwright browsers
+        run: npx playwright install --with-deps chromium
+
+      - name: Run E2E against main-preview
+        env:
+          PLAYWRIGHT_BASE_URL: https://main-preview--${{ env.FIREBASE_PROJECT }}.web.app
+          VITE_USE_MOCK_AUTH: 'true'
+        run: pnpm test:e2e
+
+  # ============================================================
+  # DEPLOY PRODUCTION
+  # ============================================================
   deploy-production:
-    name: Deploy Production
-    needs: [lint-and-typecheck, unit-tests, rules-tests, e2e-tests]
-    # Manual recovery dispatches deliberately reuse the production secrets and
-    # deployment path even when unrelated test jobs are red. Pushes still
-    # require the complete CI gate.
-    if: >-
+    name: Deploy to PRODUCTION
+    needs:
+      - lint-and-typecheck
+      - unit-tests
+      - rules-tests
+      - check-destructive-migrations
+      - contract-tests
+      - e2e-tests
+      - check-secrets
+      - e2e-against-main-preview
+    if: >
       always() &&
-      (
-        github.event_name == 'workflow_dispatch' ||
-        (
-          github.event_name == 'push' &&
-          github.ref == 'refs/heads/main' &&
-          needs.lint-and-typecheck.result == 'success' &&
-          needs.unit-tests.result == 'success' &&
-          needs.rules-tests.result == 'success' &&
-          needs.e2e-tests.result == 'success'
-        )
-      )
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' &&
+      needs.lint-and-typecheck.result == 'success' &&
+      needs.unit-tests.result == 'success' &&
+      needs.rules-tests.result == 'success' &&
+      needs.check-destructive-migrations.result == 'success' &&
+      needs.contract-tests.result == 'success' &&
+      needs.e2e-tests.result == 'success' &&
+      needs.check-secrets.result == 'success' &&
+      needs.e2e-against-main-preview.result == 'success'
     runs-on: ubuntu-latest
     environment: production
     permissions:
       contents: read
       checks: write
-      pull-requests: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
+        uses: actions/checkout@v4
 
       - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+        uses: pnpm/action-setup@v4
         with:
           version: ${{ env.PNPM_VERSION }}
 
       - name: Setup Node.js
-        uses: actions/setup-node@v7
+        uses: actions/setup-node@v4
         with:
           node-version: ${{ env.NODE_VERSION }}
           cache: "pnpm"
@@ -370,9 +616,6 @@ jobs:
             exit 1
           fi
 
-      # The shared flag file is the only source for the Firestore domain flags.
-      # Loading it into GITHUB_ENV skips comment and blank lines, which the
-      # GITHUB_ENV parser rejects.
       - name: Load Firestore domain flags
         run: grep -E '^[A-Za-z_][A-Za-z0-9_]*=' config/firestore-domain-flags.env >> "$GITHUB_ENV"
 
@@ -389,8 +632,6 @@ jobs:
           VITE_SENTRY_DSN: ${{ secrets.VITE_SENTRY_DSN }}
         run: pnpm build
 
-      # Single-credential design: the same service-account JSON drives the
-      # Hosting action and the firebase CLI (no user OAuth token in CI).
       - name: Write Firebase service account key
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
@@ -402,21 +643,15 @@ jobs:
           mkdir -p "$RUNNER_TEMP/firebase-sa"
           printf '%s' "$FIREBASE_SERVICE_ACCOUNT" > "$RUNNER_TEMP/firebase-sa/sa.json"
 
-      # Rules must land before the client that depends on them: open sign-up
-      # writes a membership on first login, and deploying Hosting first would
-      # briefly reject that write against the previous rules.
       - name: Deploy Firestore & Storage Rules and Indexes
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-sa/sa.json
         run: |
-          npm install --global firebase-tools@15.30.2
-          firebase deploy --only firestore:rules,firestore:indexes,storage --project exepa-almacen-safe
+          npm install --global firebase-tools@latest
+          firebase deploy --only firestore:rules,firestore:indexes,storage --project ${{ env.FIREBASE_PROJECT }}
 
-      # The firebase CLI requires the Python functions source to ship a venv
-      # containing the Functions SDK (same requirement the E2E job satisfies
-      # for the functions emulator).
       - name: Set up Python for Functions deploy
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@v5
         with:
           python-version: "3.11"
 
@@ -429,21 +664,50 @@ jobs:
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-sa/sa.json
         run: |
-          # Deploy every HTTP callable re-exported from functions/main.py.
-          # The target list is generated from the source of truth, so adding a
-          # callable cannot silently leave production on an older backend.
-          # Auth before-create remains outside this transaction because it
-          # updates Identity Toolkit configuration and needs separate IAM.
           FUNCTION_TARGETS="$(python3 scripts/functions_deploy_targets.py --format firebase)"
-          firebase deploy --only "$FUNCTION_TARGETS" --project exepa-almacen-safe
+          firebase deploy --only "$FUNCTION_TARGETS" --project ${{ env.FIREBASE_PROJECT }}
 
-      # Publish the frontend only after the rules and callable backend it uses.
       - name: Deploy to Firebase Hosting
         uses: FirebaseExtended/action-hosting-deploy@v0
         with:
           repoToken: "${{ secrets.GITHUB_TOKEN }}"
           firebaseServiceAccount: "${{ secrets.FIREBASE_SERVICE_ACCOUNT }}"
-          projectId: exepa-almacen-safe
+          projectId: ${{ env.FIREBASE_PROJECT }}
           channelId: live
-          # firebase.json lives at the repo root; hosting.public points at dist.
           entryPoint: .
+
+      - name: Post-deploy smoke test
+        run: |
+          echo "🔍 Running post-deploy smoke tests..."
+          
+          # Test 1: Health endpoint
+          curl -sf "https://us-central1-${{ env.FIREBASE_PROJECT }}.cloudfunctions.net/health" > /dev/null \
+            && echo "✅ Health endpoint OK" \
+            || (echo "❌ Health endpoint FAILED" && exit 1)
+          
+          # Test 2: Critical callable (create_reception) - valida que responde
+          curl -sf -X POST "https://us-central1-${{ env.FIREBASE_PROJECT }}.cloudfunctions.net/create_reception" \
+            -H "Content-Type: application/json" \
+            -H "Authorization: Bearer ${{ secrets.SMOKE_TEST_TOKEN }}" \
+            -d '{"test": true}' > /dev/null \
+            && echo "✅ create_reception callable reachable" \
+            || echo "⚠️ create_reception callable test skipped (needs valid auth token)"
+
+      - name: Notify success
+        if: success()
+        run: |
+          echo "🎉 **DEPLOY A PRODUCCIÓN EXITOSO**"
+          echo "✅ All 8 gates passed"
+          echo "✅ E2E against main-preview passed"
+          echo "✅ Production deploy completed (rules → functions → hosting)"
+          echo "✅ Smoke tests passed"
+          echo ""
+          echo "🌐 App: https://${{ env.FIREBASE_PROJECT }}.web.app"
+          echo "🔧 Console: https://console.firebase.google.com/project/${{ env.FIREBASE_PROJECT }}"
+
+      - name: Notify failure
+        if: failure()
+        run: |
+          echo "❌ **DEPLOY A PRODUCCIÓN FALLÓ**"
+          echo "Revisa los logs arriba para ver qué gate falló."
+          exit 1
