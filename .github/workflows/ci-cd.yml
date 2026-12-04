@@ -166,7 +166,9 @@ jobs:
         run: python3 scripts/generate_openapi.py > openapi.json
 
       - name: Install schemathesis
-        run: pip install schemathesis[hypothesis]
+        # Pinned: schemathesis 4 renamed --base-url to --url and --max-examples
+        # to --hypothesis-max-examples, so an unpinned install breaks this gate.
+        run: pip install "schemathesis[hypothesis]==3.39.16"
 
       - name: Set up Java for Firebase emulators
         uses: actions/setup-java@v4
@@ -192,11 +194,13 @@ jobs:
 
       - name: Run contract tests against emulator
         run: |
+          # The emulator serves callables under /<project>/<region>/<callable>,
+          # so the base URL carries the project and the region.
           schemathesis run \
             --checks=all \
-            --base-url=http://localhost:5001 \
-            --rate-limit=10 \
-            --max-examples=50 \
+            --base-url=http://localhost:5001/demo-exepa-contract/us-central1 \
+            --rate-limit=10/s \
+            --hypothesis-max-examples=50 \
             openapi.json
 
       - name: Stop Functions Emulator
@@ -289,12 +293,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Scan for potential secrets
-        run: |
-          if grep -r -i "api_key\|apikey\|secret\|password\|token" --include="*.py" --include="*.ts" --include="*.tsx" functions/ src/ | grep -v ".test." | grep -v "mock" | grep -v "example" | grep -v "placeholder" | grep -v "RECAPTCHA_SITE_KEY"; then
-            echo "❌ Potential secrets found in code"
-            exit 1
-          fi
-          echo "✅ No obvious secrets in code"
+        run: python3 scripts/scan_secrets.py
 
   # ============================================================
   # DEPLOY PREVIEW (for PRs)

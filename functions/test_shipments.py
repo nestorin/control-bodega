@@ -247,6 +247,7 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
         warehouse_id = "wh_tehuacan_1"
         product_id = "product-1"
         pallet_id = "pallet-1"
+        role = "OPERATOR"
         lot_path, lot_snapshot = _lot_projection_document(org_id, warehouse_id, product_id)
         documents = {
             f"organizations/{org_id}/users/operator-1": _Snapshot({
@@ -634,7 +635,7 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
                 "userId": "operator-1",
                 "organizationId": org_id,
                 "status": "ACTIVE",
-                "role": "OPERATOR",
+                "role": role,
                 "warehouseId": warehouse_id,
             }),
             f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
@@ -728,8 +729,8 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
         with self.assertRaises(https_fn.HttpsError) as raised:
             self._save_evidence({})
 
-        self.assertEqual(raised.exception.code, "failed-precondition")
-        self.assertEqual(raised.exception.message, "Shipment evidence patch is empty")
+        self.assertEqual(raised.exception.code, "invalid-argument")
+        self.assertEqual(raised.exception.message, "shipment evidence patch is empty")
 
     def test_an_evidence_path_outside_the_shipment_warehouse_is_rejected(self):
         org_id = shipments.ORG_ID
