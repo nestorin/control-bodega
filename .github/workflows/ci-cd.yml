@@ -435,7 +435,10 @@ jobs:
           repoToken: "${{ secrets.GITHUB_TOKEN }}"
           firebaseServiceAccount: "${{ secrets.FIREBASE_SERVICE_ACCOUNT }}"
           projectId: ${{ env.FIREBASE_PROJECT }}
-          previewChannelId: pr-${{ github.event.number }}
+          # The action's input is `channelId`. `previewChannelId` is silently
+          # ignored, and the deploy would land on the default channel (live),
+          # which is production.
+          channelId: pr-${{ github.event.number }}
           entryPoint: .
 
       - name: Comment PR with Preview URL
@@ -555,7 +558,10 @@ jobs:
           repoToken: "${{ secrets.GITHUB_TOKEN }}"
           firebaseServiceAccount: "${{ secrets.FIREBASE_SERVICE_ACCOUNT }}"
           projectId: ${{ env.FIREBASE_PROJECT }}
-          previewChannelId: main-preview
+          # The action's input is `channelId`. `previewChannelId` is silently
+          # ignored, and the deploy would land on the default channel (live),
+          # which is production.
+          channelId: main-preview
           entryPoint: .
 
   # ============================================================
