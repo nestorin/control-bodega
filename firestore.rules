@@ -13,15 +13,14 @@ service cloud.firestore {
 
     // Get user membership for an organization
     function getUserMembership(orgId) {
-      return get(/databases/$(database)/documents/organizations/$(orgId)/users/$(request.auth.uid));
+      return request.auth == null ? null :
+        get(/databases/$(database)/documents/organizations/$(orgId)/users/$(request.auth.uid));
     }
 
     // Check if user is member of organization
     function isMemberOf(orgId) {
       let membership = getUserMembership(orgId);
-      // Firestore rules DocumentSnapshot exposes data; it does not expose an
-      // `exists` property. A missing document has null data.
-      return request.auth != null && membership.data != null &&
+      return request.auth != null && membership != null && membership.data != null &&
         membership.data.userId == request.auth.uid &&
         membership.data.organizationId == orgId &&
         membership.data.status == 'ACTIVE' &&
@@ -34,7 +33,7 @@ service cloud.firestore {
     // Check if user has specific role(s)
     function hasRole(orgId, roles) {
       let membership = getUserMembership(orgId);
-      return membership.data != null && isMemberOf(orgId) && membership.data.role in roles;
+      return membership != null && membership.data != null && isMemberOf(orgId) && membership.data.role in roles;
     }
 
     // Warehouse IDs are stable references. Display names must not be used as IDs.
