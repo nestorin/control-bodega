@@ -1,12 +1,17 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { generateShipmentEvidencePdf, type ShipmentEvidencePdfInput } from "./shipmentEvidencePdf";
 
-// Mock firebase to provide storage for loadEvidenceBlob
-vi.mock("@/lib/firebase", () => ({
-  storage: {
-    app: { options: { storageBucket: "test-bucket.appspot.com" } },
-  },
+// Mock loadEvidenceBlob to avoid dynamic import of @/lib/firebase
+// The mock calls fetch so the test's fetch spy works
+vi.mock("./evidenceStorage", () => ({
+  loadEvidenceBlob: vi.fn(async (source: string) => {
+    const response = await fetch(source);
+    if (!response.ok) throw new Error(`Evidence photo download failed (${response.status})`);
+    return response.blob();
+  }),
+  resolveEvidenceStorageReference: vi.fn((_storage: unknown, path: string) => ({ fullPath: path })),
 }));
+
+import { generateShipmentEvidencePdf, type ShipmentEvidencePdfInput } from "./shipmentEvidencePdf";
 
 const pdfMock = vi.hoisted(() => {
   const state = { texts: [] as string[], images: [] as unknown[][], pages: 1, activePage: 1 };
@@ -53,11 +58,14 @@ vi.mock("pdfjs-dist", () => ({
   getDocument: () => ({ promise: Promise.reject(new Error("PDF rendering unavailable")) }),
 }));
 
-// Mock getBlob from firebase/storage to return a blob
+// Mock firebase/storage for getBlob and ref
 vi.mock("firebase/storage", () => ({
   getBlob: vi.fn().mockResolvedValue(new Blob(["image-bytes"], { type: "image/jpeg" })),
   ref: vi.fn((_storage: unknown, path: string) => ({ fullPath: path })),
 }));
+
+const TEST_BUCKET = "test-bucket.appspot.com";
+const TEST_BASE = `https://firebasestorage.googleapis.com/v0/b/${TEST_BUCKET}/o/`;
 
 const baseInput: ShipmentEvidencePdfInput = {
   evidenceId: "EV-EMB-001",
@@ -68,12 +76,14 @@ const baseInput: ShipmentEvidencePdfInput = {
   carrier: "Roberto Méndez",
   warehouse: "Tehuacan-1",
   responsible: "Juan Pérez",
-  loadedTrailerPhotos: ["https://example.test/loaded1.jpg"],
-  trailerBoxPhoto: "https://example.test/trailer-box.jpg",
-  internalSealPhoto: "https://example.test/internal-seal.jpg",
-  externalSealPhoto: "https://example.test/external-seal.jpg",
-  signedDocumentPhoto: "https://example.test/signed.jpg",
-  invoicePhoto: "https://example.test/invoice.jpg",
+  loadedTrailerPhotos: [
+    `${TEST_BASE}organizations%2Forg_exepa_001%2Fwarehouses%2Fwh_tehuacan_2%2Fshipments%2FEMB-001%2Fevidence%2Floaded-trailer.jpg?alt=media`,
+  ],
+  trailerBoxPhoto: `${TEST_BASE}organizations%2Forg_exepa_001%2Fwarehouses%2Fwh_tehuacan_2%2Fshipments%2FEMB-001%2Fevidence%2Ftrailer-box.jpg?alt=media`,
+  internalSealPhoto: `${TEST_BASE}organizations%2Forg_exepa_001%2Fwarehouses%2Fwh_tehuacan_2%2Fshipments%2FEMB-001%2Fevidence%2Finternal-seal.jpg?alt=media`,
+  externalSealPhoto: `${TEST_BASE}organizations%2Forg_exepa_001%2Fwarehouses%2Fwh_tehuacan_2%2Fshipments%2FEMB-001%2Fevidence%2Fexternal-seal.jpg?alt=media`,
+  signedDocumentPhoto: `${TEST_BASE}organizations%2Forg_exepa_001%2Fwarehouses%2Fwh_tehuacan_2%2Fshipments%2FEMB-001%2Fevidence%2Fsigned-document.jpg?alt=media`,
+  invoicePhoto: `${TEST_BASE}organizations%2Forg_exepa_001%2Fwarehouses%2Fwh_tehuacan_2%2Fshipments%2FEMB-001%2Fevidence%2Finvoice.jpg?alt=media`,
   items: [
     { productName: "Coca Cola regular 235ml", quantity: 4, unit: "tarimas" },
     { productName: "Agua mineral 355ml c/24", quantity: 2, unit: "tarimas" },
@@ -142,10 +152,14 @@ describe("generateShipmentEvidencePdf", () => {
   it("rejects when an attached photo cannot be downloaded", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
 
+    // Use a valid evidence type (loaded-test) so it passes regex validation
+    // but then fails at fetch with 503
+    const badUrl = `${TEST_BASE}organizations%2Forg_exepa_001%2Fwarehouses%2Fwh_tehuacan_2%2Fshipments%2FEMB-001%2Fevidence%2Floaded-test.jpg?alt=media`;
+
     await expect(
       generateShipmentEvidencePdf({
         ...baseInput,
-        loadedTrailerPhotos: ["https://example.test/bad.jpg"],
+        loadedTrailerPhotos: [badUrl],
       }),
     ).rejects.toThrow("Evidence photo download failed (503)");
   });
@@ -164,18 +178,18 @@ describe("generateShipmentEvidencePdf", () => {
         }) as Response,
     );
 
+    const pdfUrl = `${TEST_BASE}organizations%2Forg_exepa_001%2Fwarehouses%2Fwh_tehuacan_2%2Fshipments%2FEMB-001%2Fevidence%2Finvoice.pdf?alt=media`;
+
     const blob = await generateShipmentEvidencePdf({
       ...baseInput,
-      invoicePhoto: "https://example.test/invoice.pdf",
+      invoicePhoto: pdfUrl,
     });
 
     expect(blob.type).toBe("application/pdf");
     // The PDF cannot be rasterized in this environment, so it is named in the
     // report instead of breaking the generation.
     expect(
-      pdfMock.state.texts.some(
-        (text) => text.includes("Factura") && text.includes("https://example.test/invoice.pdf"),
-      ),
+      pdfMock.state.texts.some((text) => text.includes("Factura") && text.includes(pdfUrl)),
     ).toBe(true);
     expect(pdfMock.state.images).toHaveLength(5);
     consoleError.mockRestore();
