@@ -132,7 +132,7 @@ export function mapReceptionEvidence(reception: any): EvidenciaData {
     proveedor: reception.supplierName || reception.supplierCode || "Sin proveedor",
     proveedorLogistico: reception.logisticsProvider || "Sin dato",
     item: reception.productName || "Sin producto",
-    tarimas: planned.length ? receivedPallets.length : reception.palletCount || 0,
+    tarimas: planned.length ? planned.length : reception.palletCount || 0,
     caducidad: receivedPallets
       .map((pallet: any) => pallet.expiryDate)
       .filter(Boolean)

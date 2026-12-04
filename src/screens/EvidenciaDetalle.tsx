@@ -399,6 +399,7 @@ export default function EvidenciaDetalle() {
           await uploadBytes(ref(storage, path), file, { contentType: file.type });
           patch[slot] = path;
         }
+        // 1) Persistir fotos en Storage vía saveEvidence (callable dueño de evidencePhotos)
         await services.receptions.saveEvidence(
           draft.receptionId,
           patch,
@@ -410,6 +411,20 @@ export default function EvidenciaDetalle() {
             purchaseOrderNumber: draft.ocFolio,
             palletCount: draft.tarimas,
           },
+        );
+        // 2) Persistir campos de texto editables en el documento de recepción
+        await services.receptions.updateReception(
+          draft.receptionId,
+          {
+            productName: draft.item,
+            supplierName: draft.proveedor,
+            logisticsProvider: draft.proveedorLogistico,
+            purchaseOrderNumber: draft.ocFolio,
+            palletCount: draft.tarimas,
+            scheduledDate: draft.fecha,
+          },
+          actorUserId(draft),
+          operationId("edit-reception-fields"),
         );
         const next = { ...draft, ...patch };
         if (patch.trailer) next.fotoTrailer = patch.trailer;
@@ -429,12 +444,22 @@ export default function EvidenciaDetalle() {
           await uploadBytes(ref(storage, path), pendingFiles.product, { contentType: pendingFiles.product.type });
           patch.externalSeal = path;
         }
+        // 1) Persistir fotos en Storage vía saveEvidence
         await services.shipments.saveEvidence(
           draft.shipmentId,
           patch,
           user?.uid ?? "",
           operationId("edit-shipment-evidence"),
           { evidenceMetadata: { clientName: draft.proveedor, folio: draft.ocFolio } },
+        );
+        // 2) Persistir campos de texto editables en el documento de envío
+        await services.shipments.update(
+          draft.shipmentId,
+          {
+            clientName: draft.proveedor,
+          },
+          user?.uid ?? "",
+          operationId("edit-shipment-fields"),
         );
         const next = { ...draft };
         if (patch.trailerBox) next.fotoTrailer = patch.trailerBox;
@@ -450,6 +475,10 @@ export default function EvidenciaDetalle() {
     } finally {
       setSaving(false);
     }
+  }
+
+  function actorUserId(draft: EvidenciaData): string {
+    return (draft.responsible || user?.uid) ?? "";
   }
 
   async function deleteEvidence() {
