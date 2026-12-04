@@ -120,13 +120,9 @@ describe("evidence list deletion", () => {
       "clear-shipment-1",
     );
 
-    expect(saveEvidence).toHaveBeenCalledWith(
-      "shipment-1",
-      {},
-      "admin-1",
-      "clear-shipment-1",
-      { clearEvidence: true },
-    );
+    expect(saveEvidence).toHaveBeenCalledWith("shipment-1", {}, "admin-1", "clear-shipment-1", {
+      clearEvidence: true,
+    });
     expect(parentDelete).not.toHaveBeenCalled();
   });
 });

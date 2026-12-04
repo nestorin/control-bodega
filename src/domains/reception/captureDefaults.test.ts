@@ -1,16 +1,10 @@
 import { describe, expect, it } from "vitest";
-import {
-  applyReceptionCaptureDefaults,
-  receptionCaptureDefaults,
-} from "./captureDefaults";
+import { applyReceptionCaptureDefaults, receptionCaptureDefaults } from "./captureDefaults";
 
 describe("reception capture defaults", () => {
   it("reuses the first persisted capture after resume and preserves explicit per-pallet values", () => {
     const defaults = receptionCaptureDefaults(
-      [
-        { status: "IN_CAPTURE", lot: "LOT-100", expiryDate: "2027-04-15" },
-        { status: "PLANNED" },
-      ],
+      [{ status: "IN_CAPTURE", lot: "LOT-100", expiryDate: "2027-04-15" }, { status: "PLANNED" }],
       { lot: "", expiryDate: "" },
     );
 

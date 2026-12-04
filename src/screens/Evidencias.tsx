@@ -144,13 +144,9 @@ export async function clearEvidenceRecord(
   }
 
   if (evidence.source === "shipment" && evidence.shipmentId) {
-    await services.shipments.saveEvidence(
-      evidence.shipmentId,
-      {},
-      actorUserId,
-      operationId,
-      { clearEvidence: true },
-    );
+    await services.shipments.saveEvidence(evidence.shipmentId, {}, actorUserId, operationId, {
+      clearEvidence: true,
+    });
     return;
   }
 

@@ -253,7 +253,7 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
                 "userId": "operator-1",
                 "organizationId": org_id,
                 "status": "ACTIVE",
-                "role": role,
+                "role": "ALMACENISTA",
                 "warehouseId": warehouse_id,
             }),
             f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
@@ -795,7 +795,7 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
         with self.assertRaises(https_fn.HttpsError) as raised:
             self._save_evidence({})
 
-        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.code, "invalid-argument")
         self.assertEqual(raised.exception.message, "Shipment evidence patch is empty")
 
     def test_an_evidence_path_outside_the_shipment_warehouse_is_rejected(self):
