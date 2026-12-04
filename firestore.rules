@@ -34,7 +34,7 @@ service cloud.firestore {
     // Check if user has specific role(s)
     function hasRole(orgId, roles) {
       let membership = getUserMembership(orgId);
-      return isMemberOf(orgId) && membership.data.role in roles;
+      return membership.data != null && isMemberOf(orgId) && membership.data.role in roles;
     }
 
     // Warehouse IDs are stable references. Display names must not be used as IDs.

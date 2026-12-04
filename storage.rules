@@ -56,26 +56,30 @@ service firebase.storage {
     // its callable records the reference. Let the same operational role retry
     // only that still-unregistered slot; once metadata exists, corrections are
     // ADMIN/SUPER_ADMIN-only.
+    // `evidencePhotos` may be null when the field is absent; guard against
+    // that so the `in` operator never evaluates on null.
     function receptionEvidenceSlotIsMissing(orgId, receptionId, fileName) {
       let reception = firestore.get(/databases/(default)/documents/organizations/$(orgId)/receptions/$(receptionId));
       let photos = reception.data.get('evidencePhotos', {});
-      return (fileName.matches('^trailer\\.') && !('trailer' in photos)) ||
-        (fileName.matches('^product\\.') && !('product' in photos)) ||
-        (fileName.matches('^documentation\\.') && !('documentation' in photos)) ||
-        (fileName.matches('^purchase-order\\.') && !('purchaseOrder' in photos)) ||
-        (fileName.matches('^supplier-invoice\\.') && !('supplierInvoice' in photos)) ||
+      let photosMap = photos is map ? photos : {};
+      return (fileName.matches('^trailer\\.') && !('trailer' in photosMap)) ||
+        (fileName.matches('^product\\.') && !('product' in photosMap)) ||
+        (fileName.matches('^documentation\\.') && !('documentation' in photosMap)) ||
+        (fileName.matches('^purchase-order\\.') && !('purchaseOrder' in photosMap)) ||
+        (fileName.matches('^supplier-invoice\\.') && !('supplierInvoice' in photosMap)) ||
         (fileName.matches('^invoice-preview\\.') && !('invoicePreviewPath' in reception.data));
     }
 
     function shipmentEvidenceSlotIsMissing(orgId, shipmentId, fileName) {
       let shipment = firestore.get(/databases/(default)/documents/organizations/$(orgId)/shipments/$(shipmentId));
       let photos = shipment.data.get('evidencePhotos', {});
-      return (fileName.matches('^loaded-[A-Za-z0-9-]+\\.') && !('loadedTrailer' in photos)) ||
-        (fileName.matches('^trailer-box\\.') && !('trailerBox' in photos)) ||
-        (fileName.matches('^internal-seal\\.') && !('internalSeal' in photos)) ||
-        (fileName.matches('^external-seal\\.') && !('externalSeal' in photos)) ||
-        (fileName.matches('^signed-document\\.') && !('signedDocument' in photos)) ||
-        (fileName.matches('^invoice\\.') && !('invoice' in photos));
+      let photosMap = photos is map ? photos : {};
+      return (fileName.matches('^loaded-[A-Za-z0-9-]+\\.') && !('loadedTrailer' in photosMap)) ||
+        (fileName.matches('^trailer-box\\.') && !('trailerBox' in photosMap)) ||
+        (fileName.matches('^internal-seal\\.') && !('internalSeal' in photosMap)) ||
+        (fileName.matches('^external-seal\\.') && !('externalSeal' in photosMap)) ||
+        (fileName.matches('^signed-document\\.') && !('signedDocument' in photosMap)) ||
+        (fileName.matches('^invoice\\.') && !('invoice' in photosMap));
     }
 
     function validEvidenceUpload() {
@@ -116,7 +120,6 @@ service firebase.storage {
       allow delete: if receptionIsInScope(orgId, warehouseId, receptionId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']);
     }
-
 
     match /organizations/{orgId}/warehouses/{warehouseId}/shipments/{shipmentId}/evidence/{fileName} {
       allow read: if hasWarehouseAccess(orgId, warehouseId) &&
