@@ -162,13 +162,12 @@ describe("ProgramacionRecepcion working warehouse", () => {
     harness.editReception.mockReset();
   });
 
-  it("offers exactly the warehouses the operator may work in", async () => {
+  it("shows the warehouse selector before loading an order and preserves the selection in review", async () => {
     renderWithAppProviders(
       <ProgramacionRecepcion onBack={vi.fn()} onFinish={vi.fn()} catalogos={catalogs} />,
       { canQuery: true },
     );
 
-    goToReviewStep();
     await waitFor(() => expect(screen.getByLabelText("Almacén destino")).toBeInTheDocument());
     const options = screen.getAllByRole("option").map((option) => option.getAttribute("value"));
 
@@ -178,6 +177,13 @@ describe("ProgramacionRecepcion working warehouse", () => {
     expect(options).toContain(SELECTED_WAREHOUSE);
     expect(options).not.toContain(OUT_OF_SCOPE_WAREHOUSE);
     expect(options).not.toContain(NORTH_FALLBACK);
+
+    selectWorkingWarehouse(SELECTED_WAREHOUSE);
+    goToReviewStep();
+
+    await waitFor(() =>
+      expect(screen.getByLabelText("Almacén destino")).toHaveValue(SELECTED_WAREHOUSE),
+    );
   });
 
   it("creates the reception in the warehouse the operator selected", async () => {

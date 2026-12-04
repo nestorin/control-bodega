@@ -14,7 +14,10 @@ import {
 import { validateReceptionLine } from "@/services/domain/validation";
 import type { ReceptionLineState } from "@/types/domain";
 import { useAuthorization } from "@/hooks/useAuthorization";
-import { useWorkingWarehouseSelection } from "@/hooks/useWorkingWarehouseSelection";
+import {
+  useWorkingWarehouseSelection,
+  type WorkingWarehouseSelection,
+} from "@/hooks/useWorkingWarehouseSelection";
 import { CANONICAL_SUPPLIER_SEED, mergeSupplierCatalog } from "@/config/supplierCatalog";
 import { buildTarimaQR } from "@/types/qrcode";
 import { generateReceptionQrPngs } from "@/services/receptionQr";
@@ -469,6 +472,45 @@ function formatFecha(fecha: Date): string {
     month: "2-digit",
     year: "numeric",
   });
+}
+
+function WorkingWarehouseSelector({
+  warehouse,
+  id,
+}: {
+  warehouse: WorkingWarehouseSelection;
+  id: string;
+}) {
+  return (
+    <div className="flex flex-col gap-2 w-full">
+      <label
+        className="text-[12px] font-bold text-[#607078] uppercase tracking-wide"
+        htmlFor={id}
+        style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
+      >
+        Almacén destino
+      </label>
+      <Select
+        id={id}
+        name="warehouse"
+        value={warehouse.warehouseId}
+        onChange={warehouse.setWarehouseId}
+        options={warehouse.options}
+        placeholder="Seleccionar almacén"
+      />
+      {warehouse.hasAmbiguousActiveWarehouses && (
+        <p className="text-[12px] text-[#9a6b00]" style={{ fontFamily: "'Inter', sans-serif" }}>
+          Hay {warehouse.activeWarehouseIds.length} almacenes marcados como activos. Elegí en cuál
+          vas a trabajar.
+        </p>
+      )}
+      {warehouse.options.length === 0 && (
+        <p className="text-[12px] text-[#9a6b00]" style={{ fontFamily: "'Inter', sans-serif" }}>
+          No tenés almacenes disponibles para trabajar.
+        </p>
+      )}
+    </div>
+  );
 }
 
 export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: Props) {
@@ -1641,6 +1683,8 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
             Sube el PDF o imagen de la Orden de Compra. El OCR extraerá los datos automáticamente.
           </p>
 
+          <WorkingWarehouseSelector warehouse={workingWarehouse} id="programming-start-warehouse" />
+
           {/* File upload */}
           <div
             onClick={() => fileRef.current?.click()}
@@ -2302,40 +2346,10 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
           </div>
 
           {/* Working context: where this reception is going */}
-          <div className="flex flex-col gap-2 w-full">
-            <label
-              className="text-[12px] font-bold text-[#607078] uppercase tracking-wide"
-              htmlFor="programming-review-warehouse"
-              style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
-            >
-              Almacén destino
-            </label>
-            <Select
-              id="programming-review-warehouse"
-              name="warehouse"
-              value={workingWarehouse.warehouseId}
-              onChange={workingWarehouse.setWarehouseId}
-              options={workingWarehouse.options}
-              placeholder="Seleccionar almacén"
-            />
-            {workingWarehouse.hasAmbiguousActiveWarehouses && (
-              <p
-                className="text-[12px] text-[#9a6b00]"
-                style={{ fontFamily: "'Inter', sans-serif" }}
-              >
-                Hay {workingWarehouse.activeWarehouseIds.length} almacenes marcados como activos.
-                Elegí en cuál vas a trabajar.
-              </p>
-            )}
-            {workingWarehouse.options.length === 0 && (
-              <p
-                className="text-[12px] text-[#9a6b00]"
-                style={{ fontFamily: "'Inter', sans-serif" }}
-              >
-                No tenés almacenes disponibles para trabajar.
-              </p>
-            )}
-          </div>
+          <WorkingWarehouseSelector
+            warehouse={workingWarehouse}
+            id="programming-review-warehouse"
+          />
 
           {/* Proveedores */}
           <div className="flex flex-col gap-3 w-full">
