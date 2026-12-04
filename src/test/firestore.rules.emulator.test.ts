@@ -177,6 +177,31 @@ afterEach(async () => {
 });
 
 describe("Firestore security rules (emulator)", () => {
+  rulesTest("denies direct evidence mutations on shipments, including the legacy field", async () => {
+    const shipmentId = "shipment-evidence-direct-write";
+    await testEnv!.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), `organizations/${orgId}/shipments/${shipmentId}`), {
+        organizationId: orgId,
+        warehouseId: wh1,
+        status: "PROGRAMMED",
+        folio: "EMB-001",
+        lines: [],
+      });
+    });
+
+    const operatorDb = testEnv!.authenticatedContext("operator-1").firestore();
+    await assertFails(
+      updateDoc(doc(operatorDb, `organizations/${orgId}/shipments/${shipmentId}`), {
+        evidencePhotos: { invoice: "organizations/untrusted" },
+      }),
+    );
+    await assertFails(
+      updateDoc(doc(operatorDb, `organizations/${orgId}/shipments/${shipmentId}`), {
+        evidencia: { invoice: "organizations/untrusted" },
+      }),
+    );
+  });
+
   rulesTest("denies client creation of membership records", async () => {
     const db = testEnv!.authenticatedContext("pending-user").firestore();
     const membershipRef = doc(db, `organizations/${orgId}/users/pending-user`);

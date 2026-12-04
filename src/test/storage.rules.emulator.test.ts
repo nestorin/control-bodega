@@ -117,6 +117,44 @@ describe("Storage security rules (emulator)", () => {
     await assertFails(deleteObject(ref(storage, evidencePath)));
   });
 
+  it("allows an operator to retry an unregistered slot but reserves registered evidence changes for admins", async () => {
+    const retryPath = evidencePath.replace("trailer.jpg", "product.jpg");
+    const operatorStorage = testEnv.authenticatedContext("warehouse-user").storage();
+
+    // A network failure can happen after Storage accepts the bytes but before
+    // the callable stores its metadata. That retry is still initial capture.
+    await assertSucceeds(
+      uploadBytes(ref(operatorStorage, retryPath), new Uint8Array([1]), {
+        contentType: "image/jpeg",
+      }),
+    );
+    await assertSucceeds(
+      uploadBytes(ref(operatorStorage, retryPath), new Uint8Array([2]), {
+        contentType: "image/jpeg",
+      }),
+    );
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), `organizations/${orgId}/receptions/${receptionId}`),
+        { evidencePhotos: { product: retryPath } },
+        { merge: true },
+      );
+    });
+
+    await assertFails(
+      uploadBytes(ref(operatorStorage, retryPath), new Uint8Array([3]), {
+        contentType: "image/jpeg",
+      }),
+    );
+    const adminStorage = testEnv.authenticatedContext("admin-user").storage();
+    await assertSucceeds(
+      uploadBytes(ref(adminStorage, retryPath), new Uint8Array([3]), {
+        contentType: "image/jpeg",
+      }),
+    );
+  });
+
   it("allows a scoped PDF document but not PDFs in photo slots", async () => {
     const storage = testEnv.authenticatedContext("warehouse-user").storage();
     const documentPath = evidencePath.replace("trailer.jpg", "documentation.pdf");
@@ -164,6 +202,35 @@ describe("Storage security rules (emulator)", () => {
         new Uint8Array([1]),
         { contentType: "image/jpeg" },
       ),
+    );
+  });
+
+  it("uses the same unregistered-slot retry boundary for shipment evidence", async () => {
+    const retryPath = shipmentEvidencePath.replace("invoice.jpg", "external-seal.jpg");
+    const operatorStorage = testEnv.authenticatedContext("warehouse-user").storage();
+    await assertSucceeds(
+      uploadBytes(ref(operatorStorage, retryPath), new Uint8Array([1]), {
+        contentType: "image/jpeg",
+      }),
+    );
+    await assertSucceeds(
+      uploadBytes(ref(operatorStorage, retryPath), new Uint8Array([2]), {
+        contentType: "image/jpeg",
+      }),
+    );
+
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(context.firestore(), `organizations/${orgId}/shipments/${shipmentId}`),
+        { evidencePhotos: { externalSeal: retryPath } },
+        { merge: true },
+      );
+    });
+
+    await assertFails(
+      uploadBytes(ref(operatorStorage, retryPath), new Uint8Array([3]), {
+        contentType: "image/jpeg",
+      }),
     );
   });
 

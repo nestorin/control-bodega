@@ -93,6 +93,70 @@ export type EvidenciaData = (typeof evidenciasDataLocal)[0] & {
   invoiceReference?: string;
 };
 
+type EvidenceClearServices = {
+  receptions: {
+    saveEvidence: (
+      receptionId: string,
+      evidencePhotos: {
+        trailer?: string | null;
+        product?: string | null;
+        documentation?: string | null;
+        purchaseOrder?: string | null;
+        supplierInvoice?: string | null;
+      },
+      operationId: string,
+    ) => Promise<void>;
+  };
+  shipments: {
+    saveEvidence: (
+      shipmentId: string,
+      evidencePhotos: Record<string, never>,
+      actorUserId: string,
+      operationId: string,
+      options: { clearEvidence: true },
+    ) => Promise<void>;
+  };
+};
+
+/**
+ * Clear the evidence owned by an operation without deleting the operation
+ * itself. Parent reception/shipment deletion is a separate business action.
+ */
+export async function clearEvidenceRecord(
+  services: EvidenceClearServices,
+  evidence: EvidenciaData,
+  actorUserId: string,
+  operationId: string,
+): Promise<void> {
+  if (evidence.source === "reception" && evidence.receptionId) {
+    await services.receptions.saveEvidence(
+      evidence.receptionId,
+      {
+        trailer: null,
+        product: null,
+        documentation: null,
+        purchaseOrder: null,
+        supplierInvoice: null,
+      },
+      operationId,
+    );
+    return;
+  }
+
+  if (evidence.source === "shipment" && evidence.shipmentId) {
+    await services.shipments.saveEvidence(
+      evidence.shipmentId,
+      {},
+      actorUserId,
+      operationId,
+      { clearEvidence: true },
+    );
+    return;
+  }
+
+  throw new Error("La evidencia no tiene una operación persistida para borrar.");
+}
+
 export function mapReceptionEvidence(reception: any): EvidenciaData {
   const planned = Array.isArray(reception.plannedPallets) ? reception.plannedPallets : [];
   const receivedPallets = planned.filter((pallet: any) =>
@@ -412,7 +476,6 @@ export default function Evidencias() {
   const { canQuery, hasAnyRole, profile, user } = useAuthorization();
   const canManageEvidence = hasAnyRole(["ADMIN", "SUPER_ADMIN"]);
   const actorUserId = profile?.userId ?? user?.uid ?? "";
-  const operationId = `ev-${Date.now()}`;
   const { accessibleWarehouseIds, warehouseScopeKey } = useWarehouseScope();
   const { setSelectedEvidencia, navigate } = useReceptionFlow();
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_EVIDENCIAS") && !!db && canQuery;
@@ -581,13 +644,17 @@ export default function Evidencias() {
   async function handleDelete(evidence: EvidenciaData) {
     if (!fsServices || !canManageEvidence) return;
     try {
-      if (evidence.source === "reception" && evidence.receptionId) {
-        await fsServices.receptions.delete(evidence.receptionId, actorUserId, operationId);
-      } else if (evidence.source === "shipment" && evidence.shipmentId) {
-        await fsServices.shipments.delete(evidence.shipmentId, actorUserId, operationId);
-      }
+      await clearEvidenceRecord(
+        fsServices,
+        evidence,
+        actorUserId,
+        `ev-delete-${evidence.source ?? "unknown"}-${Date.now()}`,
+      );
       setListaLocal((prev) => prev.filter((e) => e.id !== evidence.id));
       setDownloadError(null);
+      // The canonical source now has no evidence map, so a refresh keeps the
+      // row gone for both receptions and shipments.
+      await loadEvidences();
     } catch (error) {
       console.error("Error borrando evidencia:", error);
       setDownloadError("No se pudo borrar la evidencia. Intentá de nuevo.");
