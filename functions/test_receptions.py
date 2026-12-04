@@ -21,6 +21,7 @@ from receptions import (
     _transaction_snapshot,
     _validate_operation_id,
     _validate_reception_create_write_count,
+    _apply_reception_capture_defaults,
 )
 
 
@@ -232,6 +233,29 @@ class ReceptionCommandContractTests(unittest.TestCase):
             _validate_capture_ready(checkpoint, "LT-2", "2027-03-15")
         with self.assertRaises(https_fn.HttpsError):
             _validate_capture_ready({"lot": "LT-1"}, "LT-1", "2027-03-15")
+
+    def test_first_capture_persists_defaults_without_overwriting_a_pallet_override(self):
+        next_plan = _apply_reception_capture_defaults(
+            [
+                {"qrIdentifier": "TQR-1", "status": "PLANNED"},
+                {"qrIdentifier": "TQR-2", "status": "PLANNED"},
+                {
+                    "qrIdentifier": "TQR-3",
+                    "status": "PLANNED",
+                    "lot": "LOT-OTHER",
+                    "expiryDate": "2027-05-01",
+                },
+            ],
+            "TQR-1",
+            "LOT-DEFAULT",
+            "2027-04-15",
+        )
+
+        self.assertEqual(next_plan[0]["status"], "IN_CAPTURE")
+        self.assertEqual(next_plan[1]["lot"], "LOT-DEFAULT")
+        self.assertEqual(next_plan[1]["expiryDate"], "2027-04-15")
+        self.assertEqual(next_plan[2]["lot"], "LOT-OTHER")
+        self.assertEqual(next_plan[2]["expiryDate"], "2027-05-01")
 
     def test_expiry_uses_iso_calendar_date(self):
         self.assertEqual(_iso_expiry("2027-03-15", required=True), "2027-03-15")

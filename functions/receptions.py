@@ -78,6 +78,30 @@ def _validate_reception_create_write_count(line_count):
         )
 
 
+def _apply_reception_capture_defaults(planned_pallets, qr, lot, expiry_date):
+    """Persist the first complete capture as defaults without replacing overrides."""
+    has_defaults = bool(lot and expiry_date)
+    next_planned = []
+    for item in planned_pallets:
+        if item.get("qrIdentifier") == qr:
+            next_planned.append({
+                **item,
+                "status": "IN_CAPTURE",
+                "activated": False,
+                "lot": lot,
+                "expiryDate": expiry_date,
+            })
+        elif has_defaults and item.get("status") == "PLANNED":
+            next_planned.append({
+                **item,
+                "lot": item.get("lot") or lot,
+                "expiryDate": item.get("expiryDate") or expiry_date,
+            })
+        else:
+            next_planned.append(item)
+    return next_planned
+
+
 def _normalize_planned_pallets(operation_id, reception_id, lines, planned_pallets):
     if not isinstance(planned_pallets, list) or not planned_pallets or len(planned_pallets) > MAX_PLANNED_PALLETS:
         raise https_fn.HttpsError("invalid-argument", "plannedPallets is invalid")
@@ -279,13 +303,9 @@ def save_reception_pallet_capture(req: https_fn.CallableRequest):
             raise https_fn.HttpsError("invalid-argument", "QR is not in this reception plan")
         if planned.get("status") not in {"PLANNED", "IN_CAPTURE"}:
             raise _error("QR is already active or consumed")
-        next_planned = []
-        for item in reception.get("plannedPallets", []):
-            if item.get("qrIdentifier") == qr:
-                next_planned.append({**item, "status": "IN_CAPTURE", "activated": False,
-                    "lot": lot, "expiryDate": expiry_date})
-            else:
-                next_planned.append(item)
+        next_planned = _apply_reception_capture_defaults(
+            reception.get("plannedPallets", []), qr, lot, expiry_date
+        )
         version = reception.get("version", 0)
         now = firestore.SERVER_TIMESTAMP
         transaction.update(reception_ref, {"plannedPallets": next_planned,
@@ -816,13 +836,8 @@ def _update_reception(req, action):
             for field, path in evidence.items():
                 if path is None:
                     continue
-                expected = re.escape(prefix + EVIDENCE_FIELDS[field].rstrip("."))
-                # An edit writes a NEW object under a versioned name, so the
-                # previous file is never overwritten. The canonical slot name
-                # stays valid.
-                if not re.fullmatch(
-                    expected + r"(-[A-Za-z0-9]{1,40})?\.(jpg|jpeg|png|webp|pdf)", path
-                ):
+                expected = re.escape(prefix + EVIDENCE_FIELDS[field])
+                if not re.fullmatch(expected + r"(jpg|jpeg|png|webp|pdf)", path):
                     raise https_fn.HttpsError("invalid-argument", "evidencePhotos path is invalid")
         previous = _transaction_snapshot(transaction, operation_ref)
         if previous is not None and previous.exists:

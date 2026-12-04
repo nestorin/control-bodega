@@ -25,6 +25,10 @@ import {
   getFirstIncompletePalletIndex,
   shouldReadLocalPalletCache,
 } from "@/domains/reception/receptionLifecycle";
+import {
+  applyReceptionCaptureDefaults,
+  receptionCaptureDefaults,
+} from "@/domains/reception/captureDefaults";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
 import { useCatalogos } from "@/hooks/useCatalogos";
 import { useInventory } from "@/hooks/useInventory";
@@ -262,6 +266,10 @@ export default function CapturaTarima({
       | undefined;
 
     if (plannedPallets?.length) {
+      const defaults = receptionCaptureDefaults(plannedPallets, {
+        lot: currentReception.lote || "",
+        expiryDate: currentReception.caducidad || "",
+      });
       return plannedPallets.map((pallet) => ({
         id: pallet.qrIdentifier,
         numero: pallet.palletNumber,
@@ -271,11 +279,11 @@ export default function CapturaTarima({
         producto: pallet.productName,
         productId: pallet.productId,
         codigo: "",
-        caducidad: pallet.expiryDate || currentReception.caducidad || "",
+        caducidad: pallet.expiryDate || defaults.expiryDate,
         cajas: pallet.quantity,
         unidadesPorCaja: 1,
         unidad: pallet.unit,
-        lote: pallet.lot || currentReception.lote || "",
+        lote: pallet.lot || defaults.lot,
         observaciones: "",
         proveedor: currentReception.proveedor,
         proveedorLogistico: currentReception.proveedorLogistico,
@@ -372,6 +380,10 @@ export default function CapturaTarima({
         // be matched against pallets of this reception. Without this, the list
         // stays empty (it was initialized on first render when currentReception
         // was still null) and no QR validates, blocking the capture flow.
+        const defaults = receptionCaptureDefaults(canonicalPlan, {
+          lot: currentReception.lote || "",
+          expiryDate: currentReception.caducidad || "",
+        });
         setTarimasList(
           (canonicalPlan ?? []).map((pallet, index) => ({
             id: pallet.qrIdentifier,
@@ -382,11 +394,11 @@ export default function CapturaTarima({
             producto: pallet.productName,
             productId: pallet.productId ?? null,
             codigo: "",
-            caducidad: currentReception.caducidad || "",
+            caducidad: pallet.expiryDate || defaults.expiryDate,
             cajas: pallet.quantity,
             unidadesPorCaja: 1,
             unidad: pallet.unit,
-            lote: "",
+            lote: pallet.lot || defaults.lot,
             observaciones: "",
             proveedor: currentReception.proveedor,
             proveedorLogistico: currentReception.proveedorLogistico,
@@ -425,7 +437,13 @@ export default function CapturaTarima({
       tarimasList.length === 0
     ) {
       setTarimasList(
-        (currentReception.plannedPallets ?? []).map((pallet, index) => ({
+        (() => {
+          const plan = currentReception.plannedPallets ?? [];
+          const defaults = receptionCaptureDefaults(plan, {
+            lot: currentReception.lote || "",
+            expiryDate: currentReception.caducidad || "",
+          });
+          return plan.map((pallet, index) => ({
           id: pallet.qrIdentifier,
           numero: pallet.palletNumber ?? index + 1,
           total: (currentReception.plannedPallets ?? []).length,
@@ -434,16 +452,17 @@ export default function CapturaTarima({
           producto: pallet.productName,
           productId: pallet.productId ?? null,
           codigo: "",
-          caducidad: currentReception.caducidad || "",
+          caducidad: pallet.expiryDate || defaults.expiryDate,
           cajas: pallet.quantity,
           unidadesPorCaja: 1,
           unidad: pallet.unit,
-          lote: "",
+          lote: pallet.lot || defaults.lot,
           observaciones: "",
           proveedor: currentReception.proveedor,
           proveedorLogistico: currentReception.proveedorLogistico,
           completed: pallet.status === "RECEIVED",
-        })),
+          }));
+        })(),
       );
       setCurrentIndex(
         getFirstIncompletePalletIndex(
@@ -497,7 +516,12 @@ export default function CapturaTarima({
       // where the load effect hasn't run yet when the operator scans.
       let workingList = tarimasList;
       if (workingList.length === 0 && currentReception?.plannedPallets?.length) {
-        workingList = (currentReception.plannedPallets ?? []).map((pallet, index) => ({
+        const plan = currentReception.plannedPallets ?? [];
+        const defaults = receptionCaptureDefaults(plan, {
+          lot: currentReception.lote || "",
+          expiryDate: currentReception.caducidad || "",
+        });
+        workingList = plan.map((pallet, index) => ({
           id: pallet.qrIdentifier,
           numero: pallet.palletNumber ?? index + 1,
           total: (currentReception.plannedPallets ?? []).length,
@@ -506,11 +530,11 @@ export default function CapturaTarima({
           producto: pallet.productName,
           productId: pallet.productId ?? null,
           codigo: "",
-          caducidad: currentReception.caducidad || "",
+          caducidad: pallet.expiryDate || defaults.expiryDate,
           cajas: pallet.quantity,
           unidadesPorCaja: 1,
           unidad: pallet.unit,
-          lote: "",
+          lote: pallet.lot || defaults.lot,
           observaciones: "",
           proveedor: currentReception.proveedor,
           proveedorLogistico: currentReception.proveedorLogistico,
@@ -754,7 +778,13 @@ export default function CapturaTarima({
         );
         const updatedPlannedPallets = (reception.plannedPallets ?? []).map((pallet) =>
           pallet.qrIdentifier === currentTarima.id
-            ? { ...pallet, status: "RECEIVED" as const, activated: true }
+            ? {
+                ...pallet,
+                status: "RECEIVED" as const,
+                activated: true,
+                lot: lotToSave,
+                expiryDate: expiryToSave,
+              }
             : pallet,
         );
         setCurrentReception({ ...reception, plannedPallets: updatedPlannedPallets });
@@ -799,23 +829,15 @@ export default function CapturaTarima({
         transition("completed");
         onFinish();
       } else {
-        // Pre-fill the next tarima's lot and expiry from the current one so
-        // the operator doesn't need to retype values that typically repeat
-        // across all pallets in the same reception.
-        const nextIndex = currentIndex + 1;
-        if (nextIndex < tarimasList.length) {
-          setTarimasList((prev) =>
-            prev.map((p, i) =>
-              i === nextIndex && (!p.lote || !p.caducidad)
-                ? {
-                    ...p,
-                    lote: p.lote || currentTarima.lote,
-                    caducidad: p.caducidad || currentTarima.caducidad,
-                  }
-                : p,
-            ),
-          );
-        }
+        // Apply the persisted first capture as the default for every remaining
+        // pallet. Per-pallet values are never overwritten, so an operator can
+        // still correct a genuinely different lot or expiry date.
+        setTarimasList((prev) =>
+          applyReceptionCaptureDefaults(prev, {
+            lot: lotToSave,
+            expiryDate: expiryToSave,
+          }),
+        );
 
         // Keep the "QR Detectado" banner visible for a beat after advancing,
         // then auto-clear it (pre-refactor 1500ms behavior). Only clear if the

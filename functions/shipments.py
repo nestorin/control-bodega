@@ -1,5 +1,6 @@
 """Authoritative shipment confirmation transaction for Firestore."""
 from hashlib import sha256
+import json
 from firebase_functions import https_fn
 from firebase_admin import firestore, get_app, initialize_app
 
@@ -40,6 +41,20 @@ SHIPMENT_EVIDENCE_SLOTS = frozenset({
 # `carrier` holds the carrier name, not a storage path. Every other slot holds
 # one (or a list of) storage paths under the shipment's own warehouse.
 SHIPMENT_EVIDENCE_PATH_SLOTS = frozenset(SHIPMENT_EVIDENCE_SLOTS - {"carrier"})
+
+
+def _shipment_evidence_payload_digest(
+    shipment_id: str, evidence: dict, clear_evidence: bool, metadata: dict
+) -> str:
+    """Bind an idempotency key to the complete evidence mutation payload."""
+    payload = {
+        "shipmentId": shipment_id,
+        "evidencePhotos": evidence,
+        "clearEvidence": clear_evidence,
+        "evidenceMetadata": metadata,
+    }
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
+    return sha256(encoded.encode("utf-8")).hexdigest()
 
 def _error(message: str) -> https_fn.HttpsError:
     return https_fn.HttpsError("failed-precondition", message)
@@ -488,6 +503,9 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
         raise https_fn.HttpsError("invalid-argument", "shipment evidence metadata is invalid")
     if any(not isinstance(value, str) or not value.strip() or len(value) > 256 for value in metadata.values()):
         raise https_fn.HttpsError("invalid-argument", "shipment evidence metadata is invalid")
+    payload_digest = _shipment_evidence_payload_digest(
+        shipment_id, evidence, clear_evidence, metadata
+    )
 
     db = firestore.client()
     uid = req.auth.uid
@@ -540,9 +558,13 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
         previous = read_document(transaction, operation_ref)
         if previous is not None and previous.exists:
             previous_data = previous.to_dict() or {}
-            if previous_data.get("operationId") == operation_id:
+            if (
+                previous_data.get("kind") == "save_shipment_evidence"
+                and previous_data.get("operationId") == operation_id
+                and previous_data.get("payloadDigest") == payload_digest
+            ):
                 return {"shipmentId": shipment_id, "idempotent": True}
-            raise _error("Shipment evidence already has another operation")
+            raise _error("Shipment evidence operation payload does not match its previous attempt")
 
         # Operators can populate missing slots once; corrections and deletion
         # are restricted above. Clear only evidence metadata, never the shipment.
@@ -563,8 +585,14 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
         transaction.set(audit_ref, {"organizationId": ORG_ID, "warehouseId": warehouse_id,
             "entityType": "shipment", "entityId": shipment_id, "action": "SAVE_EVIDENCE",
             "actorUserId": uid, "operationId": operation_id})
-        transaction.set(operation_ref, {"kind": "save_shipment_evidence", "result": {"shipmentId": shipment_id},
-            "actorUserId": uid, "createdAt": firestore.SERVER_TIMESTAMP})
+        transaction.set(operation_ref, {
+            "kind": "save_shipment_evidence",
+            "operationId": operation_id,
+            "payloadDigest": payload_digest,
+            "result": {"shipmentId": shipment_id},
+            "actorUserId": uid,
+            "createdAt": firestore.SERVER_TIMESTAMP,
+        })
         return {"shipmentId": shipment_id, "idempotent": False}
 
     return _transaction(db.transaction())

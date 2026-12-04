@@ -247,7 +247,6 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
         warehouse_id = "wh_tehuacan_1"
         product_id = "product-1"
         pallet_id = "pallet-1"
-        role = "OPERATOR"
         lot_path, lot_snapshot = _lot_projection_document(org_id, warehouse_id, product_id)
         documents = {
             f"organizations/{org_id}/users/operator-1": _Snapshot({
@@ -625,11 +624,18 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
     """The evidence callable accepts an INCREMENTAL patch, not a full set."""
 
     def _save_evidence(
-        self, evidence, stored_evidence=None, warehouse_id="wh_tehuacan_2", role="OPERATOR", clear_evidence=False
+        self,
+        evidence,
+        stored_evidence=None,
+        warehouse_id="wh_tehuacan_2",
+        role="OPERATOR",
+        clear_evidence=False,
+        metadata=None,
+        operation_id="shipment-evidence-operation-1",
+        existing_operation=None,
     ):
         org_id = shipments.ORG_ID
         shipment_id = "shipment-evidence-1"
-        operation_id = "shipment-evidence-operation-1"
         documents = {
             f"organizations/{org_id}/users/operator-1": _Snapshot({
                 "userId": "operator-1",
@@ -645,6 +651,10 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
                 "evidencePhotos": stored_evidence if stored_evidence is not None else {},
             }),
         }
+        if existing_operation is not None:
+            documents[f"organizations/{org_id}/shipment_operations/{operation_id}"] = _Snapshot(
+                existing_operation
+            )
         transaction = _Transaction(documents, {})
         request = SimpleNamespace(
             auth=SimpleNamespace(uid="operator-1"),
@@ -653,6 +663,7 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
                 "operationId": operation_id,
                 "evidencePhotos": evidence,
                 "clearEvidence": clear_evidence,
+                "evidenceMetadata": metadata or {},
             },
         )
 
@@ -691,6 +702,13 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
             },
         )
         self.assertIs(updates[shipment_path]["updatedAt"], firestore.SERVER_TIMESTAMP)
+        operation_write = next(
+            write for write in transaction.sets
+            if write[0].path == f"organizations/{org_id}/shipment_operations/shipment-evidence-operation-1"
+        )
+        self.assertEqual(operation_write[1]["operationId"], "shipment-evidence-operation-1")
+        self.assertEqual(operation_write[1]["kind"], "save_shipment_evidence")
+        self.assertTrue(operation_write[1]["payloadDigest"])
 
     def test_operator_cannot_replace_existing_evidence(self):
         org_id = shipments.ORG_ID
@@ -718,6 +736,54 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
             updates[f"organizations/{org_id}/shipments/{shipment_id}"]["evidencePhotos"], {}
         )
 
+    def test_retries_only_match_the_same_operation_payload(self):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-evidence-1"
+        warehouse_id = "wh_tehuacan_2"
+        evidence = {
+            "invoice": (
+                f"organizations/{org_id}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/invoice.jpg"
+            )
+        }
+        operation_id = "shipment-evidence-retry-1"
+        digest = shipments._shipment_evidence_payload_digest(
+            shipment_id, evidence, False, {}
+        )
+
+        result, transaction, *_ = self._save_evidence(
+            evidence,
+            operation_id=operation_id,
+            existing_operation={
+                "kind": "save_shipment_evidence",
+                "operationId": operation_id,
+                "payloadDigest": digest,
+                "result": {"shipmentId": shipment_id},
+            },
+        )
+
+        self.assertTrue(result["idempotent"])
+        self.assertEqual(transaction.updates, [])
+        self.assertEqual(transaction.sets, [])
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._save_evidence(
+                {"invoice": evidence["invoice"].replace(".jpg", ".png")},
+                operation_id=operation_id,
+                existing_operation={
+                    "kind": "save_shipment_evidence",
+                    "operationId": operation_id,
+                    "payloadDigest": digest,
+                },
+            )
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+
+    def test_operator_cannot_change_evidence_metadata(self):
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._save_evidence({"carrier": "Carrier"}, metadata={"clientName": "Other"})
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+
     def test_an_unknown_evidence_slot_is_rejected(self):
         with self.assertRaises(https_fn.HttpsError) as raised:
             self._save_evidence({"unexpectedSlot": "value"})
@@ -729,8 +795,8 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
         with self.assertRaises(https_fn.HttpsError) as raised:
             self._save_evidence({})
 
-        self.assertEqual(raised.exception.code, "invalid-argument")
-        self.assertEqual(raised.exception.message, "shipment evidence patch is empty")
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.message, "Shipment evidence patch is empty")
 
     def test_an_evidence_path_outside_the_shipment_warehouse_is_rejected(self):
         org_id = shipments.ORG_ID

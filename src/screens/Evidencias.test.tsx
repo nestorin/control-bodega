@@ -19,7 +19,7 @@ vi.mock("@/services/pdfGenerator", () => ({ downloadBlob }));
 // Use the real router implementation so navigation and location probes work.
 vi.mock("react-router-dom", async () => await vi.importActual("react-router-dom"));
 
-import Evidencias from "./Evidencias";
+import Evidencias, { clearEvidenceRecord } from "./Evidencias";
 
 function LocationProbe() {
   const location = useLocation();
@@ -74,5 +74,59 @@ describe("Evidencias downloads", () => {
     await waitFor(() =>
       expect(screen.getByTestId("location-pathname")).toHaveTextContent("/evidencia-detalle"),
     );
+  });
+});
+
+describe("evidence list deletion", () => {
+  it("clears reception evidence through the callable without deleting its parent reception", async () => {
+    const saveEvidence = vi.fn().mockResolvedValue(undefined);
+    const parentDelete = vi.fn();
+
+    await clearEvidenceRecord(
+      {
+        receptions: { saveEvidence, delete: parentDelete },
+        shipments: { saveEvidence: vi.fn() },
+      } as never,
+      { source: "reception", receptionId: "reception-1" } as never,
+      "admin-1",
+      "clear-reception-1",
+    );
+
+    expect(saveEvidence).toHaveBeenCalledWith(
+      "reception-1",
+      {
+        trailer: null,
+        product: null,
+        documentation: null,
+        purchaseOrder: null,
+        supplierInvoice: null,
+      },
+      "clear-reception-1",
+    );
+    expect(parentDelete).not.toHaveBeenCalled();
+  });
+
+  it("clears shipment evidence through the callable without deleting its parent shipment", async () => {
+    const saveEvidence = vi.fn().mockResolvedValue(undefined);
+    const parentDelete = vi.fn();
+
+    await clearEvidenceRecord(
+      {
+        receptions: { saveEvidence: vi.fn() },
+        shipments: { saveEvidence, delete: parentDelete },
+      } as never,
+      { source: "shipment", shipmentId: "shipment-1" } as never,
+      "admin-1",
+      "clear-shipment-1",
+    );
+
+    expect(saveEvidence).toHaveBeenCalledWith(
+      "shipment-1",
+      {},
+      "admin-1",
+      "clear-shipment-1",
+      { clearEvidence: true },
+    );
+    expect(parentDelete).not.toHaveBeenCalled();
   });
 });

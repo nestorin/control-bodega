@@ -670,7 +670,7 @@ service cloud.firestore {
           ((resource.data.status == 'PROGRAMMED' && request.resource.data.status == 'PROGRAMMED' &&
             hasOnlyChanged([
               'folio', 'cliente', 'bodega', 'lines', 'tarimasEscaneadas',
-              'evidencia', 'paso', 'fechaProgramada', 'updatedAt'
+              'paso', 'fechaProgramada', 'updatedAt'
             ])) ||
            (hasOnlyChanged(['status', 'lines', 'updatedAt']) &&
              (resource.data.status == 'PROGRAMMED' && request.resource.data.status == 'IN_PROGRESS')) ||

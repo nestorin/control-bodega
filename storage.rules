@@ -52,6 +52,32 @@ service firebase.storage {
         shipment.data.warehouseId == warehouseId;
     }
 
+    // An initial upload can fail after Storage created the object but before
+    // its callable records the reference. Let the same operational role retry
+    // only that still-unregistered slot; once metadata exists, corrections are
+    // ADMIN/SUPER_ADMIN-only.
+    function receptionEvidenceSlotIsMissing(orgId, receptionId, fileName) {
+      let reception = firestore.get(/databases/(default)/documents/organizations/$(orgId)/receptions/$(receptionId));
+      let photos = reception.data.get('evidencePhotos', {});
+      return (fileName.matches('^trailer\\.') && !('trailer' in photos)) ||
+        (fileName.matches('^product\\.') && !('product' in photos)) ||
+        (fileName.matches('^documentation\\.') && !('documentation' in photos)) ||
+        (fileName.matches('^purchase-order\\.') && !('purchaseOrder' in photos)) ||
+        (fileName.matches('^supplier-invoice\\.') && !('supplierInvoice' in photos)) ||
+        (fileName.matches('^invoice-preview\\.') && !('invoicePreviewPath' in reception.data));
+    }
+
+    function shipmentEvidenceSlotIsMissing(orgId, shipmentId, fileName) {
+      let shipment = firestore.get(/databases/(default)/documents/organizations/$(orgId)/shipments/$(shipmentId));
+      let photos = shipment.data.get('evidencePhotos', {});
+      return (fileName.matches('^loaded-[A-Za-z0-9-]+\\.') && !('loadedTrailer' in photos)) ||
+        (fileName.matches('^trailer-box\\.') && !('trailerBox' in photos)) ||
+        (fileName.matches('^internal-seal\\.') && !('internalSeal' in photos)) ||
+        (fileName.matches('^external-seal\\.') && !('externalSeal' in photos)) ||
+        (fileName.matches('^signed-document\\.') && !('signedDocument' in photos)) ||
+        (fileName.matches('^invoice\\.') && !('invoice' in photos));
+    }
+
     function validEvidenceUpload() {
       return request.resource.size <= 10 * 1024 * 1024 &&
         request.resource.contentType.matches('image/(jpeg|png|webp)');
@@ -67,22 +93,26 @@ service firebase.storage {
       // Reads need warehouse membership; scope and file name alone never grant access.
       allow read: if hasWarehouseAccess(orgId, warehouseId) &&
         receptionIsInScope(orgId, warehouseId, receptionId) &&
-        (fileName.matches('^(invoice-preview|trailer|product|documentation|purchase-order|supplier-invoice)(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg|png|webp)$') ||
-         fileName.matches('^(documentation|purchase-order)(-[A-Za-z0-9]{1,40})?\\.pdf$'));
+        (fileName.matches('^(invoice-preview|trailer|product|documentation|purchase-order|supplier-invoice)\\.(jpg|jpeg|png|webp)$') ||
+         fileName.matches('^(documentation|purchase-order)\\.pdf$'));
       // Operators can create missing evidence during initial capture. Corrections
       // are admin-only so an operational account cannot replace prior evidence.
       allow create: if receptionIsInScope(orgId, warehouseId, receptionId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
-        fileName.matches('^(invoice-preview|trailer|product|documentation|purchase-order|supplier-invoice)(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
+        fileName.matches('^(invoice-preview|trailer|product|documentation|purchase-order|supplier-invoice)\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
       allow update: if receptionIsInScope(orgId, warehouseId, receptionId) &&
-        hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) &&
-        fileName.matches('^(invoice-preview|trailer|product|documentation|purchase-order|supplier-invoice)(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
+        (hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) ||
+          (hasRole(orgId, ['GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
+           receptionEvidenceSlotIsMissing(orgId, receptionId, fileName))) &&
+        fileName.matches('^(invoice-preview|trailer|product|documentation|purchase-order|supplier-invoice)\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
       allow create: if receptionIsInScope(orgId, warehouseId, receptionId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
-        fileName.matches('^(documentation|purchase-order)(-[A-Za-z0-9]{1,40})?\\.pdf$') && validDocumentUpload();
+        fileName.matches('^(documentation|purchase-order)\\.pdf$') && validDocumentUpload();
       allow update: if receptionIsInScope(orgId, warehouseId, receptionId) &&
-        hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) &&
-        fileName.matches('^(documentation|purchase-order)(-[A-Za-z0-9]{1,40})?\\.pdf$') && validDocumentUpload();
+        (hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) ||
+          (hasRole(orgId, ['GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
+           receptionEvidenceSlotIsMissing(orgId, receptionId, fileName))) &&
+        fileName.matches('^(documentation|purchase-order)\\.pdf$') && validDocumentUpload();
       allow delete: if receptionIsInScope(orgId, warehouseId, receptionId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']);
     }
@@ -91,20 +121,24 @@ service firebase.storage {
     match /organizations/{orgId}/warehouses/{warehouseId}/shipments/{shipmentId}/evidence/{fileName} {
       allow read: if hasWarehouseAccess(orgId, warehouseId) &&
         shipmentIsInScope(orgId, warehouseId, shipmentId) &&
-        (fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg|png|webp)$') ||
-         fileName.matches('^(invoice|signed-document)(-[A-Za-z0-9]{1,40})?\\.pdf$'));
+        (fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)\\.(jpg|jpeg|png|webp)$') ||
+         fileName.matches('^(invoice|signed-document)\\.pdf$'));
       allow create: if shipmentIsInScope(orgId, warehouseId, shipmentId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
-        fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
+        fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
       allow update: if shipmentIsInScope(orgId, warehouseId, shipmentId) &&
-        hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) &&
-        fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
+        (hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) ||
+          (hasRole(orgId, ['GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
+           shipmentEvidenceSlotIsMissing(orgId, shipmentId, fileName))) &&
+        fileName.matches('^(loaded-[A-Za-z0-9-]+|trailer-box|internal-seal|external-seal|signed-document|invoice)\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
       allow create: if shipmentIsInScope(orgId, warehouseId, shipmentId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
-        fileName.matches('^(invoice|signed-document)(-[A-Za-z0-9]{1,40})?\\.pdf$') && validDocumentUpload();
+        fileName.matches('^(invoice|signed-document)\\.pdf$') && validDocumentUpload();
       allow update: if shipmentIsInScope(orgId, warehouseId, shipmentId) &&
-        hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) &&
-        fileName.matches('^(invoice|signed-document)(-[A-Za-z0-9]{1,40})?\\.pdf$') && validDocumentUpload();
+        (hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) ||
+          (hasRole(orgId, ['GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
+           shipmentEvidenceSlotIsMissing(orgId, shipmentId, fileName))) &&
+        fileName.matches('^(invoice|signed-document)\\.pdf$') && validDocumentUpload();
       allow delete: if shipmentIsInScope(orgId, warehouseId, shipmentId) &&
         hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']);
     }
@@ -113,20 +147,14 @@ service firebase.storage {
     // The file-name check inside each rule mirrors the canonical blocks: the
     // wildcard matches any legacy object, only invoice previews are admitted.
     match /receptions/{receptionId}/{fileName} {
-      allow read: if fileName.matches('^invoice-preview(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg)$') &&
+      allow read: if fileName.matches('^invoice-preview\\.(jpg|jpeg)$') &&
         (hasActiveMembership(membership('org_exepa_001'), 'org_exepa_001') || hasSuperAdminClaim('org_exepa_001')) &&
         firestore.get(/databases/(default)/documents/organizations/org_exepa_001/receptions/$(receptionId)).data.actorUserId == request.auth.uid;
-      allow create: if fileName.matches('^invoice-preview(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg)$') &&
+      allow create: if fileName.matches('^invoice-preview\\.(jpg|jpeg)$') &&
         hasRole('org_exepa_001', ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
         firestore.get(/databases/(default)/documents/organizations/org_exepa_001/receptions/$(receptionId)).data.actorUserId == request.auth.uid && validEvidenceUpload();
-      allow update: if fileName.matches('^invoice-preview(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg)$') &&
+      allow update, delete: if fileName.matches('^invoice-preview\\.(jpg|jpeg)$') &&
         hasRole('org_exepa_001', ['SUPER_ADMIN', 'ADMIN']);
-      // Deleting a legacy preview stays bound to the actor who owns the
-      // reception: an administrator who did not capture the evidence cannot
-      // remove it.
-      allow delete: if fileName.matches('^invoice-preview(-[A-Za-z0-9]{1,40})?\\.(jpg|jpeg)$') &&
-        hasRole('org_exepa_001', ['SUPER_ADMIN', 'ADMIN']) &&
-        firestore.get(/databases/(default)/documents/organizations/org_exepa_001/receptions/$(receptionId)).data.actorUserId == request.auth.uid;
     }
   }
 }
