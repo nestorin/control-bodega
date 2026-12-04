@@ -1,6 +1,13 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { generateShipmentEvidencePdf, type ShipmentEvidencePdfInput } from "./shipmentEvidencePdf";
 
+// Mock firebase to provide storage for loadEvidenceBlob
+vi.mock("@/lib/firebase", () => ({
+  storage: {
+    app: { options: { storageBucket: "test-bucket.appspot.com" } },
+  },
+}));
+
 const pdfMock = vi.hoisted(() => {
   const state = { texts: [] as string[], images: [] as unknown[][], pages: 1, activePage: 1 };
   class MockJsPdf {
@@ -44,6 +51,12 @@ vi.mock("jspdf", () => ({ jsPDF: pdfMock.MockJsPdf }));
 vi.mock("pdfjs-dist", () => ({
   GlobalWorkerOptions: { workerSrc: "" },
   getDocument: () => ({ promise: Promise.reject(new Error("PDF rendering unavailable")) }),
+}));
+
+// Mock getBlob from firebase/storage to return a blob
+vi.mock("firebase/storage", () => ({
+  getBlob: vi.fn().mockResolvedValue(new Blob(["image-bytes"], { type: "image/jpeg" })),
+  ref: vi.fn((_storage: unknown, path: string) => ({ fullPath: path })),
 }));
 
 const baseInput: ShipmentEvidencePdfInput = {

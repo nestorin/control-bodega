@@ -10,6 +10,7 @@ here.
 from hashlib import sha256
 import json
 from datetime import date, datetime, time, timezone
+import re
 
 from firebase_functions import https_fn
 from firebase_admin import firestore, storage
@@ -34,6 +35,16 @@ EVIDENCE_FIELDS = {
     "supplierInvoice": "supplier-invoice.",
 }
 EVIDENCE_BUCKET = "exepa-almacen-safe.firebasestorage.app"
+# Metadata here is presentation data for an evidence record. Inventory facts
+# (pallet lot, expiry and lifecycle status) stay outside this admin edit surface.
+EVIDENCE_METADATA_FIELDS = {
+    "productName": 256,
+    "supplierName": 256,
+    "logisticsProvider": 256,
+    "purchaseOrderNumber": 128,
+    "palletCount": 500,
+}
+ADMIN_EVIDENCE_ROLES = {"ADMIN", "SUPER_ADMIN"}
 _MONTH_KEYS_ES = (
     "Ene", "Feb", "Mar", "Abr", "May", "Jun",
     "Jul", "Ago", "Sep", "Oct", "Nov", "Dic",
@@ -754,10 +765,19 @@ def _update_reception(req, action):
     reception_ref = root.collection("receptions").document(reception_id)
     operation_ref = root.collection("reception_operations").document(operation_id)
     evidence = data.get("evidencePhotos")
+    metadata = data.get("evidenceMetadata", {})
     if action == "evidence":
-        if not isinstance(evidence, dict) or any(not isinstance(v, str) or len(v) > MAX_EVIDENCE_URL for v in evidence.values() if v is not None):
-            raise https_fn.HttpsError("invalid-argument", "evidencePhotos is invalid")
-        payload = {"receptionId": reception_id, "evidencePhotos": evidence}
+        if (
+            not isinstance(evidence, dict)
+            or any(not isinstance(v, str) or len(v) > MAX_EVIDENCE_URL for v in evidence.values() if v is not None)
+            or not isinstance(metadata, dict)
+        ):
+            raise https_fn.HttpsError("invalid-argument", "evidence payload is invalid")
+        payload = {
+            "receptionId": reception_id,
+            "evidencePhotos": evidence,
+            "evidenceMetadata": metadata,
+        }
     else:
         payload = {"receptionId": reception_id, "action": action}
     digest = _digest(payload)
@@ -773,11 +793,31 @@ def _update_reception(req, action):
         if action == "evidence":
             if not set(evidence).issubset(EVIDENCE_FIELDS):
                 raise https_fn.HttpsError("invalid-argument", "evidencePhotos has unknown fields")
+            if not set(metadata).issubset(EVIDENCE_METADATA_FIELDS):
+                raise https_fn.HttpsError("invalid-argument", "evidenceMetadata has unknown fields")
+            for field, value in metadata.items():
+                if field == "palletCount":
+                    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= EVIDENCE_METADATA_FIELDS[field]:
+                        raise https_fn.HttpsError("invalid-argument", "evidenceMetadata palletCount is invalid")
+                elif not isinstance(value, str) or not value.strip() or len(value) > EVIDENCE_METADATA_FIELDS[field]:
+                    raise https_fn.HttpsError("invalid-argument", f"evidenceMetadata {field} is invalid")
+
+            stored_evidence = reception.get("evidencePhotos")
+            stored_evidence = dict(stored_evidence) if isinstance(stored_evidence, dict) else {}
+            # Operators may capture a missing slot once. Replacing a path,
+            # removing a slot, or changing metadata is a privileged correction.
+            modifies_existing = bool(metadata) or any(
+                path is None or field in stored_evidence for field, path in evidence.items()
+            )
+            if modifies_existing and actor.get("role") not in ADMIN_EVIDENCE_ROLES:
+                raise https_fn.HttpsError("permission-denied", "Only administrators may edit evidence")
+
             prefix = f"organizations/{ORG_ID}/warehouses/{warehouse_id}/receptions/{reception_id}/evidence/"
             for field, path in evidence.items():
                 if path is None:
                     continue
-                if not path.startswith(prefix + EVIDENCE_FIELDS[field]):
+                expected = re.escape(prefix + EVIDENCE_FIELDS[field])
+                if not re.fullmatch(expected + r"(jpg|jpeg|png|webp|pdf)", path):
                     raise https_fn.HttpsError("invalid-argument", "evidencePhotos path is invalid")
         previous = _transaction_snapshot(transaction, operation_ref)
         if previous is not None and previous.exists:
@@ -797,7 +837,14 @@ def _update_reception(req, action):
                 raise _error("Every planned pallet must be activated before confirming reception")
             updates.update({"status": "CONFIRMED", "receivedAt": firestore.SERVER_TIMESTAMP})
         elif action == "evidence":
-            updates["evidencePhotos"] = evidence
+            merged_evidence = dict(stored_evidence)
+            for field, path in evidence.items():
+                if path is None:
+                    merged_evidence.pop(field, None)
+                else:
+                    merged_evidence[field] = path
+            updates["evidencePhotos"] = merged_evidence
+            updates.update(metadata)
         else:
             raise https_fn.HttpsError("invalid-argument", "Unknown reception action")
         transaction.update(reception_ref, updates)

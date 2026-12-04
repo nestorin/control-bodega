@@ -8,11 +8,14 @@ import {
 const pdfMock = vi.hoisted(() => {
   const state = { texts: [] as string[], images: [] as unknown[][], pages: 1, activePage: 1 };
   class MockJsPdf {
-    internal = { pageSize: { getWidth: () => 210 } };
+    internal = { pageSize: { getWidth: () => 210, getHeight: () => 297 } };
     setFont() {}
     setFontSize() {}
     setTextColor() {}
     setDrawColor() {}
+    setFillColor() {}
+    setLineWidth() {}
+    rect() {}
     line() {}
     text(value: string) {
       state.texts.push(value);
@@ -70,8 +73,8 @@ describe("buildEvidencePdfViewModel", () => {
   it("includes receipt identity, supplier, order, count, photos, and separate pallet lot/expiry", () => {
     const view = buildEvidencePdfViewModel({
       ...baseInput,
-      trailerPhoto: "https://example.test/trailer.jpg",
-      productPhoto: "https://example.test/product.png",
+      trailerPhoto: "data:image/jpeg;base64,dHJhaWxlcg==",
+      productPhoto: "data:image/png;base64,cHJvZHVjdA==",
     });
 
     expect(view).toMatchObject({
@@ -81,8 +84,8 @@ describe("buildEvidencePdfViewModel", () => {
       logisticsProvider: "Logística Veloz",
       purchaseOrderNumber: "OC-AUTO",
       receivedPalletCount: 2,
-      trailerPhoto: "https://example.test/trailer.jpg",
-      productPhoto: "https://example.test/product.png",
+      trailerPhoto: "data:image/jpeg;base64,dHJhaWxlcg==",
+      productPhoto: "data:image/png;base64,cHJvZHVjdA==",
     });
     expect(view.palletRows).toHaveLength(2);
     expect(view.palletRows[0]).toEqual({ pallet: "1/2", lot: "LT-A", expiry: expect.any(String) });
@@ -117,6 +120,9 @@ describe("buildEvidencePdfViewModel", () => {
 
     expect(blob.type).toBe("application/pdf");
     expect(pdfMock.state.pages).toBe(1);
+    expect(pdfMock.state.texts).toContain("EVIDENCIA DE RECEPCIÓN");
+    expect(pdfMock.state.texts).toContain("INFORMACIÓN DE LA MERCANCÍA");
+    expect(pdfMock.state.texts).toContain("FOTOS DE EVIDENCIA");
     expect(pdfMock.state.texts).toContain("No hay fotografías asociadas a esta evidencia.");
     expect(pdfMock.state.texts).toContain("Mercancía en tráiler: fotografía no adjuntada.");
     expect(pdfMock.state.texts.some((text) => text.includes("EV-20260920-730"))).toBe(true);
@@ -134,8 +140,8 @@ describe("buildEvidencePdfViewModel", () => {
 
     const blob = await generateEvidencePdf({
       ...baseInput,
-      trailerPhoto: "https://example.test/trailer.png",
-      productPhoto: "https://example.test/product.png",
+      trailerPhoto: "data:image/png;base64,dHJhaWxlcg==",
+      productPhoto: "data:image/png;base64,cHJvZHVjdA==",
     });
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
@@ -148,7 +154,10 @@ describe("buildEvidencePdfViewModel", () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
 
     await expect(
-      generateEvidencePdf({ ...baseInput, trailerPhoto: "https://example.test/unavailable.jpg" }),
+      generateEvidencePdf({
+        ...baseInput,
+        trailerPhoto: "data:image/jpeg;base64,dW5hdmFpbGFibGU=",
+      }),
     ).rejects.toThrow("Evidence photo download failed (503)");
   });
 

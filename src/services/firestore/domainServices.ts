@@ -566,16 +566,22 @@ export class ReceptionService extends BaseService<ReceptionDoc> {
   async saveEvidence(
     receptionId: string,
     evidencePhotos: {
-      trailer?: string;
-      product?: string;
-      documentation?: string;
-      purchaseOrder?: string;
-      supplierInvoice?: string;
+      trailer?: string | null;
+      product?: string | null;
+      documentation?: string | null;
+      purchaseOrder?: string | null;
+      supplierInvoice?: string | null;
     },
     operationId: string,
+    evidenceMetadata: Partial<
+      Pick<
+        ReceptionDoc,
+        "productName" | "supplierName" | "logisticsProvider" | "purchaseOrderNumber" | "palletCount"
+      >
+    > = {},
   ): Promise<void> {
     const save = httpsCallable(getFunctions(), "save_evidence");
-    await save({ receptionId, evidencePhotos, operationId });
+    await save({ receptionId, evidencePhotos, evidenceMetadata, operationId });
   }
 
   // Save final document (signed by encargado and entregador)
@@ -1056,19 +1062,29 @@ export class ShipmentService extends BaseService<ShipmentDoc> {
   async saveEvidence(
     shipmentId: string,
     evidencePhotos: Partial<{
-      loadedTrailer: string[];
-      trailerBox: string;
-      internalSeal: string;
-      externalSeal: string;
-      signedDocument: string;
-      invoice: string;
-      carrier: string;
+      loadedTrailer: string[] | null;
+      trailerBox: string | null;
+      internalSeal: string | null;
+      externalSeal: string | null;
+      signedDocument: string | null;
+      invoice: string | null;
+      carrier: string | null;
     }>,
     actorUserId: string,
     operationId: string,
+    options: {
+      clearEvidence?: boolean;
+      evidenceMetadata?: Partial<{ clientName: string; folio: string }>;
+    } = {},
   ): Promise<void> {
     const saveShipmentEvidence = httpsCallable(getFunctions(), "save_shipment_evidence");
-    await saveShipmentEvidence({ shipmentId, evidencePhotos, operationId });
+    await saveShipmentEvidence({
+      shipmentId,
+      evidencePhotos,
+      clearEvidence: options.clearEvidence ?? false,
+      evidenceMetadata: options.evidenceMetadata ?? {},
+      operationId,
+    });
   }
 
   // Complete shipment (step 3 - COMPLETED) with atomic stock reduction

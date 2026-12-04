@@ -21,7 +21,10 @@ WAREHOUSE_ALIASES = {
 # SUPER_ADMIN is a real Firestore membership role: firestore.rules grants it the
 # same authority as ADMIN, receptions.py already accepts it, and production
 # memberships carry it.
-ALLOWED_ROLES = {"OPERATOR", "SUPERVISOR", "AUDITOR", "ADMIN", "SUPER_ADMIN"}
+ALLOWED_ROLES = {
+    "OPERATOR", "SUPERVISOR", "AUDITOR", "ADMIN", "SUPER_ADMIN",
+    "AUXILIAR_ALMACENISTA", "ALMACENISTA", "GERENTE_ALMACEN",
+}
 
 # The evidence slots a shipment accepts. An incremental patch may carry any
 # subset of them, but never a slot outside this set.
@@ -46,7 +49,7 @@ def _shipment_evidence_prefix(warehouse_id: str, shipment_id: str) -> str:
     return f"organizations/{ORG_ID}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
 
 
-def _validate_shipment_evidence_patch(evidence: dict, shipment_id: str, warehouse_id: str) -> None:
+def _validate_shipment_evidence_patch(evidence: dict, shipment_id: str, warehouse_id: str, *, allow_removal: bool = False) -> None:
     """Validate an INCREMENTAL evidence patch.
 
     Only the slots present in the patch are validated: the shipment may still
@@ -62,6 +65,10 @@ def _validate_shipment_evidence_patch(evidence: dict, shipment_id: str, warehous
 
     prefix = _shipment_evidence_prefix(warehouse_id, shipment_id)
     for field, value in evidence.items():
+        if value is None:
+            if allow_removal:
+                continue
+            raise _error("Only administrators may remove shipment evidence")
         if field == "loadedTrailer":
             if (
                 not isinstance(value, list)
@@ -463,14 +470,24 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
     shipment_id = data.get("shipmentId")
     operation_id = data.get("operationId")
     evidence = data.get("evidencePhotos")
+    clear_evidence = data.get("clearEvidence", False)
+    metadata = data.get("evidenceMetadata", {})
     if not isinstance(shipment_id, str) or not shipment_id:
         raise https_fn.HttpsError("invalid-argument", "shipmentId is required")
     if not isinstance(operation_id, str) or not operation_id:
         raise https_fn.HttpsError("invalid-argument", "operationId is required")
     if len(operation_id) > 128:
         raise https_fn.HttpsError("invalid-argument", "operationId is too long")
-    if not isinstance(evidence, dict):
-        raise https_fn.HttpsError("invalid-argument", "evidencePhotos is required")
+    if not isinstance(evidence, dict) or not isinstance(clear_evidence, bool) or not isinstance(metadata, dict):
+        raise https_fn.HttpsError("invalid-argument", "shipment evidence payload is invalid")
+    if clear_evidence and evidence:
+        raise https_fn.HttpsError("invalid-argument", "clearEvidence cannot include an evidence patch")
+    if not clear_evidence and not evidence and not metadata:
+        raise https_fn.HttpsError("invalid-argument", "shipment evidence patch is empty")
+    if not set(metadata).issubset({"clientName", "folio"}):
+        raise https_fn.HttpsError("invalid-argument", "shipment evidence metadata is invalid")
+    if any(not isinstance(value, str) or not value.strip() or len(value) > 256 for value in metadata.values()):
+        raise https_fn.HttpsError("invalid-argument", "shipment evidence metadata is invalid")
 
     db = firestore.client()
     uid = req.auth.uid
@@ -504,9 +521,21 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
         if not _warehouse_allowed(member, warehouse_id):
             raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
 
+        stored_evidence = shipment.get("evidencePhotos")
+        stored_evidence = dict(stored_evidence) if isinstance(stored_evidence, dict) else {}
+        is_admin = member.get("role") in {"ADMIN", "SUPER_ADMIN"}
+        replaces_or_removes = clear_evidence or bool(metadata) or any(
+            value is None or field in stored_evidence for field, value in evidence.items()
+        )
+        if replaces_or_removes and not is_admin:
+            raise https_fn.HttpsError("permission-denied", "Only administrators may edit evidence")
+
         # Validate the INCREMENTAL patch: only the supplied slots are checked,
         # and every supplied path must live under the shipment's own warehouse.
-        _validate_shipment_evidence_patch(evidence, shipment_id, warehouse_id)
+        if evidence:
+            _validate_shipment_evidence_patch(
+                evidence, shipment_id, warehouse_id, allow_removal=is_admin
+            )
 
         previous = read_document(transaction, operation_ref)
         if previous is not None and previous.exists:
@@ -515,14 +544,21 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
                 return {"shipmentId": shipment_id, "idempotent": True}
             raise _error("Shipment evidence already has another operation")
 
-        # MERGE the patch over the evidence already stored. A supplied slot
-        # REPLACES the stored value; `loadedTrailer` is replaced by the list the
-        # client sends, never appended to.
-        stored_evidence = shipment.get("evidencePhotos")
-        merged_evidence = dict(stored_evidence) if isinstance(stored_evidence, dict) else {}
-        merged_evidence.update(evidence)
+        # Operators can populate missing slots once; corrections and deletion
+        # are restricted above. Clear only evidence metadata, never the shipment.
+        if clear_evidence:
+            merged_evidence = {}
+        else:
+            merged_evidence = dict(stored_evidence)
+            for field, value in evidence.items():
+                if value is None:
+                    merged_evidence.pop(field, None)
+                else:
+                    merged_evidence[field] = value
 
-        transaction.update(shipment_ref, {"evidencePhotos": merged_evidence, "updatedAt": firestore.SERVER_TIMESTAMP})
+        updates = {"evidencePhotos": merged_evidence, "updatedAt": firestore.SERVER_TIMESTAMP}
+        updates.update(metadata)
+        transaction.update(shipment_ref, updates)
         audit_ref = db.collection(f"organizations/{ORG_ID}/audit_events").document()
         transaction.set(audit_ref, {"organizationId": ORG_ID, "warehouseId": warehouse_id,
             "entityType": "shipment", "entityId": shipment_id, "action": "SAVE_EVIDENCE",

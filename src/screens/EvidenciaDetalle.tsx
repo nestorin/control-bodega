@@ -394,7 +394,9 @@ export default function EvidenciaDetalle() {
       if (draft.receptionId) {
         const base = `organizations/org_exepa_001/warehouses/${draft.warehouse}/receptions/${draft.receptionId}/evidence`;
         const patch: { trailer?: string; product?: string } = {};
-        for (const [slot, file] of Object.entries(pendingFiles) as Array<["trailer" | "product", File]>) {
+        for (const [slot, file] of Object.entries(pendingFiles) as Array<
+          ["trailer" | "product", File]
+        >) {
           const path = `${base}/${slot}.${evidenceExtension(file)}`;
           await uploadBytes(ref(storage, path), file, { contentType: file.type });
           patch[slot] = path;
@@ -436,12 +438,16 @@ export default function EvidenciaDetalle() {
         const patch: { trailerBox?: string; externalSeal?: string } = {};
         if (pendingFiles.trailer) {
           const path = `${base}/trailer-box.${evidenceExtension(pendingFiles.trailer)}`;
-          await uploadBytes(ref(storage, path), pendingFiles.trailer, { contentType: pendingFiles.trailer.type });
+          await uploadBytes(ref(storage, path), pendingFiles.trailer, {
+            contentType: pendingFiles.trailer.type,
+          });
           patch.trailerBox = path;
         }
         if (pendingFiles.product) {
           const path = `${base}/external-seal.${evidenceExtension(pendingFiles.product)}`;
-          await uploadBytes(ref(storage, path), pendingFiles.product, { contentType: pendingFiles.product.type });
+          await uploadBytes(ref(storage, path), pendingFiles.product, {
+            contentType: pendingFiles.product.type,
+          });
           patch.externalSeal = path;
         }
         // 1) Persistir fotos en Storage vía saveEvidence
@@ -490,20 +496,30 @@ export default function EvidenciaDetalle() {
     setSaveError(null);
     const services = createFirestoreServices(db, "org_exepa_001");
     const paths = Array.from(
-      new Set([
-        ...(draft.evidenceImages ?? []),
-        draft.documento,
-        draft.purchaseOrderPhoto,
-        draft.supplierInvoicePhoto,
-        draft.fotoTrailer,
-        draft.fotoProducto,
-      ].filter((path): path is string => typeof path === "string" && path.startsWith("organizations/"))),
+      new Set(
+        [
+          ...(draft.evidenceImages ?? []),
+          draft.documento,
+          draft.purchaseOrderPhoto,
+          draft.supplierInvoicePhoto,
+          draft.fotoTrailer,
+          draft.fotoProducto,
+        ].filter(
+          (path): path is string => typeof path === "string" && path.startsWith("organizations/"),
+        ),
+      ),
     );
     try {
       if (draft.receptionId) {
         await services.receptions.saveEvidence(
           draft.receptionId,
-          { trailer: null, product: null, documentation: null, purchaseOrder: null, supplierInvoice: null },
+          {
+            trailer: null,
+            product: null,
+            documentation: null,
+            purchaseOrder: null,
+            supplierInvoice: null,
+          },
           operationId("delete-reception-evidence"),
         );
       } else if (draft.shipmentId) {
@@ -519,7 +535,9 @@ export default function EvidenciaDetalle() {
       // cleanup is explicit: a failure is reported rather than silently hidden.
       if (storage) {
         const storageRef = storage as import("firebase/storage").FirebaseStorage;
-        await Promise.all(paths.map((path) => deleteObject(resolveEvidenceStorageReference(storageRef, path))));
+        await Promise.all(
+          paths.map((path) => deleteObject(resolveEvidenceStorageReference(storageRef, path))),
+        );
       }
       ctxSetSelectedEvidencia(null);
       navigate("evidencias");
@@ -746,7 +764,11 @@ export default function EvidenciaDetalle() {
 
       {/* Right column */}
       <div className="flex-1 min-w-0 flex flex-col gap-4 lg:gap-[14px]">
-        {saveError && <p className="rounded-lg bg-[#fce9e7] px-3 py-2 text-sm text-[#c54b45]" role="alert">{saveError}</p>}
+        {saveError && (
+          <p className="rounded-lg bg-[#fce9e7] px-3 py-2 text-sm text-[#c54b45]" role="alert">
+            {saveError}
+          </p>
+        )}
         {/* Header card */}
         <div className="bg-white shadow-[0px_8px_12px_rgba(22,52,63,0.08)] flex flex-col gap-3 items-start p-4 lg:p-5 rounded-[20px] w-full">
           <div className="flex flex-col lg:flex-row lg:items-start lg:justify-between w-full gap-3">
@@ -774,7 +796,11 @@ export default function EvidenciaDetalle() {
               {editing ? (
                 <>
                   <button
-                    onClick={() => { setEditing(false); setPendingFiles({}); setDraft(ev ?? null); }}
+                    onClick={() => {
+                      setEditing(false);
+                      setPendingFiles({});
+                      setDraft(ev ?? null);
+                    }}
                     disabled={saving}
                     className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors touch-target"
                   >
@@ -818,33 +844,35 @@ export default function EvidenciaDetalle() {
                 </>
               ) : (
                 <>
-                  {canManageEvidence && <button
-                    onClick={() => setEditing(true)}
-                    className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors touch-target"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="#172126"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                  {canManageEvidence && (
+                    <button
+                      onClick={() => setEditing(true)}
+                      className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors touch-target"
                     >
-                      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                      <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                    </svg>
-                    <span
-                      className="text-[12px] lg:text-[13px] font-bold text-[#172126] whitespace-nowrap"
-                      style={{
-                        fontFamily: "'Inter', sans-serif",
-                        fontWeight: 700,
-                      }}
-                    >
-                      Editar
-                    </span>
-                  </button>}
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="#172126"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                      </svg>
+                      <span
+                        className="text-[12px] lg:text-[13px] font-bold text-[#172126] whitespace-nowrap"
+                        style={{
+                          fontFamily: "'Inter', sans-serif",
+                          fontWeight: 700,
+                        }}
+                      >
+                        Editar
+                      </span>
+                    </button>
+                  )}
                   <button
                     onClick={() => window.print()}
                     className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors touch-target"
@@ -861,35 +889,37 @@ export default function EvidenciaDetalle() {
                       Descargar PDF
                     </span>
                   </button>
-                  {canManageEvidence && <button
-                    onClick={() => setShowDeleteConfirm(true)}
-                    className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#fce9e7] bg-[#fce9e7] hover:bg-[#f9d8d5] transition-colors touch-target"
-                  >
-                    <svg
-                      width="13"
-                      height="13"
-                      viewBox="0 0 24 24"
-                      fill="none"
-                      stroke="#c54b45"
-                      strokeWidth="2"
-                      strokeLinecap="round"
-                      strokeLinejoin="round"
+                  {canManageEvidence && (
+                    <button
+                      onClick={() => setShowDeleteConfirm(true)}
+                      className="flex items-center gap-2 h-9 lg:h-10 px-3 lg:px-4 rounded-[10px] border border-[#fce9e7] bg-[#fce9e7] hover:bg-[#f9d8d5] transition-colors touch-target"
                     >
-                      <polyline points="3 6 5 6 21 6" />
-                      <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
-                      <path d="M10 11v6M14 11v6" />
-                      <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
-                    </svg>
-                    <span
-                      className="text-[12px] lg:text-[13px] font-bold text-[#c54b45] whitespace-nowrap"
-                      style={{
-                        fontFamily: "'Inter', sans-serif",
-                        fontWeight: 700,
-                      }}
-                    >
-                      Borrar
-                    </span>
-                  </button>}
+                      <svg
+                        width="13"
+                        height="13"
+                        viewBox="0 0 24 24"
+                        fill="none"
+                        stroke="#c54b45"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      >
+                        <polyline points="3 6 5 6 21 6" />
+                        <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                        <path d="M10 11v6M14 11v6" />
+                        <path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
+                      </svg>
+                      <span
+                        className="text-[12px] lg:text-[13px] font-bold text-[#c54b45] whitespace-nowrap"
+                        style={{
+                          fontFamily: "'Inter', sans-serif",
+                          fontWeight: 700,
+                        }}
+                      >
+                        Borrar
+                      </span>
+                    </button>
+                  )}
                 </>
               )}
             </div>

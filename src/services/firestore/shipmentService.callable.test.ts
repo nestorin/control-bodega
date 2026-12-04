@@ -46,6 +46,8 @@ describe("Shipment write services", () => {
     expect(callable).toHaveBeenCalledWith({
       shipmentId: SHIPMENT_ID,
       evidencePhotos: { invoice: INVOICE_PATH },
+      clearEvidence: false,
+      evidenceMetadata: {},
       operationId: "op-evidence-1",
     });
   });
@@ -64,11 +66,15 @@ describe("Shipment write services", () => {
     const payload = callable.mock.calls[0]?.[0] as {
       shipmentId: string;
       evidencePhotos: Record<string, unknown>;
+      clearEvidence: boolean;
+      evidenceMetadata: Record<string, unknown>;
       operationId: string;
     };
     expect(payload.shipmentId).toBe(SHIPMENT_ID);
     expect(payload.operationId).toBe("op-evidence-2");
     expect(payload.evidencePhotos).toEqual({ invoice: INVOICE_PATH });
     expect(Object.keys(payload.evidencePhotos)).toEqual(["invoice"]);
+    expect(payload.clearEvidence).toBe(false);
+    expect(payload.evidenceMetadata).toEqual({});
   });
 });

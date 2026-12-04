@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
   schedule:
     # Weekly contract test against production
-    - cron: '0 3 * * 1'
+    - cron: "0 3 * * 1"
 
 permissions:
   contents: read
@@ -159,8 +159,8 @@ jobs:
       - name: Setup Python
         uses: actions/setup-python@v5
         with:
-          python-version: '3.11'
-          cache: 'pip'
+          python-version: "3.11"
+          cache: "pip"
 
       - name: Generate OpenAPI spec
         run: python3 scripts/generate_openapi.py > openapi.json
@@ -427,7 +427,7 @@ jobs:
       - name: Run E2E against Preview
         env:
           PLAYWRIGHT_BASE_URL: https://pr-${{ github.event.number }}--${{ env.FIREBASE_PROJECT }}.web.app
-          VITE_USE_MOCK_AUTH: 'true'
+          VITE_USE_MOCK_AUTH: "true"
         run: pnpm test:e2e
 
   # ============================================================
@@ -518,7 +518,7 @@ jobs:
       - name: Run E2E against main-preview
         env:
           PLAYWRIGHT_BASE_URL: https://main-preview--${{ env.FIREBASE_PROJECT }}.web.app
-          VITE_USE_MOCK_AUTH: 'true'
+          VITE_USE_MOCK_AUTH: "true"
         run: pnpm test:e2e
 
   # ============================================================
@@ -679,12 +679,12 @@ jobs:
       - name: Post-deploy smoke test
         run: |
           echo "🔍 Running post-deploy smoke tests..."
-          
+
           # Test 1: Health endpoint
           curl -sf "https://us-central1-${{ env.FIREBASE_PROJECT }}.cloudfunctions.net/health" > /dev/null \
             && echo "✅ Health endpoint OK" \
             || (echo "❌ Health endpoint FAILED" && exit 1)
-          
+
           # Test 2: Critical callable (create_reception) - valida que responde
           curl -sf -X POST "https://us-central1-${{ env.FIREBASE_PROJECT }}.cloudfunctions.net/create_reception" \
             -H "Content-Type: application/json" \

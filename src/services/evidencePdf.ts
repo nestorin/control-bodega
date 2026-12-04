@@ -108,47 +108,63 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
   );
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   const width = pdf.internal.pageSize.getWidth();
-  const margin = 16;
+  const height = pdf.internal.pageSize.getHeight();
+  const margin = 14;
   const contentWidth = width - margin * 2;
   let y = 18;
-  const primary: [number, number, number] = [22, 52, 63];
+  const primary: [number, number, number] = [22, 51, 63];
   const muted: [number, number, number] = [96, 112, 120];
-
+  const navy: [number, number, number] = [22, 51, 63];
+  const mustard: [number, number, number] = [242, 183, 73];
+  const bottom = height - 19;
+  const newPage = () => {
+    pdf.addPage();
+    y = 18;
+  };
+  const ensureSpace = (needed: number) => {
+    if (y + needed > bottom) newPage();
+  };
+  const section = (title: string) => {
+    ensureSpace(12);
+    pdf.setFillColor(...navy);
+    pdf.rect(margin, y - 5, contentWidth, 9, "F");
+    pdf.setFont("helvetica", "bold");
+    pdf.setFontSize(9);
+    pdf.setTextColor(255, 255, 255);
+    pdf.text(title.toUpperCase(), margin + 3, y + 1);
+    y += 10;
+  };
+  pdf.setFillColor(...mustard);
+  pdf.rect(0, 0, width, 35, "F");
+  pdf.setTextColor(...navy);
   pdf.setFont("helvetica", "bold");
   pdf.setFontSize(19);
-  pdf.setTextColor(...primary);
   pdf.text(
     view.operationType === "shipment" ? "EVIDENCIA DE EMBARQUE" : "EVIDENCIA DE RECEPCIÓN",
     margin,
-    y,
+    17,
   );
-  y += 9;
-  pdf.setFontSize(13);
-  pdf.text("BODEGA Exapa", margin, y);
-  y += 9;
+  pdf.setFontSize(10);
+  pdf.text("BODEGA Exapa", margin, 25);
   pdf.setFont("helvetica", "normal");
-  pdf.setFontSize(9);
-  pdf.setTextColor(...muted);
-  pdf.text("ID: " + view.evidenceId, margin, y);
-  pdf.text("ID de recepción: " + view.receptionId, margin + contentWidth * 0.5, y);
-  y += 6;
-  pdf.text("Fecha: " + (view.date || "Sin dato"), margin, y);
-  y += 10;
-
-  // INFORMACIÓN DE LA MERCANCÍA - inline format matching user's PDF
+  pdf.setFontSize(8);
   pdf.setFont("helvetica", "bold");
-  pdf.setFontSize(11);
-  pdf.setTextColor(...primary);
-  pdf.text("INFORMACIÓN DE LA MERCANCÍA", margin, y);
-  y += 7;
   pdf.setFontSize(9);
+  pdf.text(`ID: ${view.evidenceId}`, margin, 44);
+  pdf.setFont("helvetica", "normal");
+  pdf.setFontSize(8);
+  pdf.text(`Fecha: ${view.date || "Sin dato"}`, margin, 53);
+  pdf.text(`Recepción: ${view.receptionId}`, margin, 59);
+  y = 73;
 
-  // Build inline info string: **Ítem:** X **Proveedor:** Y **Proveedor logístico:** Z **Orden de compra:** A **Lote:** B **Tarimas recibidas:** C **Caducidad:** D
+  section("Información de la mercancía");
   const infoParts: Array<[string, string]> = [
     ["Ítem", view.item],
     ["Proveedor", view.supplier],
     ["Proveedor logístico", view.logisticsProvider],
     ["Orden de compra", view.purchaseOrderNumber],
+    ["Bodega", view.warehouse],
+    ["Responsable", view.responsible],
     [
       "Lote",
       view.palletRows.length > 0 ? view.palletRows[0].lot : view.invoiceReference || "Sin dato",
@@ -156,32 +172,31 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
     ["Tarimas recibidas", String(view.receivedPalletCount) + " tarimas"],
     ["Caducidad", view.palletRows.length > 0 ? view.palletRows[0].expiry : "Sin dato"],
   ];
-
-  let infoText = "";
-  for (const [label, value] of infoParts) {
-    infoText += "**" + label + ":** " + (value || "Sin dato") + "  ";
+  const rowHeight = 8;
+  for (const [label, rawValue] of infoParts) {
+    ensureSpace(rowHeight);
+    const value = rawValue || "Sin dato";
+    pdf.setFillColor(246, 247, 249);
+    pdf.rect(margin, y - 5, contentWidth, rowHeight, "F");
+    pdf.setFontSize(8);
+    pdf.setFont("helvetica", "bold");
+    pdf.setTextColor(...muted);
+    pdf.text(label, margin + 3, y);
+    pdf.setFont("helvetica", "normal");
+    pdf.setTextColor(...primary);
+    const lines = pdf.splitTextToSize(value, contentWidth * 0.57);
+    pdf.text(lines[0] || "Sin dato", margin + contentWidth * 0.42, y);
+    y += rowHeight;
   }
-
-  // Render inline info with bold labels
-  const infoLines = pdf.splitTextToSize(infoText, contentWidth);
-  pdf.setFont("helvetica", "normal");
-  pdf.setTextColor(...primary);
-  for (const line of infoLines) {
-    pdf.text(line, margin, y);
-    y += 5;
-  }
-  y += 5;
-
-  // DETALLE POR TARIMA
-  pdf.setFont("helvetica", "bold");
-  pdf.text("DETALLE POR TARIMA", margin, y);
-  y += 6;
-  pdf.setFontSize(8);
-  pdf.setTextColor(...muted);
-  pdf.text("Tarima", margin, y);
-  pdf.text("Lote", margin + 35, y);
-  pdf.text("Caducidad", margin + 100, y);
   y += 4;
+  section("Detalle por tarima");
+  pdf.setFontSize(8);
+  pdf.setFont("helvetica", "bold");
+  pdf.setTextColor(...muted);
+  pdf.text("Tarima", margin + 2, y);
+  pdf.text("Lote", margin + 38, y);
+  pdf.text("Caducidad", margin + 125, y);
+  y += 5;
   pdf.setDrawColor(220, 228, 231);
   pdf.line(margin, y, width - margin, y);
   y += 5;
@@ -191,27 +206,16 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
     ? view.palletRows
     : [{ pallet: "Sin detalle", lot: "Sin dato", expiry: "Sin dato" }];
   for (const row of palletRows) {
-    if (y > 250) {
-      pdf.addPage();
-      y = 18;
-    }
-    pdf.text(row.pallet, margin, y);
-    pdf.text(row.lot, margin + 35, y);
-    pdf.text(row.expiry, margin + 100, y);
-    y += 5;
+    ensureSpace(7);
+    pdf.text(row.pallet, margin + 2, y);
+    pdf.text(row.lot, margin + 38, y, { maxWidth: 83 });
+    pdf.text(row.expiry, margin + 125, y);
+    y += 6;
   }
-  y += 8;
-
-  // FOTOS DE EVIDENCIA
-  pdf.setFont("helvetica", "bold");
-  pdf.setFontSize(11);
-  pdf.text("FOTOS DE EVIDENCIA", margin, y);
-  y += 7;
+  y += 4;
+  section("Fotos de evidencia");
   for (const photo of photoEntries) {
-    if (y > 245) {
-      pdf.addPage();
-      y = 18;
-    }
+    ensureSpace(photo.kind === "image" ? 66 : 18);
     pdf.setFontSize(9);
     pdf.setTextColor(...primary);
     pdf.text(photo.label, margin, y);
@@ -239,10 +243,7 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
     y += 6;
   }
   for (const missing of missingPhotos) {
-    if (y > 270) {
-      pdf.addPage();
-      y = 18;
-    }
+    ensureSpace(8);
     pdf.setFont("helvetica", "italic");
     pdf.setFontSize(8);
     pdf.setTextColor(...muted);
@@ -252,7 +253,10 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
   const pageCount = pdf.getNumberOfPages();
   for (let page = 1; page <= pageCount; page += 1) {
     pdf.setPage(page);
-    pdf.setFont("helvetica", "italic");
+    pdf.setDrawColor(...mustard);
+    pdf.setLineWidth(1.3);
+    pdf.line(margin, height - 14, width - margin, height - 14);
+    pdf.setFont("helvetica", "normal");
     pdf.setFontSize(7);
     pdf.setTextColor(...muted);
     pdf.text("Generado desde TarimaQR - BODEGA Exapa", margin, 286);

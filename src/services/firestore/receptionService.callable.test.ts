@@ -62,6 +62,7 @@ describe("Reception write services", () => {
     expect(callable).toHaveBeenCalledWith({
       receptionId: "reception-op-1",
       evidencePhotos: { trailer: "data:image/jpeg;base64,abc" },
+      evidenceMetadata: {},
       operationId: "op-evidence-1",
     });
   });

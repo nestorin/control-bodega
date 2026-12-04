@@ -3196,7 +3196,8 @@ export default function Embarques({
               <line x1="12" y1="8" x2="12" y2="12" />
               <line x1="12" y1="16" x2="12.01" y2="16" />
             </svg>
-            Embarques está usando datos locales. Contactá a un administrador para activar Firestore en producción.
+            Embarques está usando datos locales. Contactá a un administrador para activar Firestore
+            en producción.
           </div>
         )}
 

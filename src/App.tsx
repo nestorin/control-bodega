@@ -1092,7 +1092,9 @@ function AppLayout() {
                 className="text-[#b9c9cf] text-[10px] truncate"
                 style={{ fontFamily: "'Inter', sans-serif", fontWeight: 400 }}
               >
-                {getWarehouseName((workingWarehouseId || primaryWarehouseId || profile?.warehouseId) ?? undefined) ?? "Sin almacén"}
+                {getWarehouseName(
+                  (workingWarehouseId || primaryWarehouseId || profile?.warehouseId) ?? undefined,
+                ) ?? "Sin almacén"}
               </p>
             </div>
           </div>

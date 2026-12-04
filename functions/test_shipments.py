@@ -253,7 +253,7 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
                 "userId": "operator-1",
                 "organizationId": org_id,
                 "status": "ACTIVE",
-                "role": "OPERATOR",
+                "role": role,
                 "warehouseId": warehouse_id,
             }),
             f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
@@ -623,7 +623,9 @@ class ShipmentSuperAdminMembershipTests(unittest.TestCase):
 class ShipmentEvidencePatchTests(unittest.TestCase):
     """The evidence callable accepts an INCREMENTAL patch, not a full set."""
 
-    def _save_evidence(self, evidence, stored_evidence=None, warehouse_id="wh_tehuacan_2"):
+    def _save_evidence(
+        self, evidence, stored_evidence=None, warehouse_id="wh_tehuacan_2", role="OPERATOR", clear_evidence=False
+    ):
         org_id = shipments.ORG_ID
         shipment_id = "shipment-evidence-1"
         operation_id = "shipment-evidence-operation-1"
@@ -649,6 +651,7 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
                 "shipmentId": shipment_id,
                 "operationId": operation_id,
                 "evidencePhotos": evidence,
+                "clearEvidence": clear_evidence,
             },
         )
 
@@ -687,6 +690,32 @@ class ShipmentEvidencePatchTests(unittest.TestCase):
             },
         )
         self.assertIs(updates[shipment_path]["updatedAt"], firestore.SERVER_TIMESTAMP)
+
+    def test_operator_cannot_replace_existing_evidence(self):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-evidence-1"
+        warehouse_id = "wh_tehuacan_2"
+        prefix = f"organizations/{org_id}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._save_evidence(
+                {"invoice": prefix + "invoice.png"},
+                stored_evidence={"invoice": prefix + "invoice.jpg"},
+            )
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+
+    def test_admin_can_clear_evidence_without_deleting_shipment(self):
+        stored = _shipment_evidence(shipments.ORG_ID, "wh_tehuacan_2", "shipment-evidence-1")
+        result, transaction, org_id, shipment_id, _ = self._save_evidence(
+            {}, stored_evidence=stored, role="ADMIN", clear_evidence=True
+        )
+
+        self.assertFalse(result["idempotent"])
+        updates = {write[0].path: write[1] for write in transaction.updates}
+        self.assertEqual(
+            updates[f"organizations/{org_id}/shipments/{shipment_id}"]["evidencePhotos"], {}
+        )
 
     def test_an_unknown_evidence_slot_is_rejected(self):
         with self.assertRaises(https_fn.HttpsError) as raised:

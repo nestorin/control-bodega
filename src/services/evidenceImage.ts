@@ -1,3 +1,5 @@
+import { loadEvidenceBlob } from "./evidenceStorage";
+
 /**
  * Evidence files are not always pictures: a shipment invoice or a signed
  * document can be the ORIGINAL PDF the operator uploaded.
@@ -86,24 +88,15 @@ export async function rasterizePdfFirstPage(blob: Blob): Promise<string | null> 
  *   rendered. A PDF entry NEVER breaks the report.
  */
 export async function loadEvidenceEntry(url: string, label: string): Promise<EvidenceEntry> {
-  let response: Response;
+  let blob: Blob;
   try {
-    response = await fetch(url);
+    blob = await loadEvidenceBlob(url);
   } catch (error) {
     if (isPdfUrl(url)) return { kind: "text", text: evidenceFallbackText(label, url) };
     throw error;
   }
 
-  const responseType = response.headers?.get?.("content-type") ?? null;
-  if (!response.ok) {
-    if (isPdfUrl(url) || isPdfContentType(responseType)) {
-      return { kind: "text", text: evidenceFallbackText(label, url) };
-    }
-    throw new Error("Evidence photo download failed (" + response.status + ")");
-  }
-
-  const blob = await response.blob();
-  if (isPdfContentType(blob.type) || isPdfContentType(responseType) || isPdfUrl(url)) {
+  if (isPdfContentType(blob.type) || isPdfUrl(url)) {
     const raster = await rasterizePdfFirstPage(blob);
     if (raster) return { kind: "image", data: raster, format: "PNG" };
     return { kind: "text", text: evidenceFallbackText(label, url) };

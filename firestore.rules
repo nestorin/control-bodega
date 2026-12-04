@@ -677,7 +677,7 @@ service cloud.firestore {
            (resource.data.status == 'IN_PROGRESS' && request.resource.data.status == 'IN_PROGRESS' &&
             hasOnlyChanged([
               'folio', 'cliente', 'lines', 'tarimasEscaneadas',
-              'evidencePhotos', 'paso', 'fechaProgramada', 'updatedAt'
+              'paso', 'fechaProgramada', 'updatedAt'
             ])));
         allow delete: if isOrgAdmin(orgId);
       }
