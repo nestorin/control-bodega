@@ -6,9 +6,9 @@ service firebase.storage {
     // branch. Re-fetching it through nested helpers can exhaust the Storage
     // rules expression budget before a valid upload is evaluated.
     function membership(orgId) {
-      if (request.auth == null) return null;
-      let doc = firestore.get(/databases/(default)/documents/organizations/$(orgId)/users/$(request.auth.uid));
-      return doc == null ? null : doc.data;
+      return request.auth == null ? null :
+        (firestore.get(/databases/(default)/documents/organizations/$(orgId)/users/$(request.auth.uid)) == null ? null :
+          firestore.get(/databases/(default)/documents/organizations/$(orgId)/users/$(request.auth.uid)).data);
     }
 
     function hasActiveMembership(member, orgId) {
@@ -63,28 +63,30 @@ service firebase.storage {
     // that so the `in` operator never evaluates on null.
     function receptionEvidenceSlotIsMissing(orgId, receptionId, fileName) {
       let reception = firestore.get(/databases/(default)/documents/organizations/$(orgId)/receptions/$(receptionId));
-      if (reception == null || reception.data == null) return false;
-      let photosMap = ('evidencePhotos' in reception.data && reception.data.evidencePhotos is map)
-        ? reception.data.evidencePhotos : {};
-      return (fileName.matches('^trailer\\.') && !('trailer' in photosMap)) ||
+      let photosMap = (reception != null && reception.data != null && 'evidencePhotos' in reception.data &&
+        reception.data.evidencePhotos is map) ? reception.data.evidencePhotos : {};
+      return (reception != null && reception.data != null) && (
+        (fileName.matches('^trailer\\.') && !('trailer' in photosMap)) ||
         (fileName.matches('^product\\.') && !('product' in photosMap)) ||
         (fileName.matches('^documentation\\.') && !('documentation' in photosMap)) ||
         (fileName.matches('^purchase-order\\.') && !('purchaseOrder' in photosMap)) ||
         (fileName.matches('^supplier-invoice\\.') && !('supplierInvoice' in photosMap)) ||
-        (fileName.matches('^invoice-preview\\.') && !('invoicePreviewPath' in reception.data));
+        (fileName.matches('^invoice-preview\\.') && !('invoicePreviewPath' in reception.data))
+      );
     }
 
     function shipmentEvidenceSlotIsMissing(orgId, shipmentId, fileName) {
       let shipment = firestore.get(/databases/(default)/documents/organizations/$(orgId)/shipments/$(shipmentId));
-      if (shipment == null || shipment.data == null) return false;
-      let photosMap = ('evidencePhotos' in shipment.data && shipment.data.evidencePhotos is map)
-        ? shipment.data.evidencePhotos : {};
-      return (fileName.matches('^loaded-[A-Za-z0-9-]+\\.') && !('loadedTrailer' in photosMap)) ||
+      let photosMap = (shipment != null && shipment.data != null && 'evidencePhotos' in shipment.data &&
+        shipment.data.evidencePhotos is map) ? shipment.data.evidencePhotos : {};
+      return (shipment != null && shipment.data != null) && (
+        (fileName.matches('^loaded-[A-Za-z0-9-]+\\.') && !('loadedTrailer' in photosMap)) ||
         (fileName.matches('^trailer-box\\.') && !('trailerBox' in photosMap)) ||
         (fileName.matches('^internal-seal\\.') && !('internalSeal' in photosMap)) ||
         (fileName.matches('^external-seal\\.') && !('externalSeal' in photosMap)) ||
         (fileName.matches('^signed-document\\.') && !('signedDocument' in photosMap)) ||
-        (fileName.matches('^invoice\\.') && !('invoice' in photosMap));
+        (fileName.matches('^invoice\\.') && !('invoice' in photosMap))
+      );
     }
 
     function validEvidenceUpload() {
