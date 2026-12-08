@@ -1319,8 +1319,7 @@ function Paso2({
   useEffect(() => () => stopScanning(), [stopScanning]);
 
   const tarimasTotales = totalTarimas(embarque.productos);
-  const showCerrar =
-    tarimasTotales > 0 && embarque.tarimasEscaneadas.length >= tarimasTotales;
+  const showCerrar = tarimasTotales > 0 && embarque.tarimasEscaneadas.length >= tarimasTotales;
 
   /**
    * Resolve the scanned code to the pallet document that owns it.
