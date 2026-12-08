@@ -32,10 +32,7 @@ import { getSelectedOcrOrder } from "@/services/domain/ocrMapper";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
 import { useCatalogos } from "@/hooks/useCatalogos";
 import { useUIContext } from "@/context";
-import {
-  AutocompleteProducto,
-  ReceptionProductCard,
-} from "./ProgramacionRecepcion";
+import { AutocompleteProducto, ReceptionProductCard } from "./ProgramacionRecepcion";
 
 const assetPathPrefix = "/assets";
 const imgFileUp = `${assetPathPrefix}/928ba.svg`;
@@ -352,7 +349,7 @@ function NuevaRecepcionStep1Form({
   function actualizarProductoManual(
     index: number,
     field: string,
-    value: string | number | boolean
+    value: string | number | boolean,
   ) {
     setProductosManuales((prev) => {
       const updated = [...prev];
@@ -1026,7 +1023,16 @@ function NuevaRecepcionStep1Form({
                     className="bg-[#16343f] text-white text-[11px] font-bold px-3 py-1 rounded-[8px] touch-target flex items-center gap-1"
                     style={{ fontFamily: "'Inter', sans-serif" }}
                   >
-                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                    <svg
+                      width="13"
+                      height="13"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    >
                       <line x1="12" y1="5" x2="12" y2="19" />
                       <line x1="5" y1="12" x2="19" y2="12" />
                     </svg>
@@ -1058,10 +1064,16 @@ function NuevaRecepcionStep1Form({
                           actualizarProductoManual(i, "unidad", producto.unidad || "cajas");
                           // Buscar conversión para este producto
                           const conversion = conversionProps.find(
-                            (c) => c.producto.trim().toUpperCase() === producto.nombre.trim().toUpperCase(),
+                            (c) =>
+                              c.producto.trim().toUpperCase() ===
+                              producto.nombre.trim().toUpperCase(),
                           );
                           if (conversion) {
-                            actualizarProductoManual(i, "cajasPorTarima", conversion.cajasPorTarima);
+                            actualizarProductoManual(
+                              i,
+                              "cajasPorTarima",
+                              conversion.cajasPorTarima,
+                            );
                             actualizarProductoManual(i, "conversionMatch", true);
                           } else {
                             actualizarProductoManual(i, "conversionMatch", false);
@@ -1084,7 +1096,13 @@ function NuevaRecepcionStep1Form({
                               type="number"
                               value={p.cantidad}
                               onFocus={(e) => e.target.select()}
-                              onChange={(e) => actualizarProductoManual(i, "cantidad", parseInt(e.target.value) || 0)}
+                              onChange={(e) =>
+                                actualizarProductoManual(
+                                  i,
+                                  "cantidad",
+                                  parseInt(e.target.value) || 0,
+                                )
+                              }
                               className="bg-white border border-[#dce4e7] h-11 px-3 rounded-lg w-full text-[#172126] text-[13px] outline-none focus:border-[#3276a8]"
                               style={{ fontFamily: "'Inter', sans-serif" }}
                               inputMode="numeric"
@@ -1104,7 +1122,13 @@ function NuevaRecepcionStep1Form({
                               type="number"
                               value={p.cajasPorTarima}
                               onFocus={(e) => e.target.select()}
-                              onChange={(e) => actualizarProductoManual(i, "cajasPorTarima", parseInt(e.target.value) || 0)}
+                              onChange={(e) =>
+                                actualizarProductoManual(
+                                  i,
+                                  "cajasPorTarima",
+                                  parseInt(e.target.value) || 0,
+                                )
+                              }
                               className="bg-white border border-[#dce4e7] h-11 px-3 rounded-lg w-full text-[#172126] text-[13px] outline-none focus:border-[#3276a8]"
                               style={{ fontFamily: "'Inter', sans-serif" }}
                               inputMode="numeric"
@@ -1158,14 +1182,21 @@ function NuevaRecepcionStep1Form({
 
                 {productosManuales.length > 0 && (
                   <div className="mt-3 bg-[#e7f0f2] border border-[#b6d4e7] rounded-[10px] p-3">
-                    <p className="font-bold text-[#16343f] text-[12px]" style={{ fontFamily: "'Inter', sans-serif" }}>
-                      Total tarimas estimadas:{' '}
+                    <p
+                      className="font-bold text-[#16343f] text-[12px]"
+                      style={{ fontFamily: "'Inter', sans-serif" }}
+                    >
+                      Total tarimas estimadas:{" "}
                       {productosManuales
                         .filter((p) => p.cajasPorTarima > 0 && p.cantidad > 0)
                         .reduce((a, p) => a + Math.ceil(p.cantidad / p.cajasPorTarima), 0)}
                     </p>
-                    <p className="text-[#607078] text-[11px] mt-1" style={{ fontFamily: "'Inter', sans-serif" }}>
-                      Las tarimas se calcularán automáticamente al continuar según las conversiones de cada producto.
+                    <p
+                      className="text-[#607078] text-[11px] mt-1"
+                      style={{ fontFamily: "'Inter', sans-serif" }}
+                    >
+                      Las tarimas se calcularán automáticamente al continuar según las conversiones
+                      de cada producto.
                     </p>
                   </div>
                 )}
