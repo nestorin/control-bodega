@@ -738,7 +738,7 @@ export function Paso1({
 }: {
   embarque: Embarque;
   onChange: (e: Embarque) => void;
-  onNext: () => void;
+  onNext: (updated: Embarque) => void;
   catalogoProductos: CatalogoProducto[];
   catalogoConversiones: EmbarqueConversion[];
   conversionSource: "loading" | "firestore" | "fallback";
@@ -1254,8 +1254,7 @@ export function Paso1({
                     : p;
                 }),
               };
-              onChange(withTarimas);
-              onNext();
+              onNext(withTarimas);
             }}
             disabled={!canContinue}
           >
@@ -2852,10 +2851,10 @@ export default function Embarques({
     await updateActive({ ...current, evidencePhotos });
   }
 
-  function goNextPaso() {
-    if (!activeEmbarque) return;
-    const nextPaso = (activeEmbarque.paso + 1) as Paso;
-    const updated = { ...activeEmbarque, paso: nextPaso };
+  function goNextPaso(embarqueToAdvance = activeEmbarque) {
+    if (!embarqueToAdvance) return;
+    const nextPaso = (embarqueToAdvance.paso + 1) as Paso;
+    const updated = { ...embarqueToAdvance, paso: nextPaso };
     updateActive(updated);
   }
 
@@ -3616,21 +3615,11 @@ export default function Embarques({
             catalogoConversiones={effectiveConversiones}
             conversionSource={conversionSource}
             onInvoiceUpload={(file) => uploadAndPersistShipmentEvidence("invoice", file)}
-            onNext={() => {
-              const withTarimas = {
-                ...activeEmbarque,
-                productos: (
-                  normalizeShipmentProducts(activeEmbarque.productos, catalogoProductos) ??
-                  activeEmbarque.productos
-                ).map((p) => {
-                  const auto = calcTarimasAuto(p, effectiveConversiones);
-                  return auto !== null && p.tarimasDeclaradas === 0
-                    ? { ...p, tarimasDeclaradas: auto }
-                    : p;
-                }),
-              };
-              updateActive(withTarimas);
-              goNextPaso();
+            onNext={(withTarimas) => {
+              const canonicalProducts =
+                normalizeShipmentProducts(withTarimas.productos, catalogoProductos) ??
+                withTarimas.productos;
+              goNextPaso({ ...withTarimas, productos: canonicalProducts });
             }}
           />
         )}
@@ -3704,21 +3693,11 @@ export default function Embarques({
                 catalogoConversiones={effectiveConversiones}
                 conversionSource={conversionSource}
                 onInvoiceUpload={(file) => uploadAndPersistShipmentEvidence("invoice", file)}
-                onNext={() => {
-                  const withTarimas = {
-                    ...activeEmbarque!,
-                    productos: (
-                      normalizeShipmentProducts(activeEmbarque!.productos, catalogoProductos) ??
-                      activeEmbarque!.productos
-                    ).map((p) => {
-                      const auto = calcTarimasAuto(p, effectiveConversiones);
-                      return auto !== null && p.tarimasDeclaradas === 0
-                        ? { ...p, tarimasDeclaradas: auto }
-                        : p;
-                    }),
-                  };
-                  updateActive(withTarimas);
-                  goNextPaso();
+                onNext={(withTarimas) => {
+                  const canonicalProducts =
+                    normalizeShipmentProducts(withTarimas.productos, catalogoProductos) ??
+                    withTarimas.productos;
+                  goNextPaso({ ...withTarimas, productos: canonicalProducts });
                 }}
               />
             )}
