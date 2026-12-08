@@ -371,4 +371,22 @@ describe("CapturaTarima warehouse ownership", () => {
       unit: "cajas",
     });
   });
+
+  it("restores the actual box count when resuming an activated pallet", async () => {
+    const resumedReception = {
+      ...currentReception,
+      plannedPallets: [
+        {
+          ...currentReception.plannedPallets[0],
+          status: "ACTIVE" as const,
+          receivedQuantity: 7,
+        },
+      ],
+    };
+    renderCaptura(vi.fn(), resumedReception);
+    await waitForActiveWarehouse();
+
+    expect(await screen.findByLabelText("Cajas recibidas *")).toHaveValue(7);
+    expect(screen.getByText("Completada")).toBeInTheDocument();
+  });
 });
