@@ -176,6 +176,7 @@ export interface PlannedReceptionPalletDraft {
 }
 
 export interface PlannedReceptionPallet extends PlannedReceptionPalletDraft {
+  receivedQuantity?: number;
   palletId?: string;
   receptionId?: string;
   qrIdentifier: string;

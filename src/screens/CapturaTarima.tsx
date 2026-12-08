@@ -258,6 +258,7 @@ export default function CapturaTarima({
           productId?: string;
           productName: string;
           quantity: number;
+          receivedQuantity?: number;
           unit: string;
           status?: string;
           lot?: string;
@@ -280,7 +281,7 @@ export default function CapturaTarima({
         productId: pallet.productId,
         codigo: "",
         caducidad: pallet.expiryDate || defaults.expiryDate,
-        cajas: pallet.quantity,
+        cajas: pallet.receivedQuantity ?? pallet.quantity,
         unidadesPorCaja: 1,
         unidad: pallet.unit,
         lote: pallet.lot || defaults.lot,
@@ -395,14 +396,14 @@ export default function CapturaTarima({
             productId: pallet.productId ?? null,
             codigo: "",
             caducidad: pallet.expiryDate || defaults.expiryDate,
-            cajas: pallet.quantity,
+            cajas: pallet.receivedQuantity ?? pallet.quantity,
             unidadesPorCaja: 1,
             unidad: pallet.unit,
             lote: pallet.lot || defaults.lot,
             observaciones: "",
             proveedor: currentReception.proveedor,
             proveedorLogistico: currentReception.proveedorLogistico,
-            completed: pallet.status === "RECEIVED",
+            completed: pallet.status === "ACTIVE" || pallet.status === "RECEIVED",
           })),
         );
         setCurrentIndex(
@@ -453,14 +454,14 @@ export default function CapturaTarima({
             productId: pallet.productId ?? null,
             codigo: "",
             caducidad: pallet.expiryDate || defaults.expiryDate,
-            cajas: pallet.quantity,
+            cajas: pallet.receivedQuantity ?? pallet.quantity,
             unidadesPorCaja: 1,
             unidad: pallet.unit,
             lote: pallet.lot || defaults.lot,
             observaciones: "",
             proveedor: currentReception.proveedor,
             proveedorLogistico: currentReception.proveedorLogistico,
-            completed: pallet.status === "RECEIVED",
+            completed: pallet.status === "ACTIVE" || pallet.status === "RECEIVED",
           }));
         })(),
       );
@@ -531,14 +532,14 @@ export default function CapturaTarima({
           productId: pallet.productId ?? null,
           codigo: "",
           caducidad: pallet.expiryDate || defaults.expiryDate,
-          cajas: pallet.quantity,
+          cajas: pallet.receivedQuantity ?? pallet.quantity,
           unidadesPorCaja: 1,
           unidad: pallet.unit,
           lote: pallet.lot || defaults.lot,
           observaciones: "",
           proveedor: currentReception.proveedor,
           proveedorLogistico: currentReception.proveedorLogistico,
-          completed: pallet.status === "RECEIVED",
+          completed: pallet.status === "ACTIVE" || pallet.status === "RECEIVED",
         }));
         setTarimasList(workingList);
       }
@@ -684,6 +685,15 @@ export default function CapturaTarima({
     if (!currentTarima) return;
     if (useFirestore && activeQr !== currentTarima.id) {
       alert("Escaneá el QR de esta tarima antes de activar su registro.");
+      return;
+    }
+
+    if (
+      !Number.isInteger(currentTarima.cajas) ||
+      currentTarima.cajas < 1 ||
+      currentTarima.cajas > 100000
+    ) {
+      alert("Ingresá una cantidad válida de cajas para esta tarima.");
       return;
     }
 
@@ -1046,6 +1056,33 @@ export default function CapturaTarima({
         {/* Lote & Caducidad */}
         <Panel className="mb-4">
           <div className="grid grid-cols-2 gap-3">
+            <div className="col-span-2">
+              <label htmlFor="captura-tarima-cajas" className="block text-sm text-gray-500 mb-1">
+                Cajas recibidas *
+              </label>
+              <input
+                id="captura-tarima-cajas"
+                type="number"
+                min={1}
+                max={100000}
+                step={1}
+                value={currentTarima.cajas}
+                onChange={(e) => {
+                  const value = e.target.value === "" ? 0 : Number(e.target.value);
+                  setTarimasList((prev) =>
+                    prev.map((pallet, index) =>
+                      index === currentIndex ? { ...pallet, cajas: value } : pallet,
+                    ),
+                  );
+                }}
+                className="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-[#16343f] focus:border-transparent"
+                inputMode="numeric"
+              />
+              <p className="mt-1 text-xs text-gray-500">
+                Registrá las cajas reales de esta tarima. La suma por producto debe coincidir con la
+                recepción.
+              </p>
+            </div>
             <div>
               <label htmlFor="captura-tarima-lote" className="block text-sm text-gray-500 mb-1">
                 Lote *

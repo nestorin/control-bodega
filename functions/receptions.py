@@ -213,6 +213,62 @@ def _validate_capture_ready(planned, lot, expiry_date):
     return saved_lot, saved_expiry
 
 
+def _validate_reception_pallet_quantity(reception, planned_pallet, quantity):
+    """Allow variable box counts per pallet while reserving one box per pending pallet."""
+    planned_pallets = reception.get("plannedPallets")
+    product_id = planned_pallet.get("productId")
+    product_pallets = [item for item in planned_pallets if item.get("productId") == product_id]
+    expected_boxes = sum(item.get("quantity", 0) for item in product_pallets)
+    already_received = sum(
+        item.get("receivedQuantity", item.get("quantity", 0))
+        for item in product_pallets
+        if item.get("status") in {"ACTIVE", "RECEIVED"}
+        and item.get("qrIdentifier") != planned_pallet.get("qrIdentifier")
+    )
+    remaining_pallets = sum(
+        1
+        for item in product_pallets
+        if item.get("qrIdentifier") != planned_pallet.get("qrIdentifier")
+        and item.get("status") not in {"ACTIVE", "RECEIVED"}
+    )
+    if already_received + quantity + remaining_pallets > expected_boxes:
+        raise https_fn.HttpsError(
+            "failed-precondition",
+            "Received pallet boxes exceed the reception quantity",
+        )
+
+
+def _validate_reception_box_totals(planned_pallets):
+    """Require every product's received pallet boxes to equal its planned box total."""
+    if not isinstance(planned_pallets, list) or not planned_pallets:
+        raise https_fn.HttpsError("failed-precondition", "Reception has no pallet plan")
+
+    planned_by_product = {}
+    received_by_product = {}
+    for pallet in planned_pallets:
+        product_id = pallet.get("productId")
+        quantity = pallet.get("quantity")
+        received_quantity = pallet.get("receivedQuantity", quantity)
+        if (
+            not isinstance(product_id, str)
+            or isinstance(quantity, bool)
+            or not isinstance(quantity, int)
+            or quantity < 1
+            or isinstance(received_quantity, bool)
+            or not isinstance(received_quantity, int)
+            or received_quantity < 1
+        ):
+            raise https_fn.HttpsError("failed-precondition", "Reception pallet box quantity is invalid")
+        planned_by_product[product_id] = planned_by_product.get(product_id, 0) + quantity
+        received_by_product[product_id] = received_by_product.get(product_id, 0) + received_quantity
+
+    if planned_by_product != received_by_product:
+        raise https_fn.HttpsError(
+            "failed-precondition",
+            "Received pallet boxes must match the reception quantity for every product",
+        )
+
+
 def _iso_expiry(value, required=False):
     if value is None and not required:
         return None
@@ -658,10 +714,10 @@ def register_reception_pallet(req: https_fn.CallableRequest):
                 raise https_fn.HttpsError("invalid-argument", "QR is not in the reception pallet plan")
             if (
                 planned_pallet.get("productId") != product_id
-                or planned_pallet.get("quantity") != quantity
                 or planned_pallet.get("unit") != _string(data.get("unit", "cajas"), "unit", 32)
             ):
                 raise https_fn.HttpsError("invalid-argument", "Pallet does not match the reception plan")
+            _validate_reception_pallet_quantity(reception, planned_pallet, quantity)
             pallet_id = planned_pallet.get("palletId") or pallet_id
             pallet_ref = reception_ref.collection("pallets").document(pallet_id)
             if planned_pallet.get("receptionId", reception_id) != reception_id:
@@ -754,7 +810,8 @@ def register_reception_pallet(req: https_fn.CallableRequest):
         if planned_pallet is not None:
             reception_update["plannedPallets"] = [
                 {**item, "status": "ACTIVE", "activated": True, "palletId": pallet_id,
-                 "activatedAt": activated_at} if item.get("qrIdentifier") == qr else item
+                 "receivedQuantity": quantity, "activatedAt": activated_at}
+                if item.get("qrIdentifier") == qr else item
                 for item in planned_pallets
             ]
         transaction.update(reception_ref, reception_update)
@@ -851,10 +908,13 @@ def _update_reception(req, action):
             if reception.get("status") != "IN_PROGRESS":
                 raise _error("Only IN_PROGRESS receptions can be confirmed")
             planned = reception.get("plannedPallets")
-            if isinstance(planned, list) and any(
+            if not isinstance(planned, list) or not planned:
+                raise _error("Reception has no canonical pallet plan")
+            if any(
                 pallet.get("status") not in {"ACTIVE", "RECEIVED"} for pallet in planned
             ):
                 raise _error("Every planned pallet must be activated before confirming reception")
+            _validate_reception_box_totals(planned)
             updates.update({"status": "CONFIRMED", "receivedAt": firestore.SERVER_TIMESTAMP})
         elif action == "evidence":
             merged_evidence = dict(stored_evidence)
