@@ -1858,6 +1858,31 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
                   Productos programados
                 </p>
 
+                <div className="flex justify-center md:justify-end w-full mb-4">
+                  <button
+                    type="button"
+                    onClick={agregarProductoManual}
+                    className="flex items-center gap-2 justify-center bg-[#e7f0f2] text-[#3276a8] font-bold h-12 px-4 rounded-[10px] w-full md:w-auto"
+                    style={{ fontFamily: "'Inter', sans-serif" }}
+                  >
+                    <svg
+                      width="16"
+                      height="16"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2.5"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <line x1="12" y1="5" x2="12" y2="19" />
+                      <line x1="5" y1="12" x2="19" y2="12" />
+                    </svg>
+                    {productos.length === 0 ? "Agregar primer producto" : "Agregar otro producto"}
+                  </button>
+                </div>
+
                 {/* Mobile: Card layout */}
                 <div className="md:hidden space-y-3 w-full">
                   {productos.length === 0 ? (

@@ -72,6 +72,18 @@ describe("ProgramacionRecepcion controlled inputs", () => {
     expect(folio).toHaveValue("OC-2026-001");
   });
 
+  it("adds a product from the manual no-OC programming step", () => {
+    render(<ProgramacionRecepcion onBack={vi.fn()} onFinish={vi.fn()} catalogos={catalogs} />);
+
+    fireEvent.click(screen.getByRole("button", { name: /No tengo Orden de Compra/ }));
+
+    const addProductButton = screen.getByRole("button", { name: "Agregar primer producto" });
+    expect(addProductButton).toBeVisible();
+    fireEvent.click(addProductButton);
+
+    expect(screen.getAllByPlaceholderText("Escribe para buscar...")[0]).toBeVisible();
+  });
+
   it("persists logistics selection when entering no-OC mode and advancing", () => {
     render(<ProgramacionRecepcion onBack={vi.fn()} onFinish={vi.fn()} catalogos={catalogs} />);
 
