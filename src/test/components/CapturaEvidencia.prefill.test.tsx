@@ -5,6 +5,7 @@ import { ReceptionProvider } from "@/context/ReceptionContext";
 import { CatalogosProvider } from "@/context/CatalogosContext";
 import { InventoryProvider } from "@/context/InventoryContext";
 import { UIProvider } from "@/context/UIContext";
+import { useReceptionContext } from "@/context/ReceptionContext";
 
 vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({
@@ -32,6 +33,15 @@ const renderWithProviders = (ui: React.ReactElement, initialReceptionState = {})
   );
 };
 
+function ReceptionDefaultsProbe() {
+  const { currentReception } = useReceptionContext();
+  return (
+    <output data-testid="reception-defaults">
+      {currentReception?.lote}|{currentReception?.caducidad}
+    </output>
+  );
+}
+
 describe("CapturaEvidencia inherited data", () => {
   it("prefills provider, product, lot and expiry from ReceptionContext", async () => {
     const initialState = {
@@ -51,5 +61,50 @@ describe("CapturaEvidencia inherited data", () => {
     expect(screen.getByDisplayValue("Producto Demo")).toBeInTheDocument();
     expect(screen.getByDisplayValue("LOT-001")).toBeInTheDocument();
     expect(screen.getByDisplayValue("2027-01-15")).toBeInTheDocument();
+  });
+
+  it("saves the edited lot and expiry in reception state before continuing to pallet capture", async () => {
+    const onContinue = vi.fn();
+    const initialState = {
+      currentReception: {
+        proveedor: "Proveedor Norte",
+        productos: [{ nombre: "Producto Demo" }],
+        tarimas: 1,
+        lote: "",
+        caducidad: "",
+      },
+      sessionState: "evidence" as const,
+    };
+    const { container } = renderWithProviders(
+      <>
+        <CapturaEvidencia onContinue={onContinue} />
+        <ReceptionDefaultsProbe />
+      </>,
+      initialState,
+    );
+
+    fireEvent.change(screen.getByLabelText("Lote del producto (opcional)"), {
+      target: { value: "LOT-FIRST-CAPTURE" },
+    });
+    fireEvent.change(screen.getByLabelText("Caducidad del producto"), {
+      target: { value: "2027-06-30" },
+    });
+
+    const fileInputs = container.querySelectorAll('input[type="file"][accept="image/*"]');
+    expect(fileInputs).toHaveLength(3);
+    for (const [index, input] of Array.from(fileInputs).entries()) {
+      fireEvent.change(input, {
+        target: {
+          files: [new File([`evidence-${index}`], `evidence-${index}.png`, { type: "image/png" })],
+        },
+      });
+    }
+
+    fireEvent.click(screen.getByRole("button", { name: "Continuar" }));
+
+    expect(await screen.findByTestId("reception-defaults")).toHaveTextContent(
+      "LOT-FIRST-CAPTURE|2027-06-30",
+    );
+    expect(onContinue).toHaveBeenCalledOnce();
   });
 });
