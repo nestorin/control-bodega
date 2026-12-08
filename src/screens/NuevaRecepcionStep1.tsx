@@ -32,6 +32,10 @@ import { getSelectedOcrOrder } from "@/services/domain/ocrMapper";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
 import { useCatalogos } from "@/hooks/useCatalogos";
 import { useUIContext } from "@/context";
+import {
+  AutocompleteProducto,
+  ReceptionProductCard,
+} from "./ProgramacionRecepcion";
 
 const assetPathPrefix = "/assets";
 const imgFileUp = `${assetPathPrefix}/928ba.svg`;
@@ -92,6 +96,17 @@ interface Props {
       tarimas: number;
       stickers: number;
     }>;
+    // Productos programados manualmente (flujo sin OC)
+    productosManuales?: Array<{
+      lineId: string;
+      productId: string | null;
+      codigo: string | null;
+      nombre: string;
+      unidad: string | null;
+      cantidad: number; // cajas
+      cajasPorTarima: number;
+      conversionMatch: boolean;
+    }>;
   }) => void;
   initialData?: {
     hasOC: boolean;
@@ -122,6 +137,17 @@ interface Props {
       cantidad: number;
       importe: number;
       estadoMatch: "confirmado" | "sugerido" | "manual";
+    }>;
+    // Productos programados manualmente (flujo sin OC)
+    productosManuales?: Array<{
+      lineId: string;
+      productId: string | null;
+      codigo: string | null;
+      nombre: string;
+      unidad: string | null;
+      cantidad: number; // cajas
+      cajasPorTarima: number;
+      conversionMatch: boolean;
     }>;
   };
   catalogos?: {
@@ -292,11 +318,83 @@ function NuevaRecepcionStep1Form({
     })),
   );
 
+  // Productos programados manualmente (flujo sin OC)
+  const [productosManuales, setProductosManuales] = useState<
+    Array<{
+      lineId: string;
+      productId: string | null;
+      codigo: string | null;
+      nombre: string;
+      unidad: string | null;
+      cantidad: number; // cajas
+      cajasPorTarima: number;
+      conversionMatch: boolean;
+    }>
+  >(initialData?.productosManuales ?? []);
+
+  function addProductoManual() {
+    const newLineId = `manual-${Date.now()}`;
+    setProductosManuales((prev) => [
+      ...prev,
+      {
+        lineId: newLineId,
+        productId: null,
+        codigo: null,
+        nombre: "",
+        unidad: "cajas",
+        cantidad: 0,
+        cajasPorTarima: 10,
+        conversionMatch: false,
+      },
+    ]);
+  }
+
+  function actualizarProductoManual(
+    index: number,
+    field: string,
+    value: string | number | boolean
+  ) {
+    setProductosManuales((prev) => {
+      const updated = [...prev];
+      updated[index] = { ...updated[index], [field]: value };
+      return updated;
+    });
+  }
+
+  function eliminarProductoManual(index: number) {
+    setProductosManuales((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  function confirmarProductoManual(index: number) {
+    setProductosManuales((prev) => {
+      const updated = [...prev];
+      // Calcular tarimas si hay conversión
+      const p = updated[index];
+      if (p.conversionMatch && p.cajasPorTarima > 0 && p.cantidad > 0) {
+        // tarimas se calculan en la tabla de conversiones
+      }
+      updated[index] = { ...updated[index] };
+      return updated;
+    });
+  }
+
   function matchProducts() {
     const ocrProducts = selectedOcrOrder?.productos;
     if (result && (!selectedOcrOrder || !ocrProducts?.length)) return [];
     if (!ocrProducts?.length && initialData?.productos) {
       return initialData.productos;
+    }
+    // Flujo manual: usar productos programados manualmente
+    if (hasOC === false && productosManuales.length > 0) {
+      return productosManuales.map((p) => ({
+        productId: p.productId,
+        codigo: p.codigo,
+        nombre: p.nombre,
+        unidad: p.unidad,
+        cantidad: p.cantidad,
+        importe: 0,
+        estadoMatch: p.conversionMatch ? ("confirmado" as const) : ("manual" as const),
+      }));
     }
     return mapOcrProductsToReceptionForm(ocrProducts ?? [], catalogosLegacy.productos);
   }
@@ -424,12 +522,13 @@ function NuevaRecepcionStep1Form({
       warehouseId: workingWarehouse.warehouseId,
       productos: matchedProducts,
       conversionesTabla: tablaConversiones,
+      productosManuales,
     };
 
     // A reception already created by the prior Step 1 mount must never be
     // created again when returning from Step 2.
     if (initialData?.receptionId) {
-      continueOnce({ ...formData, receptionId: initialData.receptionId });
+      continueOnce({ ...formData, receptionId: initialData.receptionId, productosManuales });
       return;
     }
 
@@ -908,6 +1007,168 @@ function NuevaRecepcionStep1Form({
                 >
                   Usar folio detectado
                 </button>
+              </div>
+            )}
+
+            {/* Productos programados manualmente (flujo sin OC) */}
+            {hasOC === false && (
+              <div className="bg-[#f0f5fa] border border-[#b6d4e7] rounded-[14px] p-4 w-full">
+                <div className="flex items-center justify-between gap-3 mb-3">
+                  <p
+                    className="font-extrabold text-[#172126] text-[14px]"
+                    style={{ fontFamily: "'Inter', sans-serif", fontWeight: 800 }}
+                  >
+                    📦 Productos programados
+                  </p>
+                  <button
+                    type="button"
+                    onClick={addProductoManual}
+                    className="bg-[#16343f] text-white text-[11px] font-bold px-3 py-1 rounded-[8px] touch-target flex items-center gap-1"
+                    style={{ fontFamily: "'Inter', sans-serif" }}
+                  >
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                      <line x1="12" y1="5" x2="12" y2="19" />
+                      <line x1="5" y1="12" x2="19" y2="12" />
+                    </svg>
+                    Agregar producto
+                  </button>
+                </div>
+
+                {productosManuales.length === 0 ? (
+                  <div
+                    className="bg-[#f0f4f5] rounded-[12px] p-6 text-center text-[#607078]"
+                    style={{ fontFamily: "'Inter', sans-serif" }}
+                  >
+                    Sin productos. Agrega uno.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {productosManuales.map((p, i) => (
+                      <ReceptionProductCard
+                        key={p.lineId}
+                        number={i + 1}
+                        inputId={`manual-product-${p.lineId}`}
+                        inputName={`manualProducts[${i}][name]`}
+                        value={p.nombre}
+                        onChange={(value) => actualizarProductoManual(i, "nombre", value)}
+                        onSelect={(producto) => {
+                          actualizarProductoManual(i, "nombre", producto.nombre);
+                          actualizarProductoManual(i, "productId", producto.id);
+                          actualizarProductoManual(i, "codigo", producto.sku);
+                          actualizarProductoManual(i, "unidad", producto.unidad || "cajas");
+                          // Buscar conversión para este producto
+                          const conversion = conversionProps.find(
+                            (c) => c.producto.trim().toUpperCase() === producto.nombre.trim().toUpperCase(),
+                          );
+                          if (conversion) {
+                            actualizarProductoManual(i, "cajasPorTarima", conversion.cajasPorTarima);
+                            actualizarProductoManual(i, "conversionMatch", true);
+                          } else {
+                            actualizarProductoManual(i, "conversionMatch", false);
+                          }
+                        }}
+                        catalogos={catalogosLegacy.productos}
+                        onRemove={() => eliminarProductoManual(i)}
+                      >
+                        <div className="grid grid-cols-2 gap-3">
+                          <div>
+                            <label
+                              htmlFor={`manual-cajas-${p.lineId}`}
+                              className="text-[11px] font-bold text-[#607078] uppercase tracking-wide"
+                              style={{ fontFamily: "'Inter', sans-serif" }}
+                            >
+                              Cajas
+                            </label>
+                            <input
+                              id={`manual-cajas-${p.lineId}`}
+                              type="number"
+                              value={p.cantidad}
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) => actualizarProductoManual(i, "cantidad", parseInt(e.target.value) || 0)}
+                              className="bg-white border border-[#dce4e7] h-11 px-3 rounded-lg w-full text-[#172126] text-[13px] outline-none focus:border-[#3276a8]"
+                              style={{ fontFamily: "'Inter', sans-serif" }}
+                              inputMode="numeric"
+                              min="0"
+                            />
+                          </div>
+                          <div>
+                            <label
+                              htmlFor={`manual-cajas-tarima-${p.lineId}`}
+                              className="text-[11px] font-bold text-[#607078] uppercase tracking-wide"
+                              style={{ fontFamily: "'Inter', sans-serif" }}
+                            >
+                              Cajas/Tarima
+                            </label>
+                            <input
+                              id={`manual-cajas-tarima-${p.lineId}`}
+                              type="number"
+                              value={p.cajasPorTarima}
+                              onFocus={(e) => e.target.select()}
+                              onChange={(e) => actualizarProductoManual(i, "cajasPorTarima", parseInt(e.target.value) || 0)}
+                              className="bg-white border border-[#dce4e7] h-11 px-3 rounded-lg w-full text-[#172126] text-[13px] outline-none focus:border-[#3276a8]"
+                              style={{ fontFamily: "'Inter', sans-serif" }}
+                              inputMode="numeric"
+                              min="1"
+                            />
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-3">
+                          <div className="min-w-0">
+                            <label
+                              className="text-[11px] font-bold text-[#607078] uppercase tracking-wide"
+                              style={{ fontFamily: "'Inter', sans-serif" }}
+                            >
+                              Tarimas
+                            </label>
+                            <div className="bg-[#f0f4f5] border border-[#dce4e7] h-11 px-3 rounded-lg w-full flex items-center">
+                              <span
+                                className="font-black text-[#16343f] text-[15px]"
+                                style={{ fontFamily: "'Inter', sans-serif" }}
+                              >
+                                {p.cajasPorTarima > 0 && p.cantidad > 0
+                                  ? Math.ceil(p.cantidad / p.cajasPorTarima)
+                                  : 0}
+                              </span>
+                            </div>
+                          </div>
+                          <div className="min-w-0">
+                            <label
+                              className="text-[11px] font-bold text-[#607078] uppercase tracking-wide"
+                              style={{ fontFamily: "'Inter', sans-serif" }}
+                            >
+                              Match
+                            </label>
+                            <span
+                              className={`mt-1 inline-flex min-h-11 items-center rounded-xl px-3 py-2 text-xs font-bold ${
+                                p.conversionMatch
+                                  ? "bg-[#e2f5ec] text-[#16845b]"
+                                  : "bg-[#fdecea] text-[#c0392b]"
+                              }`}
+                              style={{ fontFamily: "'Inter', sans-serif" }}
+                            >
+                              {p.conversionMatch ? "✓ Match" : "✗ Manual"}
+                            </span>
+                          </div>
+                        </div>
+                      </ReceptionProductCard>
+                    ))}
+                  </div>
+                )}
+
+                {productosManuales.length > 0 && (
+                  <div className="mt-3 bg-[#e7f0f2] border border-[#b6d4e7] rounded-[10px] p-3">
+                    <p className="font-bold text-[#16343f] text-[12px]" style={{ fontFamily: "'Inter', sans-serif" }}>
+                      Total tarimas estimadas:{' '}
+                      {productosManuales
+                        .filter((p) => p.cajasPorTarima > 0 && p.cantidad > 0)
+                        .reduce((a, p) => a + Math.ceil(p.cantidad / p.cajasPorTarima), 0)}
+                    </p>
+                    <p className="text-[#607078] text-[11px] mt-1" style={{ fontFamily: "'Inter', sans-serif" }}>
+                      Las tarimas se calcularán automáticamente al continuar según las conversiones de cada producto.
+                    </p>
+                  </div>
+                )}
               </div>
             )}
 
