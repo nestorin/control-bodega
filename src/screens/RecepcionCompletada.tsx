@@ -3,7 +3,6 @@ import { isFeatureEnabled } from "@/config/featureFlags";
 import { useDocument, useCollection } from "@/hooks/useFirestore";
 import { db } from "@/lib/firebase";
 import { createFirestoreServices } from "@/services/firestore";
-import { useOfflineQueue } from "@/hooks/useFirestore";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
 
@@ -18,6 +17,50 @@ const imgPrinter = `${assetPathPrefix}/f1a67.svg`;
 const imgEye = `${assetPathPrefix}/13d24.svg`;
 
 const ORG_ID = "org_exepa_001";
+
+type QuantityVariance = {
+  programmedBoxes: number;
+  verifiedBoxes: number;
+  hasMismatch: boolean;
+  products: Array<{
+    productId: string;
+    productName: string;
+    programmedBoxes: number;
+    verifiedBoxes: number;
+    difference: number;
+  }>;
+};
+
+function calculateQuantityVariance(plannedPallets: any[] = []): QuantityVariance {
+  const products = new Map<string, QuantityVariance["products"][number]>();
+  for (const pallet of plannedPallets) {
+    const productId = String(pallet.productId || "");
+    if (!productId) continue;
+    const product = products.get(productId) ?? {
+      productId,
+      productName: pallet.productName || productId,
+      programmedBoxes: 0,
+      verifiedBoxes: 0,
+      difference: 0,
+    };
+    product.programmedBoxes += Number(pallet.quantity) || 0;
+    product.verifiedBoxes += Number(pallet.receivedQuantity) || 0;
+    products.set(productId, product);
+  }
+  const lines = [...products.values()].sort((left, right) =>
+    left.productId.localeCompare(right.productId),
+  );
+  for (const product of lines) product.difference = product.verifiedBoxes - product.programmedBoxes;
+  const programmedBoxes = lines.reduce((sum, product) => sum + product.programmedBoxes, 0);
+  const verifiedBoxes = lines.reduce((sum, product) => sum + product.verifiedBoxes, 0);
+  return {
+    programmedBoxes,
+    verifiedBoxes,
+    products: lines,
+    hasMismatch:
+      programmedBoxes !== verifiedBoxes || lines.some((product) => product.difference !== 0),
+  };
+}
 
 interface Props {}
 
@@ -34,9 +77,9 @@ export default function RecepcionCompletada() {
     null,
   );
   const [firestoreReady, setFirestoreReady] = useState(false);
-
-  // Offline queue
-  const { enqueue, isOnline } = useOfflineQueue(db, ORG_ID);
+  const [pendingVariance, setPendingVariance] = useState<QuantityVariance | null>(null);
+  const [confirmError, setConfirmError] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState(false);
 
   // Initialize Firestore services
   useEffect(() => {
@@ -92,22 +135,37 @@ export default function RecepcionCompletada() {
     receptionDoc?.status === "IN_PROGRESS";
 
   async function handleConfirm() {
-    if (!canConfirm || !fsServices || !receptionId) return;
+    if (!canConfirm || !fsServices || !receptionId || confirming) return;
+    const variance = calculateQuantityVariance(receptionDoc?.plannedPallets ?? []);
+    if (variance.hasMismatch && !pendingVariance) {
+      setPendingVariance(variance);
+      setConfirmError(null);
+      return;
+    }
     try {
-      await fsServices.receptions.confirmReception(receptionId, "user", `op-${Date.now()}-confirm`);
+      setConfirming(true);
+      setConfirmError(null);
+      await fsServices.receptions.confirmReception(
+        receptionId,
+        "user",
+        `op-${Date.now()}-confirm`,
+        pendingVariance ? variance : undefined,
+      );
+      setPendingVariance(null);
       // Refresh will happen via useDocument
     } catch (e) {
       console.error("Firestore confirm reception failed:", e);
-      // Queue for offline sync if not online
-      if (!isOnline) {
-        enqueue({
-          type: "update",
-          collectionPath: "organizations/{orgId}/receptions",
-          docId: receptionId,
-          data: { status: "CONFIRMED", receivedAt: Date.now() },
-          operationId: `op-${Date.now()}-confirm`,
-        });
+      const details = (e as any)?.details;
+      if (details?.hasMismatch && Array.isArray(details.products)) {
+        // The server recomputes inside its transaction. If pallet data changed
+        // since the user reviewed it, present the new totals and require another
+        // explicit confirmation rather than acknowledging stale numbers.
+        setPendingVariance(details as QuantityVariance);
+      } else {
+        setConfirmError("No se pudo confirmar la recepción. Revisá tu conexión e intentá de nuevo.");
       }
+    } finally {
+      setConfirming(false);
     }
   }
 
@@ -228,7 +286,7 @@ export default function RecepcionCompletada() {
         <div className="flex flex-col gap-3 w-full">
           {canConfirm && (
             <button
-              onClick={handleConfirm}
+              onClick={() => void handleConfirm()}
               className="bg-[#f2b84b] border border-[#f2b84b] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#e0a842] transition-colors w-full touch-target"
             >
               <img alt="" className="size-[18px]" src={imgQrCodeBtn} />
@@ -240,6 +298,7 @@ export default function RecepcionCompletada() {
               </p>
             </button>
           )}
+          {confirmError && <p role="alert" className="text-sm text-red-700">{confirmError}</p>}
           <button className="bg-[#16343f] border border-[#16343f] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#1e4456] transition-colors w-full touch-target">
             <img alt="" className="size-[18px]" src={imgQrCodeBtn} />
             <p
@@ -275,6 +334,45 @@ export default function RecepcionCompletada() {
           </button>
         </div>
       </div>
+      {pendingVariance && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="presentation">
+          <section
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="quantity-variance-title"
+            className="w-full max-w-lg rounded-2xl bg-white p-6 shadow-xl"
+          >
+            <h2 id="quantity-variance-title" className="text-lg font-bold text-[#172126]">
+              El total de cajas programadas no coincide con lo verificado. ¿Desea continuar?
+            </h2>
+            <div className="my-4 grid grid-cols-2 gap-3 text-sm">
+              <p>Programado: <strong>{pendingVariance.programmedBoxes} cajas</strong></p>
+              <p>Verificado: <strong>{pendingVariance.verifiedBoxes} cajas</strong></p>
+            </div>
+            <ul className="mb-5 max-h-48 space-y-2 overflow-auto text-sm">
+              {pendingVariance.products.filter((product) => product.difference !== 0).map((product) => (
+                <li key={product.productId}>
+                  {product.productName}: programado {product.programmedBoxes} cajas, verificado {product.verifiedBoxes} cajas
+                </li>
+              ))}
+            </ul>
+            <div className="flex justify-end gap-3">
+              <button
+                type="button"
+                disabled={confirming}
+                onClick={() => setPendingVariance(null)}
+                className="rounded-lg border px-4 py-2 text-sm"
+              >Cancelar</button>
+              <button
+                type="button"
+                disabled={confirming}
+                onClick={() => void handleConfirm()}
+                className="rounded-lg bg-[#16343f] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+              >{confirming ? "Confirmando…" : "Continuar"}</button>
+            </div>
+          </section>
+        </div>
+      )}
     </div>
   );
 }

@@ -247,7 +247,7 @@ export function InventoryGridTab({ warehouseIds, selectedWarehouse }: InventoryG
                     className="px-2 py-2 text-[10px] font-bold uppercase text-[#607078] text-center sticky right-0 z-20 bg-[#f0f4f5]"
                     style={{ fontFamily: "'Inter',sans-serif", minWidth: 80 }}
                   >
-                    Total
+                    Total ({viewMode})
                   </th>
                 </tr>
               </thead>

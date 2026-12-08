@@ -18,9 +18,53 @@ vi.mock("@/config/featureFlags", () => ({ isFeatureEnabled: () => true }));
 
 import { renderWithAppProviders } from "../../test/utils/renderWithAppProviders";
 import EvidenciaDetalle from "../../screens/EvidenciaDetalle";
-import { mapReceptionEvidence } from "../../screens/Evidencias";
+import { mapReceptionEvidence, mapShipmentEvidence } from "../../screens/Evidencias";
 
 describe("evidence document display", () => {
+  it("maps actual and programmed reception pallet boxes without converting estimates to actuals", () => {
+    const evidence = mapReceptionEvidence({
+      id: "reception-boxes",
+      plannedPallets: [
+        {
+          palletNumber: 1,
+          qrIdentifier: "TQR-1",
+          productName: "Agua",
+          quantity: 10,
+          receivedQuantity: 8,
+          status: "RECEIVED",
+        },
+        {
+          palletNumber: 2,
+          qrIdentifier: "TQR-2",
+          productName: "Agua",
+          quantity: 10,
+          status: "PLANNED",
+        },
+      ],
+    });
+
+    expect(evidence.programmedBoxes).toBe(20);
+    expect(evidence.pallets).toEqual([
+      expect.objectContaining({ quantity: 8, programmedQuantity: 10 }),
+    ]);
+  });
+
+  it("maps shipment order boxes only from explicit caja quantities and includes scanned QR rows", () => {
+    const evidence = mapShipmentEvidence({
+      id: "shipment-boxes",
+      lines: [{ productId: "product-1", unit: "cajas", cantidad: 24, quantity: 1 }],
+      tarimasEscaneadas: [{ id: "TQR-S1", productoNombre: "Agua" }],
+    });
+    expect(evidence.orderBoxes).toBe(24);
+    expect(evidence.pallets?.[0]).toMatchObject({ qrIdentifier: "TQR-S1", quantity: null });
+
+    const legacy = mapShipmentEvidence({
+      id: "shipment-legacy",
+      lines: [{ productId: "product-1", unit: "cajas", quantity: 2 }],
+    });
+    expect(legacy.orderBoxes).toBeUndefined();
+  });
+
   it("maps and downloads the protected purchase-order document separately from photos", async () => {
     const documentPath =
       "organizations/org_exepa_001/warehouses/warehouse-1/receptions/reception-1/evidence/documentation.pdf";

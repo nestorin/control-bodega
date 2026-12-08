@@ -394,9 +394,30 @@ export class ReceptionService extends BaseService<ReceptionDoc> {
     receptionId: string,
     actorUserId: string,
     operationId: string,
+    varianceAcknowledgement?: {
+      programmedBoxes: number;
+      verifiedBoxes: number;
+      products: Array<{
+        productId: string;
+        productName: string;
+        programmedBoxes: number;
+        verifiedBoxes: number;
+        difference: number;
+      }>;
+      hasMismatch: boolean;
+    },
   ): Promise<void> {
     const confirm = httpsCallable(getFunctions(), "confirm_reception");
-    await confirm({ receptionId, operationId });
+    await confirm({
+      receptionId,
+      operationId,
+      ...(varianceAcknowledgement
+        ? {
+            acceptQuantityVariance: true,
+            quantityVarianceAcknowledgement: varianceAcknowledgement,
+          }
+        : {}),
+    });
     return;
   }
 

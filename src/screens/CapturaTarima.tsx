@@ -792,12 +792,27 @@ export default function CapturaTarima({
                 ...pallet,
                 status: "RECEIVED" as const,
                 activated: true,
+                receivedQuantity: currentTarima.cajas,
                 lot: lotToSave,
                 expiryDate: expiryToSave,
               }
             : pallet,
         );
         setCurrentReception({ ...reception, plannedPallets: updatedPlannedPallets });
+      } else if (currentReception) {
+        const updatedPlannedPallets = (currentReception.plannedPallets ?? []).map((pallet) =>
+          pallet.qrIdentifier === currentTarima.id
+            ? {
+                ...pallet,
+                status: "RECEIVED" as const,
+                activated: true,
+                receivedQuantity: currentTarima.cajas,
+                lot: lotToSave,
+                expiryDate: expiryToSave,
+              }
+            : pallet,
+        );
+        setCurrentReception({ ...currentReception, plannedPallets: updatedPlannedPallets });
       }
 
       // Update inventory. The stock belongs to the RECEPTION's warehouse: the
@@ -1079,8 +1094,8 @@ export default function CapturaTarima({
                 inputMode="numeric"
               />
               <p className="mt-1 text-xs text-gray-500">
-                Registrá las cajas reales de esta tarima. La suma por producto debe coincidir con la
-                recepción.
+                Registrá las cajas reales de esta tarima. Al cerrar se compararán con las cajas
+                programadas y se solicitará confirmación si hay una diferencia.
               </p>
             </div>
             <div>

@@ -189,6 +189,9 @@ describe("Embarques shipment line quantity", () => {
     );
     await user.click(screen.getByRole("button", { name: "Validar" }));
 
+    expect(await screen.findByText(/CB0401 · 10 cajas/)).toBeInTheDocument();
+    expect(screen.getByText(/Pedido: 1 cajas · Verificadas: 10 cajas/)).toBeInTheDocument();
+
     await waitFor(() => expect(mocks.update).toHaveBeenCalled());
     const payload = mocks.update.mock.calls.at(-1)?.[1] as {
       lines: Array<{ productId: string; quantity: unknown }>;

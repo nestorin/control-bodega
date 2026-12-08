@@ -88,8 +88,20 @@ describe("buildEvidencePdfViewModel", () => {
       productPhoto: "data:image/png;base64,cHJvZHVjdA==",
     });
     expect(view.palletRows).toHaveLength(2);
-    expect(view.palletRows[0]).toEqual({ pallet: "1/2", lot: "LT-A", expiry: expect.any(String) });
-    expect(view.palletRows[1]).toEqual({ pallet: "2/2", lot: "LT-B", expiry: expect.any(String) });
+    expect(view.palletRows[0]).toEqual({
+      pallet: "1/2",
+      boxes: "Sin dato",
+      programmedBoxes: "Sin dato",
+      lot: "LT-A",
+      expiry: expect.any(String),
+    });
+    expect(view.palletRows[1]).toEqual({
+      pallet: "2/2",
+      boxes: "Sin dato",
+      programmedBoxes: "Sin dato",
+      lot: "LT-B",
+      expiry: expect.any(String),
+    });
     expect(view.palletRows[0].lot).not.toBe(view.palletRows[1].lot);
   });
 
@@ -109,6 +121,53 @@ describe("buildEvidencePdfViewModel", () => {
     });
     expect(view.palletRows[0].lot).toBe("LT-LEGACY");
     expect(view.palletRows[0].expiry).not.toBe("Sin dato");
+    expect(view.palletRows[0].boxes).toBe("Sin dato");
+  });
+
+  it("shows actual pallet boxes, programmed and verified reception totals, and mismatch", async () => {
+    const view = buildEvidencePdfViewModel({
+      ...baseInput,
+      programmedBoxes: 20,
+      verifiedBoxes: 18,
+      pallets: [
+        { palletNumber: 1, quantity: 10, programmedQuantity: 10 },
+        { palletNumber: 2, quantity: 8, programmedQuantity: 10 },
+      ],
+    });
+    expect(view.palletRows.map((row) => [row.boxes, row.programmedBoxes])).toEqual([
+      ["10 cajas", "10 cajas"],
+      ["8 cajas", "10 cajas"],
+    ]);
+    expect(view.verifiedBoxes).toBe(18);
+
+    await generateEvidencePdf({
+      ...baseInput,
+      programmedBoxes: 20,
+      verifiedBoxes: 18,
+      pallets: [
+        { palletNumber: 1, quantity: 10, programmedQuantity: 10 },
+        { palletNumber: 2, quantity: 8, programmedQuantity: 10 },
+      ],
+    });
+    expect(pdfMock.state.texts).toContain("Cajas programadas");
+    expect(pdfMock.state.texts).toContain("20 cajas");
+    expect(pdfMock.state.texts).toContain("Cajas verificadas");
+    expect(pdfMock.state.texts).toContain("18 cajas");
+    expect(pdfMock.state.texts).toContain("-2 cajas");
+  });
+
+  it("shows shipment order boxes versus actual scanned pallet boxes", async () => {
+    await generateEvidencePdf({
+      ...baseInput,
+      operationType: "shipment",
+      orderBoxes: 24,
+      pallets: [{ palletNumber: 1, quantity: 20 }],
+    });
+    expect(pdfMock.state.texts).toContain("Cajas del pedido");
+    expect(pdfMock.state.texts).toContain("24 cajas");
+    expect(pdfMock.state.texts).toContain("Cajas verificadas");
+    expect(pdfMock.state.texts).toContain("20 cajas");
+    expect(pdfMock.state.texts).toContain("20 cajas");
   });
 
   it("generates a one-page PDF and labels missing photos when no images are attached", async () => {

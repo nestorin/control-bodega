@@ -42,12 +42,15 @@ class ReceptionVariablePalletTests(unittest.TestCase):
             },
         ]
 
-        receptions._validate_reception_box_totals(planned)
+        variance = receptions._calculate_reception_box_totals(planned)
+        self.assertFalse(variance["hasMismatch"])
+        self.assertEqual(variance["programmedBoxes"], variance["verifiedBoxes"])
 
-    def test_confirmation_rejects_under_received_boxes(self):
+    def test_confirmation_reports_box_variance_by_product(self):
         planned = [
             {
                 "productId": "product-1",
+                "productName": "Producto",
                 "quantity": 5,
                 "receivedQuantity": 4,
                 "status": "RECEIVED",
@@ -60,8 +63,21 @@ class ReceptionVariablePalletTests(unittest.TestCase):
             },
         ]
 
-        with self.assertRaises(https_fn.HttpsError):
-            receptions._validate_reception_box_totals(planned)
+        variance = receptions._calculate_reception_box_totals(planned)
+
+        self.assertEqual(variance["programmedBoxes"], 10)
+        self.assertEqual(variance["verifiedBoxes"], 8)
+        self.assertTrue(variance["hasMismatch"])
+        self.assertEqual(
+            variance["products"],
+            [{
+                "productId": "product-1",
+                "productName": "Producto",
+                "programmedBoxes": 10,
+                "verifiedBoxes": 8,
+                "difference": -2,
+            }],
+        )
 
     def test_registration_cannot_overfill_and_leave_zero_boxes_for_another_pallet(self):
         planned = [
@@ -83,6 +99,180 @@ class ReceptionVariablePalletTests(unittest.TestCase):
 
         with self.assertRaises(https_fn.HttpsError):
             receptions._validate_reception_pallet_quantity(reception, planned[1], 3)
+
+
+class ReceptionQuantityVarianceConfirmationTests(unittest.TestCase):
+    def _confirmation_fixture(self, operation_id="confirm-reception-1"):
+        class Reference:
+            def __init__(self, path):
+                self.path = path
+
+            def collection(self, collection_id):
+                return Reference(f"{self.path}/{collection_id}")
+
+            def document(self, document_id=None):
+                return Reference(f"{self.path}/{document_id or 'generated'}")
+
+        class Snapshot:
+            def __init__(self, data=None):
+                self.exists = data is not None
+                self._data = data
+
+            def to_dict(self):
+                return self._data
+
+        class Transaction:
+            def __init__(self, documents):
+                self.documents = documents
+                self.updates = []
+                self.sets = []
+
+            def get(self, reference):
+                snapshot = Snapshot(self.documents.get(reference.path))
+                return (item for item in [snapshot])
+
+            def update(self, reference, data):
+                self.updates.append((reference, data))
+                existing = self.documents.get(reference.path, {})
+                self.documents[reference.path] = {**existing, **data}
+
+            def set(self, reference, data):
+                self.sets.append((reference, data))
+                self.documents[reference.path] = data
+
+        class Database:
+            def __init__(self, transaction):
+                self._transaction = transaction
+
+            def collection(self, collection_id):
+                return Reference(collection_id)
+
+            def transaction(self):
+                return self._transaction
+
+        reception_path = f"organizations/{receptions.ORG_ID}/receptions/reception-1"
+        transaction = Transaction({reception_path: {
+            "organizationId": receptions.ORG_ID,
+            "warehouseId": "wh_tehuacan_1",
+            "status": "IN_PROGRESS",
+            "version": 2,
+            "plannedPallets": [
+                {
+                    "productId": "product-1",
+                    "productName": "Agua mineral",
+                    "quantity": 5,
+                    "receivedQuantity": 6,
+                    "status": "RECEIVED",
+                    "activated": True,
+                },
+                {
+                    "productId": "product-1",
+                    "productName": "Agua mineral",
+                    "quantity": 5,
+                    "receivedQuantity": 3,
+                    "status": "ACTIVE",
+                    "activated": True,
+                },
+            ],
+        }})
+        request = SimpleNamespace(data={
+            "operationId": operation_id,
+            "receptionId": "reception-1",
+        })
+        return Database(transaction), transaction, request
+
+    def test_mismatch_requires_explicit_acknowledgement_before_any_write(self):
+        database, transaction, request = self._confirmation_fixture()
+        with (
+            patch.object(receptions.firestore, "client", return_value=database),
+            patch.object(receptions.firestore, "transactional", side_effect=lambda callback: callback),
+            patch.object(receptions, "_check_actor", return_value={"userId": "operator-1"}),
+        ):
+            with self.assertRaises(https_fn.HttpsError) as raised:
+                inspect.unwrap(receptions.confirm_reception)(request)
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.details["programmedBoxes"], 10)
+        self.assertEqual(raised.exception.details["verifiedBoxes"], 9)
+        self.assertEqual(transaction.updates, [])
+        self.assertEqual(transaction.sets, [])
+
+    def test_acknowledged_mismatch_closes_and_audits_actual_and_programmed_totals(self):
+        database, transaction, request = self._confirmation_fixture()
+        planned = database._transaction.documents[
+            f"organizations/{receptions.ORG_ID}/receptions/reception-1"
+        ]["plannedPallets"]
+        request.data["acceptQuantityVariance"] = True
+        request.data["quantityVarianceAcknowledgement"] = receptions._calculate_reception_box_totals(planned)
+
+        with (
+            patch.object(receptions.firestore, "client", return_value=database),
+            patch.object(receptions.firestore, "transactional", side_effect=lambda callback: callback),
+            patch.object(receptions, "_check_actor", return_value={"userId": "operator-1"}),
+        ):
+            result = inspect.unwrap(receptions.confirm_reception)(request)
+
+        self.assertEqual(result["receptionId"], "reception-1")
+        self.assertEqual(len(transaction.updates), 1)
+        reception_update = transaction.updates[0][1]
+        self.assertEqual(reception_update["status"], "CONFIRMED")
+        self.assertEqual(
+            reception_update["quantityVarianceAcknowledgement"]["programmedBoxes"], 10,
+        )
+        self.assertEqual(
+            reception_update["quantityVarianceAcknowledgement"]["verifiedBoxes"], 9,
+        )
+        self.assertEqual(
+            reception_update["quantityVarianceAcknowledgement"]["acknowledgedByUserId"],
+            "operator-1",
+        )
+        audit_events = [data for ref, data in transaction.sets if "/audit_events/" in ref.path]
+        self.assertEqual(len(audit_events), 1)
+        self.assertTrue(audit_events[0]["quantityVarianceAcknowledged"])
+        self.assertEqual(audit_events[0]["quantityVariance"]["verifiedBoxes"], 9)
+        self.assertEqual(audit_events[0]["actorUserId"], "operator-1")
+
+    def test_stale_variance_acknowledgement_is_rejected_after_actual_quantity_changes(self):
+        database, transaction, request = self._confirmation_fixture()
+        reception_path = f"organizations/{receptions.ORG_ID}/receptions/reception-1"
+        planned = transaction.documents[reception_path]["plannedPallets"]
+        request.data["acceptQuantityVariance"] = True
+        request.data["quantityVarianceAcknowledgement"] = receptions._calculate_reception_box_totals(planned)
+        transaction.documents[reception_path]["plannedPallets"][0]["receivedQuantity"] = 5
+
+        with (
+            patch.object(receptions.firestore, "client", return_value=database),
+            patch.object(receptions.firestore, "transactional", side_effect=lambda callback: callback),
+            patch.object(receptions, "_check_actor", return_value={"userId": "operator-1"}),
+        ):
+            with self.assertRaises(https_fn.HttpsError) as raised:
+                inspect.unwrap(receptions.confirm_reception)(request)
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.details["verifiedBoxes"], 8)
+        self.assertEqual(transaction.updates, [])
+        self.assertEqual(transaction.sets, [])
+
+    def test_acknowledged_confirmation_retry_is_idempotent_without_duplicate_audit_or_stock_writes(self):
+        database, transaction, request = self._confirmation_fixture()
+        reception_path = f"organizations/{receptions.ORG_ID}/receptions/reception-1"
+        planned = transaction.documents[reception_path]["plannedPallets"]
+        request.data["acceptQuantityVariance"] = True
+        request.data["quantityVarianceAcknowledgement"] = receptions._calculate_reception_box_totals(planned)
+
+        with (
+            patch.object(receptions.firestore, "client", return_value=database),
+            patch.object(receptions.firestore, "transactional", side_effect=lambda callback: callback),
+            patch.object(receptions, "_check_actor", return_value={"userId": "operator-1"}),
+        ):
+            first = inspect.unwrap(receptions.confirm_reception)(request)
+            retry = inspect.unwrap(receptions.confirm_reception)(request)
+
+        self.assertEqual(first["receptionId"], retry["receptionId"])
+        self.assertEqual(len(transaction.updates), 1)
+        audit_events = [data for ref, data in transaction.sets if "/audit_events/" in ref.path]
+        self.assertEqual(len(audit_events), 1)
+        self.assertFalse(any("inventory_movements" in ref.path for ref, _ in transaction.sets))
 
 
 class ReceptionCommandContractTests(unittest.TestCase):

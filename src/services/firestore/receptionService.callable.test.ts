@@ -104,6 +104,37 @@ describe("Reception write services", () => {
     });
   });
 
+  it("sends an explicit, reviewed box variance acknowledgement", async () => {
+    const callable = vi.fn().mockResolvedValue({ data: { idempotent: false } });
+    vi.mocked(httpsCallable).mockReturnValue(callable as never);
+    const variance = {
+      programmedBoxes: 10,
+      verifiedBoxes: 9,
+      hasMismatch: true,
+      products: [{
+        productId: "product-1",
+        productName: "Agua mineral",
+        programmedBoxes: 10,
+        verifiedBoxes: 9,
+        difference: -1,
+      }],
+    };
+
+    await new ReceptionService({} as never, "org_exepa_001").confirmReception(
+      "reception-op-1",
+      "ignored-client-actor",
+      "op-confirm-variance-1",
+      variance,
+    );
+
+    expect(callable).toHaveBeenCalledWith({
+      receptionId: "reception-op-1",
+      operationId: "op-confirm-variance-1",
+      acceptQuantityVariance: true,
+      quantityVarianceAcknowledgement: variance,
+    });
+  });
+
   it("validates a QR against its current reception without activating it", async () => {
     const callable = vi.fn().mockResolvedValue({
       data: {

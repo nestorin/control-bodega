@@ -35,7 +35,7 @@ export function ExportButtons({ gridData, filters, viewMode }: ExportButtonsProp
   const exportCsv = () => {
     if (!gridData) return;
 
-    const headers = ["Producto", "SKU", ...MONTH_NAMES, "Total"];
+    const headers = ["Producto", "SKU", ...MONTH_NAMES, `Total (${viewMode})`];
     const rows = gridData.rows.map((cell) => {
       const values = viewMode === "cajas" ? cell.monthlyCajas : cell.monthlyTarimas;
       const total = viewMode === "cajas" ? cell.rowTotalCajas : cell.rowTotalTarimas;
@@ -64,7 +64,7 @@ export function ExportButtons({ gridData, filters, viewMode }: ExportButtonsProp
     const printWindow = window.open("", "_blank");
     if (!printWindow) return;
 
-    const headers = ["Producto", "SKU", ...MONTH_NAMES, "Total"];
+    const headers = ["Producto", "SKU", ...MONTH_NAMES, `Total (${viewMode})`];
     const rows = gridData.rows.map((cell) => {
       const values = viewMode === "cajas" ? cell.monthlyCajas : cell.monthlyTarimas;
       const total = viewMode === "cajas" ? cell.rowTotalCajas : cell.rowTotalTarimas;

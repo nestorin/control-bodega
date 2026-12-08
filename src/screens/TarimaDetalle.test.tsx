@@ -88,6 +88,7 @@ describe("TarimaDetalle QR", () => {
     );
 
     const qrImage = await screen.findByAltText(`Código QR ${QR_IDENTIFIER}`);
+    expect(await screen.findByText("10 cajas")).toBeInTheDocument();
     expect(mockServices.generateReceptionQrPngs).toHaveBeenCalledWith([QR_IDENTIFIER]);
     expect(qrImage.getAttribute("src")).toBe(QR_PNG);
 

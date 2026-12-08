@@ -720,7 +720,7 @@ export default function TarimaDetalle({
                       fontWeight: 800,
                     }}
                   >
-                    {data.quantity} {data.unit}
+                    {data.quantity} cajas
                   </p>
                 </div>
               </div>

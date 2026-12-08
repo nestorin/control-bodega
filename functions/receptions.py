@@ -238,13 +238,14 @@ def _validate_reception_pallet_quantity(reception, planned_pallet, quantity):
         )
 
 
-def _validate_reception_box_totals(planned_pallets):
-    """Require every product's received pallet boxes to equal its planned box total."""
+def _calculate_reception_box_totals(planned_pallets):
+    """Calculate planned and actually received boxes per product and overall."""
     if not isinstance(planned_pallets, list) or not planned_pallets:
         raise https_fn.HttpsError("failed-precondition", "Reception has no pallet plan")
 
     planned_by_product = {}
     received_by_product = {}
+    names_by_product = {}
     for pallet in planned_pallets:
         product_id = pallet.get("productId")
         quantity = pallet.get("quantity")
@@ -261,12 +262,31 @@ def _validate_reception_box_totals(planned_pallets):
             raise https_fn.HttpsError("failed-precondition", "Reception pallet box quantity is invalid")
         planned_by_product[product_id] = planned_by_product.get(product_id, 0) + quantity
         received_by_product[product_id] = received_by_product.get(product_id, 0) + received_quantity
+        product_name = pallet.get("productName")
+        if isinstance(product_name, str) and product_name.strip():
+            names_by_product[product_id] = product_name.strip()
 
-    if planned_by_product != received_by_product:
-        raise https_fn.HttpsError(
-            "failed-precondition",
-            "Received pallet boxes must match the reception quantity for every product",
-        )
+    product_ids = sorted(set(planned_by_product) | set(received_by_product))
+    products = [
+        {
+            "productId": product_id,
+            "productName": names_by_product.get(product_id, product_id),
+            "programmedBoxes": planned_by_product.get(product_id, 0),
+            "verifiedBoxes": received_by_product.get(product_id, 0),
+            "difference": received_by_product.get(product_id, 0) - planned_by_product.get(product_id, 0),
+        }
+        for product_id in product_ids
+    ]
+    programmed_boxes = sum(planned_by_product.values())
+    verified_boxes = sum(received_by_product.values())
+    return {
+        "programmedBoxes": programmed_boxes,
+        "verifiedBoxes": verified_boxes,
+        "products": products,
+        "hasMismatch": programmed_boxes != verified_boxes or any(
+            product["difference"] != 0 for product in products
+        ),
+    }
 
 
 def _iso_expiry(value, required=False):
@@ -843,6 +863,13 @@ def _update_reception(req, action):
     operation_ref = root.collection("reception_operations").document(operation_id)
     evidence = data.get("evidencePhotos")
     metadata = data.get("evidenceMetadata", {})
+    accept_quantity_variance = data.get("acceptQuantityVariance", False)
+    acknowledged_variance = data.get("quantityVarianceAcknowledgement")
+    if action == "confirm":
+        if not isinstance(accept_quantity_variance, bool):
+            raise https_fn.HttpsError("invalid-argument", "acceptQuantityVariance must be a boolean")
+        if acknowledged_variance is not None and not isinstance(acknowledged_variance, dict):
+            raise https_fn.HttpsError("invalid-argument", "quantityVarianceAcknowledgement is invalid")
     if action == "evidence":
         if (
             not isinstance(evidence, dict)
@@ -854,6 +881,13 @@ def _update_reception(req, action):
             "receptionId": reception_id,
             "evidencePhotos": evidence,
             "evidenceMetadata": metadata,
+        }
+    elif action == "confirm":
+        payload = {
+            "receptionId": reception_id,
+            "action": action,
+            "acceptQuantityVariance": accept_quantity_variance,
+            "quantityVarianceAcknowledgement": acknowledged_variance,
         }
     else:
         payload = {"receptionId": reception_id, "action": action}
@@ -904,6 +938,7 @@ def _update_reception(req, action):
         if expected is not None and current_version != expected:
             raise _error("Reception version precondition failed")
         updates = {"version": current_version + 1, "updatedAt": firestore.SERVER_TIMESTAMP}
+        quantity_variance = None
         if action == "confirm":
             if reception.get("status") != "IN_PROGRESS":
                 raise _error("Only IN_PROGRESS receptions can be confirmed")
@@ -914,8 +949,27 @@ def _update_reception(req, action):
                 pallet.get("status") not in {"ACTIVE", "RECEIVED"} for pallet in planned
             ):
                 raise _error("Every planned pallet must be activated before confirming reception")
-            _validate_reception_box_totals(planned)
+            quantity_variance = _calculate_reception_box_totals(planned)
+            if quantity_variance["hasMismatch"]:
+                if not accept_quantity_variance:
+                    raise https_fn.HttpsError(
+                        "failed-precondition",
+                        "Programmed and verified box totals differ. Confirm to continue.",
+                        quantity_variance,
+                    )
+                if acknowledged_variance != quantity_variance:
+                    raise https_fn.HttpsError(
+                        "failed-precondition",
+                        "Reception box totals changed. Review the updated discrepancy before continuing.",
+                        quantity_variance,
+                    )
             updates.update({"status": "CONFIRMED", "receivedAt": firestore.SERVER_TIMESTAMP})
+            if quantity_variance["hasMismatch"]:
+                updates["quantityVarianceAcknowledgement"] = {
+                    **quantity_variance,
+                    "acknowledgedByUserId": actor["userId"],
+                    "acknowledgedAt": firestore.SERVER_TIMESTAMP,
+                }
         elif action == "evidence":
             merged_evidence = dict(stored_evidence)
             for field, path in evidence.items():
@@ -929,10 +983,16 @@ def _update_reception(req, action):
             raise https_fn.HttpsError("invalid-argument", "Unknown reception action")
         transaction.update(reception_ref, updates)
         audit_ref = root.collection("audit_events").document()
-        transaction.set(audit_ref, {"organizationId": ORG_ID, "warehouseId": warehouse_id,
+        audit_event = {"organizationId": ORG_ID, "warehouseId": warehouse_id,
             "entityType": "reception", "entityId": reception_id, "action": action.upper(),
             "actorUserId": actor["userId"], "operationId": operation_id,
-            "occurredAt": firestore.SERVER_TIMESTAMP, "schemaVersion": 1})
+            "occurredAt": firestore.SERVER_TIMESTAMP, "schemaVersion": 1}
+        if action == "confirm" and quantity_variance and quantity_variance["hasMismatch"]:
+            audit_event.update({
+                "quantityVarianceAcknowledged": True,
+                "quantityVariance": quantity_variance,
+            })
+        transaction.set(audit_ref, audit_event)
         result = {"receptionId": reception_id, "version": current_version + 1, "idempotent": False}
         transaction.set(operation_ref, {"kind": action, "payloadDigest": digest, "result": result,
             "actorUserId": actor["userId"], "createdAt": firestore.SERVER_TIMESTAMP})

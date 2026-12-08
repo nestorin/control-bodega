@@ -61,6 +61,7 @@ interface TarimaEscaneada {
   id: string;
   productoNombre: string;
   timestamp: string;
+  cajas?: number;
 }
 
 interface Evidencia {
@@ -1386,6 +1387,7 @@ function Paso2({
     }
 
     let producto: Producto;
+    let scannedPalletQuantity: number | undefined;
     // The canonical identifier is the one the backend compares literally.
     let canonicalId = rawId;
 
@@ -1397,6 +1399,7 @@ function Paso2({
         setScanning(false);
         return;
       }
+      scannedPalletQuantity = Number(pallet.quantity);
       canonicalId = pallet.qrIdentifier;
       // The product comes from the pallet, matched against the shipment lines.
       const match = embarque.productos.find((p) => (p.productId ?? p.id) === pallet.productId);
@@ -1441,6 +1444,7 @@ function Paso2({
         const nueva: TarimaEscaneada = {
           id: canonicalId,
           productoNombre: producto.nombre,
+          cajas: scannedPalletQuantity,
           timestamp: new Date().toLocaleTimeString("es-MX", {
             hour: "2-digit",
             minute: "2-digit",
@@ -1493,6 +1497,9 @@ function Paso2({
   const productoProgress = embarque.productos.map((p) => ({
     ...p,
     scanned: embarque.tarimasEscaneadas.filter((t) => t.productoNombre === p.nombre).length,
+    scannedBoxes: embarque.tarimasEscaneadas
+      .filter((t) => t.productoNombre === p.nombre)
+      .reduce((total, pallet) => total + (Number(pallet.cajas) || 0), 0),
   }));
 
   return (
@@ -1670,6 +1677,9 @@ function Paso2({
                     {p.scanned} / {p.tarimasDeclaradas} tarimas
                   </p>
                 </div>
+                <p className="mb-1 text-xs text-[#607078]">
+                  Pedido: {p.cantidad} cajas · Verificadas: {p.scannedBoxes} cajas
+                </p>
                 <div className="bg-[#dce4e7] h-[6px] rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full transition-all"
@@ -1754,7 +1764,7 @@ function Paso2({
                       className="text-[11px] text-[#607078]"
                       style={{ fontFamily: "'Inter', sans-serif" }}
                     >
-                      {t.productoNombre}
+                      {t.productoNombre} · {Number.isFinite(t.cajas) ? `${t.cajas} cajas` : "Cantidad no disponible"}
                     </p>
                   </div>
                 </div>
@@ -3544,7 +3554,7 @@ export default function Embarques({
                       className="text-[11px] text-[#607078]"
                       style={{ fontFamily: "'Inter', sans-serif" }}
                     >
-                      {t.productoNombre}
+                      {t.productoNombre} · {Number.isFinite(t.cajas) ? `${t.cajas} cajas` : "Cantidad no disponible"}
                     </p>
                   </div>
                 ))
