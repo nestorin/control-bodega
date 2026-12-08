@@ -111,13 +111,15 @@ describe("Reception write services", () => {
       programmedBoxes: 10,
       verifiedBoxes: 9,
       hasMismatch: true,
-      products: [{
-        productId: "product-1",
-        productName: "Agua mineral",
-        programmedBoxes: 10,
-        verifiedBoxes: 9,
-        difference: -1,
-      }],
+      products: [
+        {
+          productId: "product-1",
+          productName: "Agua mineral",
+          programmedBoxes: 10,
+          verifiedBoxes: 9,
+          difference: -1,
+        },
+      ],
     };
 
     await new ReceptionService({} as never, "org_exepa_001").confirmReception(

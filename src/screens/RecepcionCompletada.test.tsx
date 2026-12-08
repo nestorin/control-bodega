@@ -13,7 +13,11 @@ vi.mock("@/config/featureFlags", () => ({
   isFeatureEnabled: () => firestoreHarness.enabled,
 }));
 vi.mock("@/hooks/useFirestore", () => ({
-  useDocument: () => ({ data: firestoreHarness.reception, loading: firestoreHarness.loading, error: null }),
+  useDocument: () => ({
+    data: firestoreHarness.reception,
+    loading: firestoreHarness.loading,
+    error: null,
+  }),
   useCollection: () => ({ data: [], loading: false, error: null }),
   useOfflineQueue: () => ({ enqueue: vi.fn(), isOnline: true }),
 }));
@@ -72,9 +76,14 @@ describe("RecepcionCompletada without Firestore observation", () => {
     firestoreHarness.enabled = true;
     firestoreHarness.reception = {
       status: "IN_PROGRESS",
-      plannedPallets: [{
-        productId: "p1", productName: "Agua", quantity: 10, receivedQuantity: 8,
-      }],
+      plannedPallets: [
+        {
+          productId: "p1",
+          productName: "Agua",
+          quantity: 10,
+          receivedQuantity: 8,
+        },
+      ],
     };
     const user = userEvent.setup();
     render(<RecepcionCompletada />);
@@ -95,9 +104,14 @@ describe("RecepcionCompletada without Firestore observation", () => {
     firestoreHarness.enabled = true;
     firestoreHarness.reception = {
       status: "IN_PROGRESS",
-      plannedPallets: [{
-        productId: "p1", productName: "Agua", quantity: 10, receivedQuantity: 8,
-      }],
+      plannedPallets: [
+        {
+          productId: "p1",
+          productName: "Agua",
+          quantity: 10,
+          receivedQuantity: 8,
+        },
+      ],
     };
     const user = userEvent.setup();
     render(<RecepcionCompletada />);
@@ -105,23 +119,27 @@ describe("RecepcionCompletada without Firestore observation", () => {
     await user.click(await screen.findByRole("button", { name: "Confirmar recepción" }));
     expect(firestoreHarness.confirm).not.toHaveBeenCalled();
     await user.click(screen.getByRole("button", { name: "Continuar" }));
-    await waitFor(() => expect(firestoreHarness.confirm).toHaveBeenCalledWith(
-      "reception-op-1",
-      "user",
-      expect.any(String),
-      {
-        programmedBoxes: 10,
-        verifiedBoxes: 8,
-        hasMismatch: true,
-        products: [{
-          productId: "p1",
-          productName: "Agua",
+    await waitFor(() =>
+      expect(firestoreHarness.confirm).toHaveBeenCalledWith(
+        "reception-op-1",
+        "user",
+        expect.any(String),
+        {
           programmedBoxes: 10,
           verifiedBoxes: 8,
-          difference: -2,
-        }],
-      },
-    ));
+          hasMismatch: true,
+          products: [
+            {
+              productId: "p1",
+              productName: "Agua",
+              programmedBoxes: 10,
+              verifiedBoxes: 8,
+              difference: -2,
+            },
+          ],
+        },
+      ),
+    );
     firestoreHarness.enabled = false;
   });
 });

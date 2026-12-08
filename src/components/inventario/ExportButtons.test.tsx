@@ -4,15 +4,17 @@ import { ExportButtons } from "./ExportButtons";
 import type { GridData } from "@/types/csvImport";
 
 const gridData: GridData = {
-  rows: [{
-    productId: "product-1",
-    productName: "Agua mineral",
-    productSku: "AG-1",
-    monthlyCajas: Array(12).fill(1),
-    monthlyTarimas: Array(12).fill(2),
-    rowTotalCajas: 12,
-    rowTotalTarimas: 24,
-  }],
+  rows: [
+    {
+      productId: "product-1",
+      productName: "Agua mineral",
+      productSku: "AG-1",
+      monthlyCajas: Array(12).fill(1),
+      monthlyTarimas: Array(12).fill(2),
+      rowTotalCajas: 12,
+      rowTotalTarimas: 24,
+    },
+  ],
   columnTotalsCajas: Array(12).fill(1),
   columnTotalsTarimas: Array(12).fill(2),
   grandTotalCajas: 12,

@@ -1764,7 +1764,8 @@ function Paso2({
                       className="text-[11px] text-[#607078]"
                       style={{ fontFamily: "'Inter', sans-serif" }}
                     >
-                      {t.productoNombre} · {Number.isFinite(t.cajas) ? `${t.cajas} cajas` : "Cantidad no disponible"}
+                      {t.productoNombre} ·{" "}
+                      {Number.isFinite(t.cajas) ? `${t.cajas} cajas` : "Cantidad no disponible"}
                     </p>
                   </div>
                 </div>
@@ -3554,7 +3555,8 @@ export default function Embarques({
                       className="text-[11px] text-[#607078]"
                       style={{ fontFamily: "'Inter', sans-serif" }}
                     >
-                      {t.productoNombre} · {Number.isFinite(t.cajas) ? `${t.cajas} cajas` : "Cantidad no disponible"}
+                      {t.productoNombre} ·{" "}
+                      {Number.isFinite(t.cajas) ? `${t.cajas} cajas` : "Cantidad no disponible"}
                     </p>
                   </div>
                 ))

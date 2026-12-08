@@ -263,13 +263,14 @@ export function mapShipmentEvidence(shipment: any): EvidenciaData {
     evidenceId: `EV-${shipment.id}`,
     shipmentId: shipment.id,
     source: "shipment",
-    orderBoxes: Array.isArray(shipment.lines) && shipment.lines.length > 0
-      ? shipment.lines.every(
-          (line: any) => line.unit === "cajas" && Number.isInteger(line.cantidad),
-        )
-        ? shipment.lines.reduce((total: number, line: any) => total + line.cantidad, 0)
-        : undefined
-      : undefined,
+    orderBoxes:
+      Array.isArray(shipment.lines) && shipment.lines.length > 0
+        ? shipment.lines.every(
+            (line: any) => line.unit === "cajas" && Number.isInteger(line.cantidad),
+          )
+          ? shipment.lines.reduce((total: number, line: any) => total + line.cantidad, 0)
+          : undefined
+        : undefined,
     pallets: Array.isArray(shipment.tarimasEscaneadas)
       ? shipment.tarimasEscaneadas.map((pallet: any, index: number) => ({
           palletNumber: index + 1,
@@ -611,20 +612,20 @@ export default function Evidencias() {
         );
         const received = docs.filter((pallet) => ["RECEIVED", "STORED"].includes(pallet.status));
         pallets = (evidence.pallets || []).map((planned, index) => {
-          const pallet = received.find((candidate: any) =>
-            planned.qrIdentifier && candidate.qrIdentifier === planned.qrIdentifier,
+          const pallet = received.find(
+            (candidate: any) =>
+              planned.qrIdentifier && candidate.qrIdentifier === planned.qrIdentifier,
           );
           return {
-          palletNumber:
-            pallet?.palletNumber ?? planned.palletNumber ?? index + 1,
-          qrIdentifier: planned.qrIdentifier,
-          quantity:
-            typeof pallet?.quantity === "number" && Number.isInteger(pallet.quantity)
-              ? pallet.quantity
-              : planned.quantity ?? null,
-          programmedQuantity: planned.programmedQuantity,
-          lot: pallet?.lot || planned.lot,
-          expiryDate: pallet?.expiryDate || planned.expiryDate,
+            palletNumber: pallet?.palletNumber ?? planned.palletNumber ?? index + 1,
+            qrIdentifier: planned.qrIdentifier,
+            quantity:
+              typeof pallet?.quantity === "number" && Number.isInteger(pallet.quantity)
+                ? pallet.quantity
+                : (planned.quantity ?? null),
+            programmedQuantity: planned.programmedQuantity,
+            lot: pallet?.lot || planned.lot,
+            expiryDate: pallet?.expiryDate || planned.expiryDate,
           };
         });
       } else if (fsServices && evidence.source === "shipment" && evidence.pallets?.length) {
@@ -668,9 +669,10 @@ export default function Evidencias() {
         lot: evidence.lote,
         expiryDate: evidence.caducidad,
         receivedPalletCount: evidence.receptionId ? pallets.length : evidence.tarimas,
-        programmedBoxes: evidence.source === "reception" ? evidence.programmedBoxes ?? null : undefined,
+        programmedBoxes:
+          evidence.source === "reception" ? (evidence.programmedBoxes ?? null) : undefined,
         verifiedBoxes,
-        orderBoxes: evidence.source === "shipment" ? evidence.orderBoxes ?? null : undefined,
+        orderBoxes: evidence.source === "shipment" ? (evidence.orderBoxes ?? null) : undefined,
         trailerPhoto,
         productPhoto,
         purchaseOrderPhoto,
