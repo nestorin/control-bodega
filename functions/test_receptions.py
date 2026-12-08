@@ -25,6 +25,66 @@ from receptions import (
 )
 
 
+class ReceptionVariablePalletTests(unittest.TestCase):
+    def test_variable_pallet_counts_must_preserve_the_product_box_total(self):
+        planned = [
+            {
+                "productId": "product-1",
+                "quantity": 5,
+                "receivedQuantity": 7,
+                "status": "RECEIVED",
+            },
+            {
+                "productId": "product-1",
+                "quantity": 5,
+                "receivedQuantity": 3,
+                "status": "RECEIVED",
+            },
+        ]
+
+        receptions._validate_reception_box_totals(planned)
+
+    def test_confirmation_rejects_under_received_boxes(self):
+        planned = [
+            {
+                "productId": "product-1",
+                "quantity": 5,
+                "receivedQuantity": 4,
+                "status": "RECEIVED",
+            },
+            {
+                "productId": "product-1",
+                "quantity": 5,
+                "receivedQuantity": 4,
+                "status": "RECEIVED",
+            },
+        ]
+
+        with self.assertRaises(https_fn.HttpsError):
+            receptions._validate_reception_box_totals(planned)
+
+    def test_registration_cannot_overfill_and_leave_zero_boxes_for_another_pallet(self):
+        planned = [
+            {
+                "productId": "product-1",
+                "quantity": 5,
+                "receivedQuantity": 8,
+                "status": "RECEIVED",
+                "qrIdentifier": "TQR-1",
+            },
+            {
+                "productId": "product-1",
+                "quantity": 5,
+                "status": "IN_CAPTURE",
+                "qrIdentifier": "TQR-2",
+            },
+        ]
+        reception = {"plannedPallets": planned}
+
+        with self.assertRaises(https_fn.HttpsError):
+            receptions._validate_reception_pallet_quantity(reception, planned[1], 3)
+
+
 class ReceptionCommandContractTests(unittest.TestCase):
     def test_almacenista_can_pass_reception_actor_boundary(self):
         request = SimpleNamespace(auth=SimpleNamespace(uid="warehouse-user", token={}))
@@ -385,7 +445,7 @@ class ReceptionCommandContractTests(unittest.TestCase):
             "warehouseId": "wh_tehuacan_1",
             "productId": "product-1",
             "qrIdentifier": qr_identifier,
-            "quantity": 24,
+            "quantity": 20,
             "unit": "cajas",
             "lot": "L-001",
             "expiryDate": "2027-03-15",
@@ -411,7 +471,11 @@ class ReceptionCommandContractTests(unittest.TestCase):
         self.assertEqual(lot_projection["lot"], "L-001")
         self.assertEqual(lot_projection["expiryDate"], datetime(2027, 3, 15, tzinfo=timezone.utc))
         self.assertEqual(lot_projection["monthKey"], "Mar-27")
-        self.assertEqual(lot_projection["cajas"], 24)
+        self.assertEqual(lot_projection["cajas"], 20)
+        pallet_writes = [write for write in transaction.sets if "/pallets/" in write[0].path]
+        self.assertEqual(pallet_writes[0][1]["quantity"], 20)
+        self.assertEqual(transaction.updates[0][1]["plannedPallets"][0]["quantity"], 24)
+        self.assertEqual(transaction.updates[0][1]["plannedPallets"][0]["receivedQuantity"], 20)
 
         second_qr_identifier = "TQR-reception-1-002"
         lot_projection_id = _lot_projection_id("wh_tehuacan_1", "product-1", "L-001", "2027-03-15")

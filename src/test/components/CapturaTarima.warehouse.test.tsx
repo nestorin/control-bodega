@@ -336,4 +336,39 @@ describe("CapturaTarima warehouse ownership", () => {
       expect.anything(),
     );
   });
+
+  it("registers the actual box count when a pallet differs from its planned split", async () => {
+    const twoPalletReception = {
+      ...currentReception,
+      tarimas: 2,
+      plannedPallets: [
+        {
+          ...currentReception.plannedPallets[0],
+          quantity: 5,
+        },
+        {
+          ...currentReception.plannedPallets[0],
+          palletNumber: 2,
+          quantity: 5,
+          qrIdentifier: `${receptionQr.slice(0, -3)}002`,
+        },
+      ],
+    };
+    renderCaptura(vi.fn(), twoPalletReception);
+    await waitForActiveWarehouse();
+    await scanReceptionQr();
+    expect(await screen.findByText("✓ QR Detectado")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Cajas recibidas *"), {
+      target: { value: "7" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Guardar y siguiente/ }));
+
+    await waitFor(() => expect(harness.createPalletsForReception).toHaveBeenCalledTimes(1));
+    expect(harness.createPalletsForReception.mock.calls[0][1][0]).toMatchObject({
+      qrIdentifier: receptionQr,
+      quantity: 7,
+      unit: "cajas",
+    });
+  });
 });
