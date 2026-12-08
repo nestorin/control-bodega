@@ -112,8 +112,12 @@ test.describe("FEFO: Lotes y Caducidades", () => {
     expect(await statNumber(page, /Vencidos:\s*\d/)).toBe(t.vencido);
     expect(await statNumber(page, /Total:\s*\d+\s*lotes/)).toBe(SEED_LOTS.length);
 
-    // Orden por caducidad ascendente: el más vencido siempre encabezado.
-    await expect(page.locator("tbody tr").first()).toContainText("PRODUCTO VENCIDO E2E");
+    // FEFO is ordered by the earliest expiry across every seeded lot. The
+    // fixed catalog lot can expire before the synthetic clock-relative lot.
+    const earliestLot = SEED_LOTS.reduce((earliest, lot) =>
+      lot.expiry < earliest.expiry ? lot : earliest,
+    );
+    await expect(page.locator("tbody tr").first()).toContainText(earliestLot.name);
   });
 
   test("clasifica cada lote con el badge correcto (clock-aware)", async ({ page }) => {
