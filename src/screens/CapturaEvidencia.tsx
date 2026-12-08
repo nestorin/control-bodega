@@ -215,7 +215,12 @@ export default function CapturaEvidencia({
   // ============================================
   // New Architecture Hooks
   // ============================================
-  const { currentReception: ctxCurrentReception, navigate, transition } = useReceptionFlow();
+  const {
+    currentReception: ctxCurrentReception,
+    setCurrentReception,
+    navigate,
+    transition,
+  } = useReceptionFlow();
 
   const { catalogoProductos } = useCatalogos();
 
@@ -483,6 +488,13 @@ export default function CapturaEvidencia({
       return;
     }
     if (!(await handleSave())) return;
+    if (currentReception) {
+      setCurrentReception({
+        ...currentReception,
+        lote: form.lote.trim(),
+        caducidad: form.caducidad,
+      });
+    }
     // Pass evidence data to parent via ReceptionFlow
     transition("pallets");
     onContinue();
