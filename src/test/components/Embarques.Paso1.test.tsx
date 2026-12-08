@@ -108,6 +108,62 @@ describe("Embarques product selection", () => {
     fireEvent.click(screen.getByRole("button", { name: /Continuar a carga/ }));
     expect(onNext).toHaveBeenCalledTimes(1);
   });
+
+  it("passes declared pallet counts to the next step as one atomic shipment update", () => {
+    let current = {
+      id: "EMB-2",
+      folio: "FAC-2",
+      cliente: "Cliente",
+      bodega: "Tehuacan-2",
+      productos: [
+        {
+          ...state(),
+          nombre: "Producto canónico",
+          productId: "prod-1",
+          cantidad: 6,
+        },
+      ],
+      tarimasEscaneadas: [],
+      evidencePhotos: {
+        loadedTrailer: [],
+        trailerBox: "",
+        internalSeal: "",
+        externalSeal: "",
+        signedDocument: "",
+        invoice: "factura.jpg",
+        carrier: "",
+      },
+      status: "programado" as const,
+      paso: 1 as const,
+      fechaCreacion: "2026-01-01",
+    };
+    const onChange = vi.fn((next) => {
+      current = next;
+    });
+    const onNext = vi.fn();
+    const props = () => ({
+      embarque: current,
+      onChange,
+      onNext,
+      catalogoProductos: catalog,
+      catalogoConversiones: [],
+      conversionSource: "fallback" as const,
+    });
+    const view = render(<Paso1 {...props()} />);
+
+    fireEvent.change(screen.getByPlaceholderText("—"), { target: { value: "1" } });
+    view.rerender(<Paso1 {...props()} />);
+    onChange.mockClear();
+
+    fireEvent.click(screen.getByRole("button", { name: /Continuar a carga/ }));
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(onNext).toHaveBeenCalledWith(
+      expect.objectContaining({
+        productos: [expect.objectContaining({ tarimasDeclaradas: 1 })],
+      }),
+    );
+  });
 });
 
 describe("Embarques shipment preparation", () => {
