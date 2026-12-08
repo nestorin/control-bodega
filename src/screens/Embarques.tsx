@@ -1305,7 +1305,6 @@ function Paso2({
   const [qrInput, setQrInput] = useState("");
   const [caducidadAlert, setCaducidadAlert] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [showCerrar, setShowCerrar] = useState(false);
   const [scanning, setScanning] = useState(false);
   const [activeQr, setActiveQr] = useState<string | null>(null);
   const {
@@ -1320,6 +1319,8 @@ function Paso2({
   useEffect(() => () => stopScanning(), [stopScanning]);
 
   const tarimasTotales = totalTarimas(embarque.productos);
+  const showCerrar =
+    tarimasTotales > 0 && embarque.tarimasEscaneadas.length >= tarimasTotales;
 
   /**
    * Resolve the scanned code to the pallet document that owns it.
@@ -1481,8 +1482,6 @@ function Paso2({
     setActiveQr(canonicalId);
     stopScanning();
 
-    const total = updated.tarimasEscaneadas.length;
-    setShowCerrar(total >= tarimasTotales);
     setQrInput("");
     setScanning(false);
   }
@@ -3627,7 +3626,7 @@ export default function Embarques({
           <Paso2
             embarque={activeEmbarque}
             onChange={updateActive}
-            onNext={goNextPaso}
+            onNext={() => goNextPaso()}
             useFirestore={useFirestore}
             fsServices={fsServices}
           />
@@ -3705,7 +3704,7 @@ export default function Embarques({
               <Paso2
                 embarque={activeEmbarque!}
                 onChange={updateActive}
-                onNext={goNextPaso}
+                onNext={() => goNextPaso()}
                 useFirestore={useFirestore}
                 fsServices={fsServices}
               />

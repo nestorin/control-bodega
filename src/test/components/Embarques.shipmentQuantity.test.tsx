@@ -200,6 +200,45 @@ describe("Embarques shipment line quantity", () => {
     expect(payload.lines[0].quantity).not.toBe("1");
   });
 
+  it("advances a fully scanned Firestore shipment from loading to evidence", async () => {
+    const user = userEvent.setup();
+    seedShipment({
+      lines: [
+        {
+          productId: "CB0401",
+          quantity: 1,
+          unit: "cajas",
+          palletsScanned: [CANONICAL_QR],
+        },
+      ],
+      tarimasEscaneadas: [
+        {
+          id: CANONICAL_QR,
+          productoNombre: "CB0401",
+          timestamp: "10:00",
+        },
+      ],
+    });
+    renderScreen();
+
+    await user.click(await screen.findByRole("button", { name: /Continuar/ }));
+
+    const closeLoading = await screen.findByRole("button", {
+      name: "Cerrar carga del embarque",
+    });
+    await user.click(closeLoading);
+
+    expect(await screen.findByText("Evidencia del embarque")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(mocks.update).toHaveBeenCalledWith(
+        "shipment-1",
+        expect.objectContaining({ paso: 3 }),
+        "user",
+        expect.stringMatching(/^op-/),
+      ),
+    );
+  });
+
   it("keeps a numeric string quantity completable", async () => {
     const user = userEvent.setup();
     seedShipment({ paso: 3, evidencePhotos: COMPLETE_EVIDENCE });
