@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PlannedReceptionPallet } from "@/services/firestore/types";
-import { resolveResumeTarget } from "./receptionResume";
+import { mapReceptionDocToReceptionData, resolveResumeTarget } from "./receptionResume";
 
 function plannedPallet(
   status: PlannedReceptionPallet["status"],
@@ -20,8 +20,12 @@ function plannedPallet(
 }
 
 describe("resolveResumeTarget", () => {
-  it("sends a draft to capture so it can become in progress", () => {
-    expect(resolveResumeTarget("DRAFT")).toBe("captura-tarima");
+  it("sends a draft without a plan to editing", () => {
+    expect(resolveResumeTarget("DRAFT")).toBe("editar-recepcion");
+  });
+
+  it("sends a draft without a generated pallet plan to editing", () => {
+    expect(resolveResumeTarget("DRAFT", [])).toBe("editar-recepcion");
   });
 
   it("keeps an in-progress reception in pallet capture", () => {
@@ -55,5 +59,31 @@ describe("resolveResumeTarget", () => {
 
   it("keeps the legacy single-argument call in pallet capture", () => {
     expect(resolveResumeTarget("IN_PROGRESS")).toBe("captura-tarima");
+  });
+});
+
+describe("mapReceptionDocToReceptionData", () => {
+  it("restores product and case quantity from persisted reception lines without creating pallet codes", () => {
+    const mapped = mapReceptionDocToReceptionData(
+      {
+        id: "reception-1",
+        warehouseId: "warehouse-1",
+        status: "DRAFT",
+        operationId: "op-1",
+        actorUserId: "user-1",
+      } as any,
+      [{ productId: "product-1", quantity: 24, unit: "cajas" } as any],
+    );
+
+    expect(mapped.productos).toEqual([
+      expect.objectContaining({
+        productId: "product-1",
+        nombre: "product-1",
+        cantidad: 24,
+        unidad: "cajas",
+      }),
+    ]);
+    expect(mapped.plannedPallets).toEqual([]);
+    expect(mapped.tarimas).toBe(0);
   });
 });

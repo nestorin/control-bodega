@@ -186,6 +186,49 @@ describe("EditarRecepcion", () => {
     expect(navigateMock).not.toHaveBeenCalled();
   });
 
+  it("restores a no-plan draft line and requires an explicit pallet count before creating codes", async () => {
+    const noPlanDraft = {
+      ...receptionDraft,
+      plannedPallets: [],
+      palletCount: 0,
+      productos: [
+        {
+          productId: "product-1",
+          codigo: null,
+          nombre: "product-1",
+          unidad: "cajas",
+          cantidad: 24,
+          precio: 0,
+          importe: 0,
+          estadoMatch: "confirmado",
+        },
+      ],
+    };
+    const onSave = vi.fn();
+    renderWithAppProviders(
+      <EditarRecepcion
+        recId="reception-1"
+        suppliers={suppliers}
+        products={products}
+        onSave={onSave}
+      />,
+      { editReceptionData: noPlanDraft as any },
+    );
+
+    expect(await screen.findByDisplayValue("Producto real")).toBeInTheDocument();
+    expect(screen.getByDisplayValue("24")).toBeInTheDocument();
+    expect(screen.getByRole("spinbutton", { name: "Tarimas línea 1" })).toHaveValue(0);
+
+    fireEvent.change(screen.getByRole("spinbutton", { name: "Tarimas línea 1" }), {
+      target: { value: "2" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar cambios" }));
+
+    await waitFor(() => expect(mockServices.editReception).toHaveBeenCalledOnce());
+    expect(mockServices.editReception.mock.calls[0][1].plannedPallets).toHaveLength(2);
+    expect(onSave).toHaveBeenCalledOnce();
+  });
+
   it("returns to the canonical reception list when no legacy back callback is provided", async () => {
     renderWithAppProviders(
       <EditarRecepcion recId="reception-1" suppliers={suppliers} products={products} />,

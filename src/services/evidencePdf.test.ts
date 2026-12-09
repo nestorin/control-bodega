@@ -70,6 +70,14 @@ afterEach(() => {
 });
 
 describe("buildEvidencePdfViewModel", () => {
+  it("does not label shipment report fields as lot or expiry", async () => {
+    await generateEvidencePdf({ ...baseInput, operationType: "shipment", productPhoto: null });
+    const text = pdfMock.state.texts.join(" ");
+    expect(text).not.toMatch(/Ítem recibido|Lote|Caducidad/);
+    expect(text).toContain("Tarimas embarcadas");
+    expect(text).not.toContain("Tarimas recibidas");
+    expect(text).toContain("EVIDENCIA DE EMBARQUE");
+  });
   it("includes receipt identity, supplier, order, count, photos, and separate pallet lot/expiry", () => {
     const view = buildEvidencePdfViewModel({
       ...baseInput,

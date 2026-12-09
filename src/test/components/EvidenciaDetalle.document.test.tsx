@@ -65,6 +65,38 @@ describe("evidence document display", () => {
     expect(legacy.orderBoxes).toBeUndefined();
   });
 
+  it("uses shipment-specific detail labels and omits reception-only lot and expiry", () => {
+    renderWithAppProviders(<EvidenciaDetalle />, {
+      initialReceptionState: {
+        selectedEvidencia: {
+          id: "shipment-1",
+          source: "shipment",
+          shipmentId: "shipment-1",
+          evidenceId: "evidence-ship-1",
+          proveedor: "Proveedor",
+          proveedorLogistico: "Carrier",
+          item: "Producto",
+          tarimas: 2,
+          caducidad: "2027-01-01",
+          lote: "LOT-X",
+          ocFolio: "EMB-1",
+          fecha: "2026-09-20",
+          hora: "10:00",
+          pallets: [],
+          estado: "COMPLETADA",
+          color: "#3276a8",
+          bg: "#e8f2f7",
+          img: "/assets/check.svg",
+        },
+      },
+    });
+    expect(screen.getByText("Ítem embarcado")).toBeInTheDocument();
+    expect(screen.getByText("Tarimas embarcadas")).toBeInTheDocument();
+    expect(screen.queryByText("Ítem recibido")).not.toBeInTheDocument();
+    expect(screen.queryByText("Lote")).not.toBeInTheDocument();
+    expect(screen.queryByText("Caducidad del producto")).not.toBeInTheDocument();
+  });
+
   it("maps and downloads the protected purchase-order document separately from photos", async () => {
     const documentPath =
       "organizations/org_exepa_001/warehouses/warehouse-1/receptions/reception-1/evidence/documentation.pdf";

@@ -89,4 +89,50 @@ describe("CapturaEvidencia document upload", () => {
     expect(screen.getByText(/El documento debe ser PDF/)).toBeInTheDocument();
     expect(mocks.uploadBytes).not.toHaveBeenCalled();
   });
+
+  it("announces pending, blocks duplicate Continue, and stays on the form when async save fails", async () => {
+    let rejectSave!: (error: Error) => void;
+    mocks.saveEvidence.mockReturnValue(
+      new Promise((_, reject) => {
+        rejectSave = reject;
+      }),
+    );
+    const onContinue = vi.fn();
+    const { container } = renderWithAppProviders(
+      <CapturaEvidencia
+        onContinue={onContinue}
+        receptionId="r1"
+        currentReception={{ warehouseId: "w1" }}
+      />,
+    );
+    for (const [index, input] of Array.from(
+      container.querySelectorAll<HTMLInputElement>('input[type="file"][accept="image/*"]'),
+    ).entries()) {
+      fireEvent.change(input, {
+        target: { files: [new File([`img${index}`], `img${index}.jpg`, { type: "image/jpeg" })] },
+      });
+    }
+    fireEvent.change(screen.getByLabelText("Nombre del proveedor"), {
+      target: { value: "Proveedor" },
+    });
+    fireEvent.change(screen.getByLabelText("Nombre del ítem a recibir"), {
+      target: { value: "Producto" },
+    });
+    fireEvent.change(screen.getByLabelText("Cantidad de tarimas a recibir"), {
+      target: { value: "1" },
+    });
+    fireEvent.change(screen.getByLabelText("Caducidad del producto"), {
+      target: { value: "2027-01-01" },
+    });
+    const button = screen.getByRole("button", { name: "Continuar" });
+    fireEvent.click(button);
+    expect(await screen.findByRole("button", { name: "Guardando…" })).toBeDisabled();
+    fireEvent.click(button);
+    expect(mocks.saveEvidence).toHaveBeenCalledOnce();
+    rejectSave(new Error("network unavailable"));
+    expect((await screen.findAllByText(/No se pudo guardar la evidencia/)).length).toBeGreaterThan(
+      0,
+    );
+    expect(onContinue).not.toHaveBeenCalled();
+  });
 });

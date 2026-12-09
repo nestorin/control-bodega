@@ -50,8 +50,8 @@ function isEditableDraft(reception: ReceptionDoc): boolean {
   const pallets = reception.plannedPallets ?? [];
   return (
     reception.status === "DRAFT" &&
-    pallets.length > 0 &&
-    pallets.every((pallet) => pallet.status === "PLANNED" && !pallet.activated)
+    (pallets.length === 0 ||
+      pallets.every((pallet) => pallet.status === "PLANNED" && !pallet.activated))
   );
 }
 
@@ -136,7 +136,8 @@ export default function EditarRecepcion({
       );
       setLogisticsProvider(receptionData.logisticsProvider || "");
 
-      // Initialize editable product lines from plannedPallets
+      // Restore from the persisted reception lines when this draft has no
+      // generated pallet plan yet.
       const plannedPallets = receptionData.plannedPallets ?? [];
       const linesMap = new Map<number, EditableProductLine>();
       plannedPallets.forEach((pallet) => {
@@ -155,6 +156,19 @@ export default function EditarRecepcion({
           });
         }
       });
+      if (plannedPallets.length === 0) {
+        (editReceptionData?.productos ?? []).forEach((product, lineIndex) => {
+          const catalogProduct = productCatalog.find((item) => item.id === product.productId);
+          linesMap.set(lineIndex, {
+            lineIndex,
+            productId: product.productId ?? "",
+            productName: catalogProduct?.nombre ?? product.nombre,
+            quantity: product.cantidad,
+            unit: product.unidad || "cajas",
+            pallets: 0,
+          });
+        });
+      }
       setProductLines(Array.from(linesMap.values()).sort((a, b) => a.lineIndex - b.lineIndex));
       setLoading(false);
       return;
@@ -237,6 +251,14 @@ export default function EditarRecepcion({
     );
   }
 
+  function handlePalletCountChange(lineIndex: number, pallets: number) {
+    setProductLines((prev) =>
+      prev.map((line) =>
+        line.lineIndex === lineIndex ? { ...line, pallets: Math.max(0, pallets) } : line,
+      ),
+    );
+  }
+
   function handleAddProductLine() {
     const nextLineIndex =
       productLines.length > 0 ? Math.max(...productLines.map((l) => l.lineIndex)) + 1 : 0;
@@ -272,6 +294,17 @@ export default function EditarRecepcion({
       if (!supplierRecord) throw new Error("No se encontró el proveedor en el catálogo.");
       if (productLines.some((line) => !line.productId || !line.productName.trim())) {
         throw new Error("Seleccioná cada producto del catálogo antes de guardar.");
+      }
+
+      if (
+        productLines.some(
+          (line) =>
+            !findCajasPorTarima(line.productName, catalogoConversiones) && line.pallets <= 0,
+        )
+      ) {
+        throw new Error(
+          "Indicá la cantidad de tarimas para cada producto sin conversión antes de generar códigos.",
+        );
       }
 
       // One line per edited product line; the backend derives palletsCreated.
@@ -546,6 +579,19 @@ export default function EditarRecepcion({
                     <p className="text-sm text-[#607078]">
                       Línea {line.lineIndex + 1} · {line.pallets} tarimas
                     </p>
+                    <label className="mt-2 grid min-w-0 gap-1 text-xs font-bold uppercase tracking-wide text-[#607078]">
+                      Tarimas línea {line.lineIndex + 1}
+                      <input
+                        type="number"
+                        min={0}
+                        value={line.pallets}
+                        onChange={(event) =>
+                          handlePalletCountChange(line.lineIndex, Number(event.target.value) || 0)
+                        }
+                        className="min-h-11 w-full min-w-0 rounded-lg border border-[#dce4e7] bg-white px-3 text-[13px] text-[#172126]"
+                        inputMode="numeric"
+                      />
+                    </label>
                   </ReceptionProductCard>
                 ) : (
                   <div

@@ -26,9 +26,7 @@ export function mapReceptionListItem(source: ReceptionListSource) {
     palletCount: source.plannedPallets?.length ?? source.palletCount ?? 0,
     date: date?.toLocaleDateString("es-ES") ?? "",
     status: source.status ?? "DRAFT",
-    canResume:
-      (source.status === "DRAFT" || source.status === "IN_PROGRESS") &&
-      Boolean(source.plannedPallets?.length),
+    canResume: source.status === "DRAFT" || source.status === "IN_PROGRESS",
   };
 }
 

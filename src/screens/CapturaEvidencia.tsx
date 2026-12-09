@@ -261,6 +261,8 @@ export default function CapturaEvidencia({
   const [notices, setNotices] = useState<string[]>([]);
   const [noticeKind, setNoticeKind] = useState<"warning" | "error">("warning");
   const [saved, setSaved] = useState(false);
+  const [continuing, setContinuing] = useState(false);
+  const continueLock = useRef(false);
   const [saveNotice, setSaveNotice] = useState(false);
   const hasPurchaseOrder = currentReception?.hasOC !== false;
 
@@ -472,6 +474,7 @@ export default function CapturaEvidencia({
   ];
 
   async function handleContinue() {
+    if (continueLock.current) return;
     const missing: string[] = [];
     if (!photos[0]) missing.push("Foto del tráiler");
     if (!photos[1]) missing.push("Foto del producto y caducidad");
@@ -487,17 +490,23 @@ export default function CapturaEvidencia({
       setTimeout(() => setNotices([]), 5000);
       return;
     }
-    if (!(await handleSave())) return;
-    if (currentReception) {
-      setCurrentReception({
-        ...currentReception,
-        lote: form.lote.trim(),
-        caducidad: form.caducidad,
-      });
+    continueLock.current = true;
+    setContinuing(true);
+    try {
+      if (!(await handleSave())) return;
+      if (currentReception) {
+        setCurrentReception({
+          ...currentReception,
+          lote: form.lote.trim(),
+          caducidad: form.caducidad,
+        });
+      }
+      transition("pallets");
+      onContinue();
+    } finally {
+      continueLock.current = false;
+      setContinuing(false);
     }
-    // Pass evidence data to parent via ReceptionFlow
-    transition("pallets");
-    onContinue();
   }
 
   return (
@@ -846,14 +855,16 @@ export default function CapturaEvidencia({
 
             <button
               onClick={handleContinue}
-              className="bg-[#16343f] border border-[#16343f] flex gap-2 h-11 md:h-[52px] items-center justify-center px-4 md:px-5 rounded-[14px] cursor-pointer hover:bg-[#1e4456] transition-colors touch-target w-full sm:w-auto"
+              disabled={continuing}
+              aria-busy={continuing}
+              className="bg-[#16343f] border border-[#16343f] flex gap-2 h-11 md:h-[52px] items-center justify-center px-4 md:px-5 rounded-[14px] cursor-pointer hover:bg-[#1e4456] transition-colors touch-target w-full sm:w-auto disabled:opacity-60"
             >
               <img alt="" className="size-5 md:size-[18px]" src={imgArrowRight} />
               <p
                 className="font-bold text-white text-sm md:text-[15px] whitespace-nowrap"
                 style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
               >
-                Continuar
+                {continuing ? "Guardando…" : "Continuar"}
               </p>
             </button>
           </div>

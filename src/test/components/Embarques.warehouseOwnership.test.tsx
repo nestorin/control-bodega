@@ -218,6 +218,22 @@ describe("Embarques warehouse ownership", () => {
     expect(payload.lines[0].palletsScanned).toEqual([CANONICAL_QR]);
   });
 
+  it("rejects a pallet already assigned to another shipment before attempting a scan", async () => {
+    const user = userEvent.setup();
+    mocks.getPalletByQR.mockResolvedValue({ ...palletDoc, shipmentId: "shipment-other" });
+    renderScreen();
+
+    await user.click(await screen.findByRole("button", { name: /Continuar/ }));
+    await user.type(
+      screen.getByPlaceholderText("Escanear QR o ingresar ID de tarima…"),
+      CANONICAL_QR,
+    );
+    await user.click(screen.getByRole("button", { name: "Validar" }));
+
+    expect(await screen.findByText(/ya está asignada a otro embarque/i)).toBeInTheDocument();
+    expect(mocks.scanPallet).not.toHaveBeenCalled();
+  });
+
   it("uploads the shipment evidence into the shipment's own warehouse", async () => {
     const user = userEvent.setup();
     seedShipment({ paso: 3 });

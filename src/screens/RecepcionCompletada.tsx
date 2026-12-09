@@ -5,6 +5,8 @@ import { db } from "@/lib/firebase";
 import { createFirestoreServices } from "@/services/firestore";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
+import { generateEvidencePdf } from "@/services/evidencePdf";
+import { downloadBlob } from "@/services/pdfGenerator";
 
 // jsPDF se importa perezosamente en la funcion de generacion PDF
 
@@ -152,9 +154,22 @@ export default function RecepcionCompletada() {
         pendingVariance ? variance : undefined,
       );
       setPendingVariance(null);
-      // Refresh will happen via useDocument
+      navigate("recepciones");
     } catch (e) {
       console.error("Firestore confirm reception failed:", e);
+      try {
+        // A callable can commit remotely and still reject locally if its response
+        // is lost. Trust a fresh authoritative document read over that transport error.
+        const latest = await fsServices.receptions.getById(receptionId);
+        if (latest?.status === "CONFIRMED") {
+          setPendingVariance(null);
+          setConfirmError(null);
+          navigate("recepciones");
+          return;
+        }
+      } catch (readError) {
+        console.error("Could not verify reception status after confirmation failure:", readError);
+      }
       const details = (e as any)?.details;
       if (details?.hasMismatch && Array.isArray(details.products)) {
         // The server recomputes inside its transaction. If pallet data changed
@@ -162,15 +177,75 @@ export default function RecepcionCompletada() {
         // explicit confirmation rather than acknowledging stale numbers.
         setPendingVariance(details as QuantityVariance);
       } else {
-        setConfirmError("No se pudo confirmar la recepción. Revisá tu conexión e intentá de nuevo.");
+        setConfirmError(
+          "No se pudo confirmar la recepción. Revisá tu conexión e intentá de nuevo.",
+        );
       }
     } finally {
       setConfirming(false);
     }
   }
 
-  function handlePrint() {
-    window.print();
+  async function createReport() {
+    const blob = await generateEvidencePdf({
+      evidenceId: receptionId || `evidence-${ocFolio}`,
+      receptionId: receptionId || ocFolio,
+      date: fecha,
+      item: currentReception?.productos?.[0]?.nombre || "Sin dato",
+      supplier: proveedor,
+      logisticsProvider: proveedorLogistico,
+      purchaseOrderNumber: ocFolio,
+      trailerPhoto: receptionDoc?.evidencePhotos?.trailer,
+      productPhoto: receptionDoc?.evidencePhotos?.product,
+      purchaseOrderPhoto: receptionDoc?.evidencePhotos?.purchaseOrder,
+      supplierInvoicePhoto: receptionDoc?.evidencePhotos?.supplierInvoice,
+      lot: currentReception?.lote,
+      expiryDate: currentReception?.caducidad,
+      receivedPalletCount: tarimasTotal,
+      pallets: (pallets || []).map((pallet: any, index: number) => ({
+        palletNumber: index + 1,
+        productName: pallet.productName,
+        quantity: pallet.receivedQuantity,
+        programmedQuantity: pallet.quantity,
+        lot: pallet.lot,
+        expiryDate: pallet.expiryDate,
+      })),
+    });
+    return {
+      blob,
+      filename: `Reporte-${(receptionId || ocFolio).replace(/[^a-zA-Z0-9-]/g, "-")}.pdf`,
+    };
+  }
+
+  async function downloadReport() {
+    if (pdfGenerando) return;
+    setPdfGenerando(true);
+    setPdfError(null);
+    try {
+      const report = await createReport();
+      downloadBlob(report.blob, report.filename);
+    } catch (error) {
+      console.error("Reception report generation failed:", error);
+      setPdfError("No se pudo generar el reporte. Revisá tu conexión e intentá nuevamente.");
+    } finally {
+      setPdfGenerando(false);
+    }
+  }
+
+  async function handlePrint() {
+    if (pdfGenerando) return;
+    setPdfGenerando(true);
+    setPdfError(null);
+    try {
+      const report = await createReport();
+      const reportUrl = URL.createObjectURL(report.blob);
+      window.open(reportUrl, "_blank", "noopener,noreferrer");
+    } catch (error) {
+      console.error("Reception report print failed:", error);
+      setPdfError("No se pudo preparar el reporte para imprimir. Intentá descargarlo.");
+    } finally {
+      setPdfGenerando(false);
+    }
   }
 
   function handleHome() {
@@ -286,6 +361,7 @@ export default function RecepcionCompletada() {
         <div className="flex flex-col gap-3 w-full">
           {canConfirm && (
             <button
+              disabled={confirming}
               onClick={() => void handleConfirm()}
               className="bg-[#f2b84b] border border-[#f2b84b] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#e0a842] transition-colors w-full touch-target"
             >
@@ -294,30 +370,41 @@ export default function RecepcionCompletada() {
                 className="font-bold text-[#16343f] text-[15px] whitespace-nowrap"
                 style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
               >
-                Confirmar recepción
+                {confirming ? "Confirmando…" : "Confirmar recepción"}
               </p>
             </button>
           )}
-          {confirmError && <p role="alert" className="text-sm text-red-700">{confirmError}</p>}
-          <button className="bg-[#16343f] border border-[#16343f] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#1e4456] transition-colors w-full touch-target">
-            <img alt="" className="size-[18px]" src={imgQrCodeBtn} />
-            <p
-              className="font-bold text-white text-[15px] whitespace-nowrap"
-              style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
-            >
-              Generar QR
+          {confirmError && (
+            <p role="alert" className="text-sm text-red-700">
+              {confirmError}
+            </p>
+          )}
+          {pdfError && (
+            <p role="alert" className="text-sm text-red-700">
+              {pdfError}
+            </p>
+          )}
+          <button
+            disabled={pdfGenerando}
+            onClick={() => void downloadReport()}
+            className="bg-[#16343f] border border-[#16343f] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#1e4456] transition-colors w-full touch-target disabled:opacity-60"
+          >
+            <img alt="" className="size-[18px]" src={imgPrinter} />
+            <p className="font-bold text-white text-[15px] whitespace-nowrap">
+              {pdfGenerando ? "Generando reporte…" : "Descargar reporte"}
             </p>
           </button>
           <button
+            disabled={pdfGenerando}
             onClick={handlePrint}
-            className="bg-white border border-[#dce4e7] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#f8fafb] transition-colors w-full touch-target"
+            className="bg-white border border-[#dce4e7] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#f8fafb] transition-colors w-full touch-target disabled:opacity-60"
           >
             <img alt="" className="size-[18px]" src={imgPrinter} />
             <p
               className="font-bold text-[#16343f] text-[15px] whitespace-nowrap"
               style={{ fontFamily: "'Inter', sans-serif", fontWeight: 700 }}
             >
-              Imprimir etiquetas
+              {pdfGenerando ? "Preparando reporte…" : "Imprimir reporte"}
             </p>
           </button>
           <button
@@ -335,7 +422,10 @@ export default function RecepcionCompletada() {
         </div>
       </div>
       {pendingVariance && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" role="presentation">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+          role="presentation"
+        >
           <section
             role="dialog"
             aria-modal="true"
@@ -346,15 +436,22 @@ export default function RecepcionCompletada() {
               El total de cajas programadas no coincide con lo verificado. ¿Desea continuar?
             </h2>
             <div className="my-4 grid grid-cols-2 gap-3 text-sm">
-              <p>Programado: <strong>{pendingVariance.programmedBoxes} cajas</strong></p>
-              <p>Verificado: <strong>{pendingVariance.verifiedBoxes} cajas</strong></p>
+              <p>
+                Programado: <strong>{pendingVariance.programmedBoxes} cajas</strong>
+              </p>
+              <p>
+                Verificado: <strong>{pendingVariance.verifiedBoxes} cajas</strong>
+              </p>
             </div>
             <ul className="mb-5 max-h-48 space-y-2 overflow-auto text-sm">
-              {pendingVariance.products.filter((product) => product.difference !== 0).map((product) => (
-                <li key={product.productId}>
-                  {product.productName}: programado {product.programmedBoxes} cajas, verificado {product.verifiedBoxes} cajas
-                </li>
-              ))}
+              {pendingVariance.products
+                .filter((product) => product.difference !== 0)
+                .map((product) => (
+                  <li key={product.productId}>
+                    {product.productName}: programado {product.programmedBoxes} cajas, verificado{" "}
+                    {product.verifiedBoxes} cajas
+                  </li>
+                ))}
             </ul>
             <div className="flex justify-end gap-3">
               <button
@@ -362,13 +459,17 @@ export default function RecepcionCompletada() {
                 disabled={confirming}
                 onClick={() => setPendingVariance(null)}
                 className="rounded-lg border px-4 py-2 text-sm"
-              >Cancelar</button>
+              >
+                Cancelar
+              </button>
               <button
                 type="button"
                 disabled={confirming}
                 onClick={() => void handleConfirm()}
                 className="rounded-lg bg-[#16343f] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
-              >{confirming ? "Confirmando…" : "Continuar"}</button>
+              >
+                {confirming ? "Confirmando…" : "Continuar"}
+              </button>
             </div>
           </section>
         </div>

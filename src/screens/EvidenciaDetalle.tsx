@@ -1049,7 +1049,7 @@ export default function EvidenciaDetalle() {
                   value={field("ocFolio")}
                   onChange={set("ocFolio")}
                 />
-                <InfoRow label="Lote" value={draft.lote} />
+                {draft.source !== "shipment" && <InfoRow label="Lote" value={draft.lote} />}
                 {draft.source !== "shipment" ? (
                   <EditRow
                     label="Tarimas recibidas"
@@ -1058,22 +1058,37 @@ export default function EvidenciaDetalle() {
                     type="number"
                   />
                 ) : (
-                  <InfoRow label="Tarimas recibidas" value={`${draft.tarimas} tarimas`} />
+                  <InfoRow label="Tarimas embarcadas" value={`${draft.tarimas} tarimas`} />
                 )}
-                <InfoRow label="Caducidad del producto" value={draft.caducidad} />
-                <InfoRow label="Fecha de recepción" value={`${draft.fecha} · ${draft.hora}`} />
+                {draft.source !== "shipment" && (
+                  <InfoRow label="Caducidad del producto" value={draft.caducidad} />
+                )}
+                <InfoRow
+                  label={draft.source === "shipment" ? "Fecha de embarque" : "Fecha de recepción"}
+                  value={`${draft.fecha} · ${draft.hora}`}
+                />
               </>
             ) : (
               <>
-                <InfoRow label="Ítem recibido" value={draft?.item ?? ""} />
-                <InfoRow label="Proveedor de mercancía" value={draft?.proveedor ?? ""} />
-                <InfoRow label="Proveedor logístico" value={draft?.proveedorLogistico ?? ""} />
-                <InfoRow label="Orden de compra" value={draft?.ocFolio ?? ""} />
-                <InfoRow label="Lote" value={draft?.lote ?? ""} />
-                <InfoRow label="Tarimas recibidas" value={`${draft?.tarimas ?? 0} tarimas`} />
-                <InfoRow label="Caducidad del producto" value={draft?.caducidad ?? ""} />
                 <InfoRow
-                  label="Fecha de recepción"
+                  label={draft?.source === "shipment" ? "Ítem embarcado" : "Ítem recibido"}
+                  value={draft?.item ?? ""}
+                />
+                <InfoRow label="Proveedor de mercancía" value={draft?.proveedor ?? ""} />
+                {draft?.source !== "shipment" && (
+                  <InfoRow label="Proveedor logístico" value={draft?.proveedorLogistico ?? ""} />
+                )}
+                <InfoRow label="Orden de compra" value={draft?.ocFolio ?? ""} />
+                {draft?.source !== "shipment" && <InfoRow label="Lote" value={draft?.lote ?? ""} />}
+                <InfoRow
+                  label={draft?.source === "shipment" ? "Tarimas embarcadas" : "Tarimas recibidas"}
+                  value={`${draft?.tarimas ?? 0} tarimas`}
+                />
+                {draft?.source !== "shipment" && (
+                  <InfoRow label="Caducidad del producto" value={draft?.caducidad ?? ""} />
+                )}
+                <InfoRow
+                  label={draft?.source === "shipment" ? "Fecha de embarque" : "Fecha de recepción"}
                   value={`${draft?.fecha ?? ""} · ${draft?.hora ?? ""}`}
                 />
               </>

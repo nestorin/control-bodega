@@ -986,6 +986,16 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
       return;
     }
 
+    if (
+      showCodes &&
+      productos.some((product) => product.cajasPorTarima <= 0 || product.tarimas <= 0)
+    ) {
+      setNotices([
+        "No se pueden generar códigos: confirma una conversión y una cantidad de tarimas válida para cada producto.",
+      ]);
+      return;
+    }
+
     if (isSaving) return;
     // Remove an older validation banner before the authorized save starts so it
     // cannot briefly masquerade as a new validation failure while the request runs.

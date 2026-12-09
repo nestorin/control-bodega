@@ -345,6 +345,15 @@ export class ReceptionService extends BaseService<ReceptionDoc> {
     return "reception";
   }
 
+  async getLines(receptionId: string): Promise<ReceptionLineDoc[]> {
+    const result = await getDocs(
+      collection(this.db, `organizations/${this.orgId}/receptions/${receptionId}/lines`),
+    );
+    return result.docs.map(
+      (snapshot) => ({ id: snapshot.id, ...snapshot.data() }) as ReceptionLineDoc,
+    );
+  }
+
   async mutationOptions(receptionId: string): Promise<{
     canDelete: boolean;
     canCancel: boolean;

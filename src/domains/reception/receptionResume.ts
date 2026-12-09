@@ -1,6 +1,7 @@
 import type { ReceptionDoc } from "@/services/firestore/types";
 import type { PalletDoc } from "@/services/firestore/types";
 import type { PlannedReceptionPallet } from "@/services/firestore/types";
+import type { ReceptionLineDoc } from "@/services/firestore/types";
 import type { ReceptionData, Screen } from "@/types";
 
 export type ResumeTargetScreen = Extract<
@@ -32,10 +33,11 @@ export function resolveResumeTarget(
   status: ReceptionDoc["status"],
   plannedPallets?: PlannedReceptionPallet[],
 ): ResumeTargetScreen | null {
-  // "Reanudar" is the operational continuation action. Editing remains a
-  // separate row-menu action; a draft must enter pallet capture and transition
-  // to IN_PROGRESS before the capture screen is shown.
-  if (status === "DRAFT") return "captura-tarima";
+  // A draft without generated pallet codes must remain editable so the
+  // operator can establish a valid pallet plan before capture begins.
+  if (status === "DRAFT") {
+    return plannedPallets?.length ? "captura-tarima" : "editar-recepcion";
+  }
   if (status === "IN_PROGRESS") {
     if (plannedPallets && plannedPallets.length > 0 && plannedPallets.every(isPalletComplete)) {
       return "completada";
@@ -46,7 +48,10 @@ export function resolveResumeTarget(
 }
 
 /** Maps a persisted reception document into the state consumed by the capture flow. */
-export function mapReceptionDocToReceptionData(doc: ReceptionDoc): ReceptionData {
+export function mapReceptionDocToReceptionData(
+  doc: ReceptionDoc,
+  lines: ReceptionLineDoc[] = [],
+): ReceptionData {
   const plannedPallets = doc.plannedPallets ?? [];
   const productsByLine = new Map<number, (typeof plannedPallets)[number]>();
 
@@ -70,18 +75,31 @@ export function mapReceptionDocToReceptionData(doc: ReceptionDoc): ReceptionData
     supplierName: doc.supplierName,
     logisticsProvider: doc.logisticsProvider,
     scheduledDate: doc.scheduledDate,
-    productos: Array.from(productsByLine.entries()).map(([lineIndex, pallet]) => ({
-      productId: pallet.productId ?? null,
-      codigo: null,
-      nombre: pallet.productName,
-      unidad: pallet.unit ?? null,
-      cantidad: plannedPallets
-        .filter((item) => (item.lineIndex ?? 0) === lineIndex)
-        .reduce((sum, item) => sum + item.quantity, 0),
-      precio: 0,
-      importe: 0,
-      estadoMatch: "confirmado",
-    })),
+    productos: plannedPallets.length
+      ? Array.from(productsByLine.entries()).map(([lineIndex, pallet]) => ({
+          productId: pallet.productId ?? null,
+          codigo: null,
+          nombre: pallet.productName,
+          unidad: pallet.unit ?? null,
+          cantidad: plannedPallets
+            .filter((item) => (item.lineIndex ?? 0) === lineIndex)
+            .reduce((sum, item) => sum + item.quantity, 0),
+          precio: 0,
+          importe: 0,
+          estadoMatch: "confirmado",
+        }))
+      : lines.map((line) => ({
+          productId: line.productId,
+          codigo: null,
+          // The line subcollection stores product IDs, not display names. Keep
+          // the identity visible when a draft has no generated pallet plan.
+          nombre: line.productId,
+          unidad: line.unit ?? null,
+          cantidad: line.quantity,
+          precio: 0,
+          importe: 0,
+          estadoMatch: "confirmado",
+        })),
   };
 }
 
@@ -138,8 +156,11 @@ export async function loadReceptionDataForResume(
 ): Promise<ReceptionData> {
   const doc = await fsServices.receptions.getById(receptionId);
   if (!doc) throw new Error("Reception not found");
-  const realPallets = await fsServices.pallets.getByReception(receptionId, warehouseIds);
-  const baseData = mapReceptionDocToReceptionData(doc);
+  const [realPallets, lines] = await Promise.all([
+    fsServices.pallets.getByReception(receptionId, warehouseIds),
+    fsServices.receptions.getLines(receptionId),
+  ]);
+  const baseData = mapReceptionDocToReceptionData(doc, lines);
   return {
     ...baseData,
     plannedPallets: mergePalletStatuses(baseData.plannedPallets ?? [], realPallets),

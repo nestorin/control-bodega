@@ -7,6 +7,8 @@ const firestoreHarness = vi.hoisted(() => ({
   loading: false,
   reception: null as any,
   confirm: vi.fn(),
+  getById: vi.fn(),
+  navigate: vi.fn(),
 }));
 
 vi.mock("@/config/featureFlags", () => ({
@@ -26,8 +28,14 @@ vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({ canQuery: firestoreHarness.enabled }),
 }));
 vi.mock("@/services/firestore", () => ({
-  createFirestoreServices: () => ({ receptions: { confirmReception: firestoreHarness.confirm } }),
+  createFirestoreServices: () => ({
+    receptions: { confirmReception: firestoreHarness.confirm, getById: firestoreHarness.getById },
+  }),
 }));
+vi.mock("@/services/evidencePdf", () => ({
+  generateEvidencePdf: vi.fn().mockResolvedValue(new Blob(["pdf"])),
+}));
+vi.mock("@/services/pdfGenerator", () => ({ downloadBlob: vi.fn() }));
 vi.mock("@/hooks/useReceptionFlow", () => ({
   useReceptionFlow: () => ({
     currentReception: {
@@ -37,7 +45,7 @@ vi.mock("@/hooks/useReceptionFlow", () => ({
       proveedorLogistico: "Transportes Herrera",
       receptionId: "reception-op-1",
     },
-    navigate: vi.fn(),
+    navigate: firestoreHarness.navigate,
     transition: vi.fn(),
   }),
 }));
@@ -50,6 +58,8 @@ describe("RecepcionCompletada without Firestore observation", () => {
     firestoreHarness.loading = false;
     firestoreHarness.reception = null;
     firestoreHarness.confirm.mockReset().mockResolvedValue(undefined);
+    firestoreHarness.getById.mockReset();
+    firestoreHarness.navigate.mockReset();
   });
   it("shows the local completion summary instead of waiting forever", () => {
     render(<RecepcionCompletada />);
@@ -141,5 +151,97 @@ describe("RecepcionCompletada without Firestore observation", () => {
       ),
     );
     firestoreHarness.enabled = false;
+  });
+
+  it("shows confirmation pending and navigates to Recepciones after success", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = { status: "IN_PROGRESS", plannedPallets: [] };
+    let resolve!: () => void;
+    firestoreHarness.confirm.mockReturnValue(
+      new Promise<void>((r) => {
+        resolve = r;
+      }),
+    );
+    const user = userEvent.setup();
+    render(<RecepcionCompletada />);
+    const button = await screen.findByRole("button", { name: "Confirmar recepción" });
+    await user.click(button);
+    expect(screen.getByRole("button", { name: "Confirmando…" })).toBeDisabled();
+    expect(firestoreHarness.confirm).toHaveBeenCalledOnce();
+    resolve();
+    await waitFor(() => expect(firestoreHarness.navigate).toHaveBeenCalledWith("recepciones"));
+  });
+
+  it("does not offer inert QR generation and keeps report download available", () => {
+    render(<RecepcionCompletada />);
+    expect(screen.queryByRole("button", { name: "Generar QR" })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Descargar reporte" })).toBeInTheDocument();
+  });
+
+  it("downloads a report with the stored receipt evidence photos", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = {
+      status: "CONFIRMED",
+      evidencePhotos: {
+        trailer: "organizations/org_exepa_001/warehouses/w1/receptions/r1/evidence/trailer.jpg",
+        product: "organizations/org_exepa_001/warehouses/w1/receptions/r1/evidence/product.jpg",
+        supplierInvoice:
+          "organizations/org_exepa_001/warehouses/w1/receptions/r1/evidence/supplier-invoice.jpg",
+      },
+    };
+    const { generateEvidencePdf } = await import("@/services/evidencePdf");
+    const user = userEvent.setup();
+    render(<RecepcionCompletada />);
+    await user.click(screen.getByRole("button", { name: "Descargar reporte" }));
+    await waitFor(() =>
+      expect(generateEvidencePdf).toHaveBeenCalledWith(
+        expect.objectContaining({
+          trailerPhoto: expect.stringContaining("/trailer.jpg"),
+          productPhoto: expect.stringContaining("/product.jpg"),
+          supplierInvoicePhoto: expect.stringContaining("/supplier-invoice.jpg"),
+        }),
+      ),
+    );
+  });
+
+  it("prints the generated report PDF instead of the interactive completion screen", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = { status: "CONFIRMED", evidencePhotos: {} };
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:receipt-report");
+    const { generateEvidencePdf } = await import("@/services/evidencePdf");
+    const user = userEvent.setup();
+    render(<RecepcionCompletada />);
+    await user.click(screen.getByRole("button", { name: "Imprimir reporte" }));
+    await waitFor(() =>
+      expect(open).toHaveBeenCalledWith("blob:receipt-report", "_blank", "noopener,noreferrer"),
+    );
+    expect(generateEvidencePdf).toHaveBeenCalledWith(
+      expect.objectContaining({ receptionId: "reception-op-1" }),
+    );
+  });
+
+  it("treats a rejected confirm as success if authoritative reread is confirmed", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = { status: "IN_PROGRESS", plannedPallets: [] };
+    firestoreHarness.confirm.mockRejectedValue(new Error("connection lost after commit"));
+    firestoreHarness.getById.mockResolvedValue({ status: "CONFIRMED" });
+    const user = userEvent.setup();
+    render(<RecepcionCompletada />);
+    await user.click(await screen.findByRole("button", { name: "Confirmar recepción" }));
+    await waitFor(() => expect(firestoreHarness.navigate).toHaveBeenCalledWith("recepciones"));
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("keeps a real confirmation failure visible after authoritative reread", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = { status: "IN_PROGRESS", plannedPallets: [] };
+    firestoreHarness.confirm.mockRejectedValue(new Error("permission denied"));
+    firestoreHarness.getById.mockResolvedValue({ status: "IN_PROGRESS" });
+    const user = userEvent.setup();
+    render(<RecepcionCompletada />);
+    await user.click(await screen.findByRole("button", { name: "Confirmar recepción" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No se pudo confirmar la recepción");
+    expect(firestoreHarness.navigate).not.toHaveBeenCalled();
   });
 });

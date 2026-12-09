@@ -11,6 +11,7 @@ const firestoreScenario = vi.hoisted(() => ({
   receptions: [] as any[],
   reception: null as any,
   pallets: [] as any[],
+  lines: [] as any[],
   admin: false,
   servicesAvailable: true,
   userId: "user-uid-1",
@@ -51,6 +52,7 @@ vi.mock("@/services/firestore", () => ({
               warehouseId === "wh_tehuacan_1" ? firestoreScenario.receptions : [],
             ),
             getById: vi.fn(async () => firestoreScenario.reception),
+            getLines: vi.fn(async () => firestoreScenario.lines),
             mutationOptions: vi.fn(async () => firestoreScenario.mutationOptions),
             mutateReception,
             advanceToInProgress,
@@ -99,7 +101,7 @@ function mapReceptionForCollection(r: any) {
           : r.status === "CANCELLED"
             ? "Con incidencia"
             : "Borrador",
-    canResume: r.status === "DRAFT" && r.plannedPallets?.some((p: any) => p.status === "PLANNED"),
+    canResume: r.status === "DRAFT" || r.status === "IN_PROGRESS",
     color:
       r.status === "CONFIRMED" ? "#16845b" : r.status === "IN_PROGRESS" ? "#3276a8" : "#c54b45",
     bg: r.status === "CONFIRMED" ? "#e2f5ec" : r.status === "IN_PROGRESS" ? "#e7f0f2" : "#fce9e7",
@@ -153,6 +155,12 @@ function ReceptionStateProbe() {
       <span data-testid="first-pallet-status">{firstPalletStatus}</span>
       <span data-testid="second-pallet-status">{secondPalletStatus}</span>
       <span data-testid="edit-reception-id">{editReceptionId}</span>
+      <span data-testid="edit-product-quantity">
+        {editReceptionData?.productos?.[0]?.cantidad ?? ""}
+      </span>
+      <span data-testid="edit-product-id">
+        {editReceptionData?.productos?.[0]?.productId ?? ""}
+      </span>
     </>
   );
 }
@@ -674,6 +682,31 @@ describe("Recepciones presentation", () => {
       expect(screen.getByTestId("current-reception-id")).toHaveTextContent("reception-draft");
     });
     expect(routerNavigate).toHaveBeenCalledWith("/captura-tarima", { replace: true });
+  });
+
+  it("keeps a no-plan draft editable with its saved line and does not advance it", async () => {
+    firestoreScenario.enabled = true;
+    const reception = {
+      id: "reception-no-plan",
+      folio: "REC-NO-PLAN",
+      supplierName: "El Florido",
+      warehouseId: "wh_tehuacan_1",
+      status: "DRAFT",
+      plannedPallets: [],
+    };
+    firestoreScenario.receptions = [reception];
+    firestoreScenario.reception = reception;
+    firestoreScenario.lines = [{ productId: "prod-agua", quantity: 24, unit: "cajas" }];
+
+    renderRecepciones();
+    fireEvent.click(await screen.findByRole("button", { name: "Reanudar recepción REC-NO-PLAN" }));
+
+    await waitFor(() => {
+      expect(screen.getByTestId("edit-reception-id")).toHaveTextContent("reception-no-plan");
+      expect(screen.getByTestId("edit-product-id")).toHaveTextContent("prod-agua");
+      expect(screen.getByTestId("edit-product-quantity")).toHaveTextContent("24");
+    });
+    expect(advanceToInProgress).not.toHaveBeenCalled();
   });
 
   it("does not resume a non-resumable reception document", async () => {

@@ -119,7 +119,12 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
   const view = buildEvidencePdfViewModel(input);
   const photos = [
     view.trailerPhoto ? { label: "Mercancía en tráiler", url: view.trailerPhoto } : null,
-    view.productPhoto ? { label: "Producto y caducidad", url: view.productPhoto } : null,
+    view.productPhoto
+      ? {
+          label: view.operationType === "shipment" ? "Producto embarcado" : "Producto y caducidad",
+          url: view.productPhoto,
+        }
+      : null,
     view.purchaseOrderPhoto ? { label: "Orden de compra", url: view.purchaseOrderPhoto } : null,
     view.supplierInvoicePhoto
       ? { label: "Factura del proveedor", url: view.supplierInvoicePhoto }
@@ -127,7 +132,11 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
   ].filter((photo): photo is { label: string; url: string } => photo !== null);
   const missingPhotos = [
     !view.trailerPhoto ? "Mercancía en tráiler" : null,
-    !view.productPhoto ? "Producto y caducidad" : null,
+    !view.productPhoto
+      ? view.operationType === "shipment"
+        ? "Producto embarcado"
+        : "Producto y caducidad"
+      : null,
   ].filter((label): label is string => label !== null);
   const photoEntries = await Promise.all(
     photos.map(async (photo) => ({
@@ -198,11 +207,18 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
     ["Orden de compra", view.purchaseOrderNumber],
     ["Bodega", view.warehouse],
     ["Responsable", view.responsible],
+    ...(view.operationType === "reception"
+      ? [
+          ["Lote", view.palletRows.length > 0 ? view.palletRows[0].lot : "Sin dato"] as [
+            string,
+            string,
+          ],
+        ]
+      : []),
     [
-      "Lote",
-      view.palletRows.length > 0 ? view.palletRows[0].lot : view.invoiceReference || "Sin dato",
+      view.operationType === "shipment" ? "Tarimas embarcadas" : "Tarimas recibidas",
+      String(view.receivedPalletCount) + " tarimas",
     ],
-    ["Tarimas recibidas", String(view.receivedPalletCount) + " tarimas"],
     ...(view.operationType === "reception"
       ? [
           [
@@ -230,7 +246,14 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
             view.verifiedBoxes == null ? "Sin dato" : `${view.verifiedBoxes} cajas`,
           ] as [string, string],
         ]),
-    ["Caducidad", view.palletRows.length > 0 ? view.palletRows[0].expiry : "Sin dato"],
+    ...(view.operationType === "reception"
+      ? [
+          ["Caducidad", view.palletRows.length > 0 ? view.palletRows[0].expiry : "Sin dato"] as [
+            string,
+            string,
+          ],
+        ]
+      : []),
   ];
   const rowHeight = 8;
   for (const [label, rawValue] of infoParts) {
@@ -256,8 +279,10 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
   pdf.text("Tarima", margin + 2, y);
   if (view.operationType === "reception") pdf.text("Prog. cajas", margin + 28, y);
   pdf.text("Cajas", margin + 62, y);
-  pdf.text("Lote", margin + 88, y);
-  pdf.text("Caducidad", margin + 145, y);
+  if (view.operationType === "reception") {
+    pdf.text("Lote", margin + 88, y);
+    pdf.text("Caducidad", margin + 145, y);
+  }
   y += 5;
   pdf.setDrawColor(220, 228, 231);
   pdf.line(margin, y, width - margin, y);
@@ -281,8 +306,10 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
     if (view.operationType === "reception")
       pdf.text(row.programmedBoxes, margin + 28, y, { maxWidth: 28 });
     pdf.text(row.boxes, margin + 62, y, { maxWidth: 25 });
-    pdf.text(row.lot, margin + 88, y, { maxWidth: 53 });
-    pdf.text(row.expiry, margin + 145, y, { maxWidth: 32 });
+    if (view.operationType === "reception") {
+      pdf.text(row.lot, margin + 88, y, { maxWidth: 53 });
+      pdf.text(row.expiry, margin + 145, y, { maxWidth: 32 });
+    }
     y += 6;
   }
   y += 4;

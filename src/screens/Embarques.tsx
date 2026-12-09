@@ -1399,6 +1399,12 @@ function Paso2({
         setScanning(false);
         return;
       }
+      if (pallet.shipmentId && pallet.shipmentId !== embarque.id) {
+        setError(`La tarima ${rawId} ya está asignada a otro embarque`);
+        setQrInput("");
+        setScanning(false);
+        return;
+      }
       scannedPalletQuantity = Number(pallet.quantity);
       canonicalId = pallet.qrIdentifier;
       // The product comes from the pallet, matched against the shipment lines.

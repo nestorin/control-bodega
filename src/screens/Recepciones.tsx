@@ -757,12 +757,22 @@ export default function Recepciones({
 
       if (intent === "editar-recepcion") {
         target = intent;
+        failureSource = "read";
+        mergedData = await loadReceptionDataForResume(fsServices, recId, [receptionWarehouseId]);
       } else {
-        // Only advance to IN_PROGRESS if still DRAFT (rules require DRAFT -> IN_PROGRESS transition)
-        if (doc.status === "DRAFT") {
-          // The actor is the signed-in user. The membership record carries the
-          // same uid, so it is the fallback when the auth state has not
-          // resolved the Firebase user yet.
+        failureSource = "read";
+        // The merged data carries the REAL pallet statuses, read from the
+        // pallets/ subcollection. They are more reliable than the document
+        // array, which the capture flow does not update.
+        mergedData = await loadReceptionDataForResume(fsServices, recId, [receptionWarehouseId]);
+        const plannedPallets = mergedData.plannedPallets?.length
+          ? mergedData.plannedPallets
+          : doc.plannedPallets;
+        target = intent === "resume" ? resolveResumeTarget(doc.status, plannedPallets) : intent;
+
+        // A no-plan draft routes to the editor without changing its status.
+        // All other draft resumes enter capture and must advance first.
+        if (doc.status === "DRAFT" && target !== "editar-recepcion") {
           const actorUserId = user?.uid ?? profile?.userId ?? "";
           if (!actorUserId) {
             throw new Error("No hay una sesión iniciada para continuar la recepción.");
@@ -774,15 +784,6 @@ export default function Recepciones({
             `op-resume-${Date.now()}`,
           );
         }
-        failureSource = "read";
-        // The merged data carries the REAL pallet statuses, read from the
-        // pallets/ subcollection. They are more reliable than the document
-        // array, which the capture flow does not update.
-        mergedData = await loadReceptionDataForResume(fsServices, recId, [receptionWarehouseId]);
-        const plannedPallets = mergedData.plannedPallets?.length
-          ? mergedData.plannedPallets
-          : doc.plannedPallets;
-        target = intent === "resume" ? resolveResumeTarget(doc.status, plannedPallets) : intent;
       }
 
       if (!target) {
@@ -790,7 +791,7 @@ export default function Recepciones({
       }
 
       if (target === "editar-recepcion") {
-        editReception(doc.id, doc as unknown as ReceptionData);
+        editReception(doc.id, { ...doc, ...(mergedData ?? {}) } as unknown as ReceptionData);
       } else {
         setCurrentReception(mergedData);
         transition("pallets");
