@@ -7,6 +7,7 @@ import { useAuthorization } from "@/hooks/useAuthorization";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
 import { generateEvidencePdf } from "@/services/evidencePdf";
 import { downloadBlob } from "@/services/pdfGenerator";
+import { buildReceptionEvidencePdfInput } from "@/services/receptionEvidenceReport";
 
 // jsPDF se importa perezosamente en la funcion de generacion PDF
 
@@ -67,7 +68,7 @@ function calculateQuantityVariance(plannedPallets: any[] = []): QuantityVariance
 interface Props {}
 
 export default function RecepcionCompletada() {
-  const { canQuery } = useAuthorization();
+  const { canQuery, user, profile } = useAuthorization();
   const { currentReception, navigate } = useReceptionFlow();
   const { transition } = useReceptionFlow();
   const [tarimasCount, setTarimasCount] = useState(currentReception?.tarimas ?? 20);
@@ -101,13 +102,19 @@ export default function RecepcionCompletada() {
     data: receptionDoc,
     loading,
     error: receptionError,
+    refresh: refreshReception,
   } = useDocument(db, docPath || "", {
     enabled: observeReception,
     mapFn: (snap) => snap.data(),
   });
 
   // Load pallets count
-  const { data: pallets, loading: palletsLoading } = useCollection<any>(
+  const {
+    data: pallets,
+    loading: palletsLoading,
+    error: palletsError,
+    refresh: refreshPallets,
+  } = useCollection<any>(
     db,
     receptionId ? `organizations/${ORG_ID}/receptions/${receptionId}/pallets` : "",
     { enabled: canQuery && !!receptionId },
@@ -125,8 +132,30 @@ export default function RecepcionCompletada() {
   const tarimaStatus = tarimasTotal === 1 ? "registrada" : "registradas";
   const proveedor = currentReception?.proveedor ?? "Distribuidora del Norte";
   const proveedorLogistico = currentReception?.proveedorLogistico ?? "Logística Veloz";
-  const fecha = "19 Sep 2026 · 09:42";
-  const evidencia = `orden_${ocFolio}.pdf`;
+  const reportReady =
+    observeReception &&
+    !loading &&
+    !palletsLoading &&
+    !receptionError &&
+    !palletsError &&
+    !!receptionDoc;
+  const reportInput = reportReady
+    ? buildReceptionEvidencePdfInput(receptionDoc, {
+        receptionId: receptionId!,
+        actualPallets: pallets,
+        responsibleDisplayName:
+          user?.displayName || (profile as unknown as { displayName?: string } | null)?.displayName,
+      })
+    : null;
+  const reportLoadFailed =
+    !!receptionError ||
+    !!palletsError ||
+    (observeReception && !loading && !palletsLoading && !receptionDoc);
+  const reportLoading = observeReception && (loading || palletsLoading);
+  const fecha = reportInput?.date || (reportLoading ? "Cargando…" : "Sin fecha persistida");
+  const evidence =
+    reportInput?.evidenceId || `orden_${currentReception?.ocFolio ?? "recepción"}.pdf`;
+  const evidencia = reportInput?.evidenceId || `orden_${ocFolio}.pdf`;
 
   // If reception is IN_PROGRESS but not yet CONFIRMED, allow confirming from here
   const canConfirm =
@@ -187,33 +216,15 @@ export default function RecepcionCompletada() {
   }
 
   async function createReport() {
+    if (!reportReady || !reportInput) {
+      throw new Error("The complete persisted reception snapshot is not ready for reporting.");
+    }
     const blob = await generateEvidencePdf({
-      evidenceId: receptionId || `evidence-${ocFolio}`,
-      receptionId: receptionId || ocFolio,
-      date: fecha,
-      item: currentReception?.productos?.[0]?.nombre || "Sin dato",
-      supplier: proveedor,
-      logisticsProvider: proveedorLogistico,
-      purchaseOrderNumber: ocFolio,
-      trailerPhoto: receptionDoc?.evidencePhotos?.trailer,
-      productPhoto: receptionDoc?.evidencePhotos?.product,
-      purchaseOrderPhoto: receptionDoc?.evidencePhotos?.purchaseOrder,
-      supplierInvoicePhoto: receptionDoc?.evidencePhotos?.supplierInvoice,
-      lot: currentReception?.lote,
-      expiryDate: currentReception?.caducidad,
-      receivedPalletCount: tarimasTotal,
-      pallets: (pallets || []).map((pallet: any, index: number) => ({
-        palletNumber: index + 1,
-        productName: pallet.productName,
-        quantity: pallet.receivedQuantity,
-        programmedQuantity: pallet.quantity,
-        lot: pallet.lot,
-        expiryDate: pallet.expiryDate,
-      })),
+      ...reportInput,
     });
     return {
       blob,
-      filename: `Reporte-${(receptionId || ocFolio).replace(/[^a-zA-Z0-9-]/g, "-")}.pdf`,
+      filename: `Reporte-${reportInput.evidenceId.replace(/[^a-zA-Z0-9-]/g, "-")}.pdf`,
     };
   }
 
@@ -262,6 +273,30 @@ export default function RecepcionCompletada() {
       {receptionError && (
         <p role="alert" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           No se pudo cargar el detalle desde Firestore. Se muestra el resumen local.
+        </p>
+      )}
+      {reportLoading && (
+        <p role="status" className="rounded-lg bg-blue-50 p-3 text-sm text-blue-900">
+          Cargando la información completa para preparar el reporte…
+        </p>
+      )}
+      {reportLoadFailed && (
+        <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          <p role="alert">
+            No se pudo cargar la información del reporte completo. No se generó un PDF parcial.
+          </p>
+          <button
+            type="button"
+            onClick={() => void Promise.all([refreshReception(), refreshPallets()])}
+            className="mt-2 rounded border border-amber-700 px-3 py-1 font-semibold"
+          >
+            Reintentar carga del reporte
+          </button>
+        </div>
+      )}
+      {!observeReception && (
+        <p role="status" className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          El reporte requiere que se cargue la recepción persistida con acceso autorizado.
         </p>
       )}
       <div className="bg-white shadow-[0px_8px_12px_rgba(22,52,63,0.08)] flex flex-col items-center p-4 md:p-5 rounded-[20px] w-full">
@@ -385,7 +420,7 @@ export default function RecepcionCompletada() {
             </p>
           )}
           <button
-            disabled={pdfGenerando}
+            disabled={!reportReady || pdfGenerando}
             onClick={() => void downloadReport()}
             className="bg-[#16343f] border border-[#16343f] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#1e4456] transition-colors w-full touch-target disabled:opacity-60"
           >
@@ -395,7 +430,7 @@ export default function RecepcionCompletada() {
             </p>
           </button>
           <button
-            disabled={pdfGenerando}
+            disabled={!reportReady || pdfGenerando}
             onClick={handlePrint}
             className="bg-white border border-[#dce4e7] flex gap-2 h-12 md:h-[52px] items-center justify-center px-5 rounded-[14px] cursor-pointer hover:bg-[#f8fafb] transition-colors w-full touch-target disabled:opacity-60"
           >

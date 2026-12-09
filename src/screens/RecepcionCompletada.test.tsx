@@ -5,10 +5,16 @@ import { describe, expect, it, vi } from "vitest";
 const firestoreHarness = vi.hoisted(() => ({
   enabled: false,
   loading: false,
+  palletsLoading: false,
+  receptionError: null as Error | null,
+  palletsError: null as Error | null,
   reception: null as any,
+  pallets: [] as any[],
   confirm: vi.fn(),
   getById: vi.fn(),
   navigate: vi.fn(),
+  refreshReception: vi.fn(),
+  refreshPallets: vi.fn(),
 }));
 
 vi.mock("@/config/featureFlags", () => ({
@@ -18,14 +24,23 @@ vi.mock("@/hooks/useFirestore", () => ({
   useDocument: () => ({
     data: firestoreHarness.reception,
     loading: firestoreHarness.loading,
-    error: null,
+    error: firestoreHarness.receptionError,
+    refresh: firestoreHarness.refreshReception,
   }),
-  useCollection: () => ({ data: [], loading: false, error: null }),
+  useCollection: () => ({
+    data: firestoreHarness.pallets,
+    loading: firestoreHarness.palletsLoading,
+    error: firestoreHarness.palletsError,
+    refresh: firestoreHarness.refreshPallets,
+  }),
   useOfflineQueue: () => ({ enqueue: vi.fn(), isOnline: true }),
 }));
 vi.mock("@/lib/firebase", () => ({ db: {} }));
 vi.mock("@/hooks/useAuthorization", () => ({
-  useAuthorization: () => ({ canQuery: firestoreHarness.enabled }),
+  useAuthorization: () => ({
+    canQuery: firestoreHarness.enabled,
+    user: { displayName: "Current Operator" },
+  }),
 }));
 vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
@@ -53,13 +68,21 @@ vi.mock("@/hooks/useReceptionFlow", () => ({
 import RecepcionCompletada from "./RecepcionCompletada";
 
 describe("RecepcionCompletada without Firestore observation", () => {
-  beforeEach(() => {
+  beforeEach(async () => {
     firestoreHarness.enabled = false;
     firestoreHarness.loading = false;
+    firestoreHarness.palletsLoading = false;
+    firestoreHarness.receptionError = null;
+    firestoreHarness.palletsError = null;
     firestoreHarness.reception = null;
+    firestoreHarness.pallets = [];
     firestoreHarness.confirm.mockReset().mockResolvedValue(undefined);
     firestoreHarness.getById.mockReset();
     firestoreHarness.navigate.mockReset();
+    firestoreHarness.refreshReception.mockReset();
+    firestoreHarness.refreshPallets.mockReset();
+    const { generateEvidencePdf } = await import("@/services/evidencePdf");
+    vi.mocked(generateEvidencePdf).mockClear();
   });
   it("shows the local completion summary instead of waiting forever", () => {
     render(<RecepcionCompletada />);
@@ -75,7 +98,7 @@ describe("RecepcionCompletada without Firestore observation", () => {
     render(<RecepcionCompletada />);
 
     expect(screen.getByText("Recepción completada")).toBeInTheDocument();
-    expect(screen.getByRole("status")).toHaveTextContent("La recepción quedó registrada");
+    expect(screen.getByText(/La recepción quedó registrada/)).toHaveAttribute("role", "status");
     expect(screen.queryByText("Cargando...")).not.toBeInTheDocument();
 
     firestoreHarness.enabled = false;
@@ -202,6 +225,116 @@ describe("RecepcionCompletada without Firestore observation", () => {
         }),
       ),
     );
+  });
+
+  it("builds the report from persisted receipt identity, products, date, actual boxes and all evidence attachments", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = {
+      id: "persisted-r-88",
+      evidenceId: "EV-PERSISTED-88",
+      purchaseOrderNumber: "OC-PERSISTED-88",
+      supplierName: "Persisted supplier",
+      logisticsProvider: "Persisted carrier",
+      warehouseId: "warehouse-persisted",
+      actorUserId: "actor-persisted",
+      receivedAt: { toDate: () => new Date("2026-10-11T12:30:00.000Z") },
+      plannedPallets: [
+        {
+          palletNumber: 1,
+          qrIdentifier: "QR-1",
+          productName: "Beans",
+          quantity: 10,
+          receivedQuantity: 8,
+          status: "RECEIVED",
+        },
+        {
+          palletNumber: 2,
+          qrIdentifier: "QR-2",
+          productName: "Rice",
+          quantity: 5,
+          receivedQuantity: 4,
+          status: "ACTIVE",
+        },
+      ],
+      evidencePhotos: {
+        trailer: "trailer-path",
+        product: "product-path",
+        documentation: "document-path",
+        purchaseOrder: "po-path",
+        supplierInvoice: "invoice-path",
+      },
+      invoicePreviewPath: "invoice-preview-path",
+    };
+    firestoreHarness.pallets = [
+      { qrIdentifier: "QR-1", quantity: 8, lot: "ACTUAL-LOT-1", expiryDate: "2027-01-01" },
+      { qrIdentifier: "QR-2", quantity: 4, lot: "ACTUAL-LOT-2", expiryDate: "2027-02-01" },
+    ];
+    const { generateEvidencePdf } = await import("@/services/evidencePdf");
+    const user = userEvent.setup();
+    render(<RecepcionCompletada />);
+    await user.click(screen.getByRole("button", { name: "Descargar reporte" }));
+    await waitFor(() =>
+      expect(generateEvidencePdf).toHaveBeenCalledWith(
+        expect.objectContaining({
+          evidenceId: "EV-PERSISTED-88",
+          receptionId: "persisted-r-88",
+          item: "Beans, Rice",
+          supplier: "Persisted supplier",
+          logisticsProvider: "Persisted carrier",
+          purchaseOrderNumber: "OC-PERSISTED-88",
+          warehouse: "Almacén (warehouse-persisted)",
+          responsible: "Current Operator",
+          receivedPalletCount: 2,
+          programmedBoxes: 15,
+          verifiedBoxes: 12,
+          documentationPhoto: "document-path",
+          invoicePreviewPhoto: "invoice-preview-path",
+          pallets: [
+            expect.objectContaining({ quantity: 8, programmedQuantity: 10, lot: "ACTUAL-LOT-1" }),
+            expect.objectContaining({ quantity: 4, programmedQuantity: 5, lot: "ACTUAL-LOT-2" }),
+          ],
+        }),
+      ),
+    );
+    const input = vi.mocked(generateEvidencePdf).mock.calls.at(-1)?.[0];
+    expect(input?.date).not.toContain("19 Sep 2026");
+  });
+
+  it("gates report actions until both authoritative snapshots resolve", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.loading = true;
+    firestoreHarness.palletsLoading = true;
+    firestoreHarness.reception = null;
+    const { generateEvidencePdf } = await import("@/services/evidencePdf");
+    const view = render(<RecepcionCompletada />);
+    expect(screen.getByRole("button", { name: "Descargar reporte" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Imprimir reporte" })).toBeDisabled();
+    expect(screen.getByText(/Cargando la información completa/)).toHaveAttribute("role", "status");
+    expect(generateEvidencePdf).not.toHaveBeenCalled();
+
+    firestoreHarness.loading = false;
+    firestoreHarness.palletsLoading = false;
+    firestoreHarness.reception = { id: "persisted-ready", status: "CONFIRMED", plannedPallets: [] };
+    view.rerender(<RecepcionCompletada />);
+    expect(screen.getByRole("button", { name: "Descargar reporte" })).toBeEnabled();
+  });
+
+  it("does not create a partial report on snapshot failure and offers a retry", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.receptionError = new Error("offline");
+    const { generateEvidencePdf } = await import("@/services/evidencePdf");
+    render(<RecepcionCompletada />);
+    expect(screen.getByText(/No se pudo cargar la información del reporte/)).toHaveAttribute(
+      "role",
+      "alert",
+    );
+    expect(screen.getByRole("button", { name: "Descargar reporte" })).toBeDisabled();
+    expect(generateEvidencePdf).not.toHaveBeenCalled();
+    await userEvent
+      .setup()
+      .click(screen.getByRole("button", { name: "Reintentar carga del reporte" }));
+    expect(firestoreHarness.refreshReception).toHaveBeenCalledOnce();
+    expect(firestoreHarness.refreshPallets).toHaveBeenCalledOnce();
   });
 
   it("prints the generated report PDF instead of the interactive completion screen", async () => {

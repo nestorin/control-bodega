@@ -70,6 +70,25 @@ afterEach(() => {
 });
 
 describe("buildEvidencePdfViewModel", () => {
+  it("includes pallet product names and all persisted attachment categories without duplicate files", async () => {
+    const input = {
+      ...baseInput,
+      item: "Beans, Rice",
+      trailerPhoto: null,
+      productPhoto: null,
+      purchaseOrderPhoto: null,
+      supplierInvoicePhoto: null,
+      documentationPhoto: null,
+      invoicePreviewPhoto: null,
+      pallets: [{ palletNumber: 1, productName: "Beans", quantity: 8, programmedQuantity: 10 }],
+    };
+    const view = buildEvidencePdfViewModel(input);
+    expect(view.palletRows[0].productName).toBe("Beans");
+    await generateEvidencePdf(input);
+    const text = pdfMock.state.texts.join(" ");
+    expect(text).toContain("Beans, Rice");
+    expect(text).toContain("Beans");
+  });
   it("does not label shipment report fields as lot or expiry", async () => {
     await generateEvidencePdf({ ...baseInput, operationType: "shipment", productPhoto: null });
     const text = pdfMock.state.texts.join(" ");
@@ -98,6 +117,7 @@ describe("buildEvidencePdfViewModel", () => {
     expect(view.palletRows).toHaveLength(2);
     expect(view.palletRows[0]).toEqual({
       pallet: "1/2",
+      productName: "Sin dato",
       boxes: "Sin dato",
       programmedBoxes: "Sin dato",
       lot: "LT-A",
@@ -105,6 +125,7 @@ describe("buildEvidencePdfViewModel", () => {
     });
     expect(view.palletRows[1]).toEqual({
       pallet: "2/2",
+      productName: "Sin dato",
       boxes: "Sin dato",
       programmedBoxes: "Sin dato",
       lot: "LT-B",

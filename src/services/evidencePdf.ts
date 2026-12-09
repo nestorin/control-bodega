@@ -29,6 +29,8 @@ export interface EvidencePdfInput {
   productPhoto?: string | null;
   purchaseOrderPhoto?: string | null;
   supplierInvoicePhoto?: string | null;
+  documentationPhoto?: string | null;
+  invoicePreviewPhoto?: string | null;
   pallets: EvidencePalletRow[];
   operationType?: "reception" | "shipment";
   warehouse?: string;
@@ -50,6 +52,7 @@ export interface EvidencePdfViewModel {
   orderBoxes?: number | null;
   palletRows: Array<{
     pallet: string;
+    productName: string;
     boxes: string;
     programmedBoxes: string;
     lot: string;
@@ -59,6 +62,8 @@ export interface EvidencePdfViewModel {
   productPhoto?: string;
   purchaseOrderPhoto?: string;
   supplierInvoicePhoto?: string;
+  documentationPhoto?: string;
+  invoicePreviewPhoto?: string;
   operationType: "reception" | "shipment";
   warehouse: string;
   responsible: string;
@@ -96,6 +101,7 @@ export function buildEvidencePdfViewModel(input: EvidencePdfInput): EvidencePdfV
     orderBoxes: input.orderBoxes,
     palletRows: input.pallets.map((pallet) => ({
       pallet: String(pallet.palletNumber) + "/" + String(input.receivedPalletCount),
+      productName: pallet.productName || "Sin dato",
       boxes: Number.isInteger(pallet.quantity) ? `${pallet.quantity} cajas` : "Sin dato",
       programmedBoxes:
         pallet.programmedQuantity === undefined || pallet.programmedQuantity === null
@@ -108,6 +114,8 @@ export function buildEvidencePdfViewModel(input: EvidencePdfInput): EvidencePdfV
     productPhoto: input.productPhoto || undefined,
     purchaseOrderPhoto: input.purchaseOrderPhoto || undefined,
     supplierInvoicePhoto: input.supplierInvoicePhoto || undefined,
+    documentationPhoto: input.documentationPhoto || undefined,
+    invoicePreviewPhoto: input.invoicePreviewPhoto || undefined,
     operationType: input.operationType || "reception",
     warehouse: input.warehouse || "Sin dato",
     responsible: input.responsible || "Sin dato",
@@ -129,7 +137,16 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
     view.supplierInvoicePhoto
       ? { label: "Factura del proveedor", url: view.supplierInvoicePhoto }
       : null,
+    view.documentationPhoto
+      ? { label: "Documento de recepción", url: view.documentationPhoto }
+      : null,
+    view.invoicePreviewPhoto
+      ? { label: "Vista previa de factura", url: view.invoicePreviewPhoto }
+      : null,
   ].filter((photo): photo is { label: string; url: string } => photo !== null);
+  const uniquePhotos = photos.filter(
+    (photo, index, all) => all.findIndex((candidate) => candidate.url === photo.url) === index,
+  );
   const missingPhotos = [
     !view.trailerPhoto ? "Mercancía en tráiler" : null,
     !view.productPhoto
@@ -139,7 +156,7 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
       : null,
   ].filter((label): label is string => label !== null);
   const photoEntries = await Promise.all(
-    photos.map(async (photo) => ({
+    uniquePhotos.map(async (photo) => ({
       label: photo.label,
       ...(await loadEvidenceEntry(photo.url, photo.label)),
     })),
@@ -277,11 +294,12 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
   pdf.setFont("helvetica", "bold");
   pdf.setTextColor(...muted);
   pdf.text("Tarima", margin + 2, y);
-  if (view.operationType === "reception") pdf.text("Prog. cajas", margin + 28, y);
-  pdf.text("Cajas", margin + 62, y);
+  pdf.text("Producto", margin + 25, y);
+  if (view.operationType === "reception") pdf.text("Prog. cajas", margin + 83, y);
+  pdf.text("Cajas", view.operationType === "reception" ? margin + 110 : margin + 145, y);
   if (view.operationType === "reception") {
-    pdf.text("Lote", margin + 88, y);
-    pdf.text("Caducidad", margin + 145, y);
+    pdf.text("Lote", margin + 132, y);
+    pdf.text("Caducidad", margin + 163, y);
   }
   y += 5;
   pdf.setDrawColor(220, 228, 231);
@@ -294,6 +312,7 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
     : [
         {
           pallet: "Sin detalle",
+          productName: "Sin dato",
           boxes: "Sin dato",
           programmedBoxes: "Sin dato",
           lot: "Sin dato",
@@ -303,12 +322,15 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
   for (const row of palletRows) {
     ensureSpace(7);
     pdf.text(row.pallet, margin + 2, y);
+    pdf.text(row.productName, margin + 25, y, { maxWidth: 54 });
     if (view.operationType === "reception")
-      pdf.text(row.programmedBoxes, margin + 28, y, { maxWidth: 28 });
-    pdf.text(row.boxes, margin + 62, y, { maxWidth: 25 });
+      pdf.text(row.programmedBoxes, margin + 83, y, { maxWidth: 24 });
+    pdf.text(row.boxes, view.operationType === "reception" ? margin + 110 : margin + 145, y, {
+      maxWidth: 20,
+    });
     if (view.operationType === "reception") {
-      pdf.text(row.lot, margin + 88, y, { maxWidth: 53 });
-      pdf.text(row.expiry, margin + 145, y, { maxWidth: 32 });
+      pdf.text(row.lot, margin + 132, y, { maxWidth: 29 });
+      pdf.text(row.expiry, margin + 163, y, { maxWidth: 28 });
     }
     y += 6;
   }
