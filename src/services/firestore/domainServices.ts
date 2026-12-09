@@ -810,6 +810,21 @@ export class PalletService extends BaseService<PalletDoc> {
     });
   }
 
+  async transitionLifecycle(
+    qrIdentifier: string,
+    warehouseId: string,
+    expectedStatus: PalletDoc["status"],
+    targetStatus: PalletDoc["status"],
+  ): Promise<{ qrIdentifier: string; warehouseId: string; status: PalletDoc["status"] }> {
+    const transition = httpsCallable(getFunctions(), "transition_pallet_lifecycle");
+    const result = await transition({ qrIdentifier, warehouseId, expectedStatus, targetStatus });
+    return result.data as {
+      qrIdentifier: string;
+      warehouseId: string;
+      status: PalletDoc["status"];
+    };
+  }
+
   async getByReception(
     receptionId: string,
     authorizedWarehouseIds: string[],

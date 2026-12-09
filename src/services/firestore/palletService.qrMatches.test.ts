@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
 import { PalletService, ReceptionService } from "./domainServices";
 
+vi.mock("firebase/functions", () => ({
+  getFunctions: vi.fn(),
+  httpsCallable: vi.fn(),
+}));
+
 describe("PalletService.getByQRMatches", () => {
   it("queries exact QR identity within the authorized warehouse scope without limit-one ambiguity", async () => {
     const service = new PalletService({} as never, "org_exepa_001");
@@ -19,6 +24,28 @@ describe("PalletService.getByQRMatches", () => {
     const queryMatches = vi.spyOn(service as any, "collectionGroupQuery");
     await expect(service.getByQRMatches("TQR-1-001", [])).resolves.toEqual([]);
     expect(queryMatches).not.toHaveBeenCalled();
+  });
+});
+
+describe("PalletService status-only lifecycle", () => {
+  it("uses the trusted callable for expected-status transitions", async () => {
+    const callable = vi.fn().mockResolvedValue({
+      data: { qrIdentifier: "TQR-1-001", warehouseId: "warehouse-1", status: "IN_LABELING" },
+    });
+    const { httpsCallable } = await import("firebase/functions");
+    vi.mocked(httpsCallable).mockReturnValue(callable as never);
+    const service = new PalletService({} as never, "org_exepa_001");
+
+    await expect(
+      service.transitionLifecycle("TQR-1-001", "warehouse-1", "RECEIVED", "IN_LABELING"),
+    ).resolves.toMatchObject({ status: "IN_LABELING" });
+    expect(httpsCallable).toHaveBeenCalledWith(undefined, "transition_pallet_lifecycle");
+    expect(callable).toHaveBeenCalledWith({
+      qrIdentifier: "TQR-1-001",
+      warehouseId: "warehouse-1",
+      expectedStatus: "RECEIVED",
+      targetStatus: "IN_LABELING",
+    });
   });
 });
 

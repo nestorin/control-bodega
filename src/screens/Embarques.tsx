@@ -92,6 +92,16 @@ interface Embarque {
   paso: Paso;
   fechaCreacion: string;
   fechaProgramada?: string;
+  prefilledPalletQr?: string;
+}
+
+interface ShipmentPalletPrefill {
+  qrIdentifier: string;
+  productId: string;
+  productName?: string;
+  quantity: number;
+  unit: string;
+  warehouseId: string;
 }
 
 // Firestore-compatible types for dual-write
@@ -1303,7 +1313,7 @@ function Paso2({
   useFirestore: boolean;
   fsServices: any;
 }) {
-  const [qrInput, setQrInput] = useState("");
+  const [qrInput, setQrInput] = useState(embarque.prefilledPalletQr ?? "");
   const [caducidadAlert, setCaducidadAlert] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -2476,6 +2486,10 @@ export default function Embarques({
   const [embarques, setEmbarques] = useState<Embarque[]>(EMBARQUES_INICIALES);
   const [view, setView] = useState<View>("historial");
   const [activeId, setActiveId] = useState<string | null>(null);
+  const [shipmentPalletPrefill, setShipmentPalletPrefill] = useState<ShipmentPalletPrefill | null>(
+    null,
+  );
+  const shipmentPrefillConsumedRef = useRef(false);
   // The initial Firestore request can resolve after the user begins a new
   // shipment. Keep that local draft outside the request closure so the stale
   // response cannot replace the editor's only active record.
@@ -2610,7 +2624,7 @@ export default function Embarques({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [useFirestore, fsServices, catalogoProductos, warehouseScopeKey, selectedWarehouse]);
 
-  function createNew(programado = false) {
+  function createNew(programado = false, palletPrefill?: ShipmentPalletPrefill) {
     // A shipment always belongs to exactly one warehouse: the WORKING CONTEXT
     // (an explicit screen selection, otherwise the unique active warehouse).
     const newShipmentWarehouseId = activeWarehouseId;
@@ -2634,8 +2648,21 @@ export default function Embarques({
       bodega: warehouseName,
       // DOCUMENT OWNERSHIP: fixed at creation, and never rewritten.
       warehouseId: newShipmentWarehouseId,
-      productos: [newProducto()],
+      productos: [
+        palletPrefill
+          ? {
+              ...newProducto(),
+              id: palletPrefill.productId,
+              productId: palletPrefill.productId,
+              nombre: palletPrefill.productName || palletPrefill.productId,
+              cantidad: palletPrefill.quantity,
+              unidad: normalizeShipmentUnit(palletPrefill.unit),
+              tarimasDeclaradas: 1,
+            }
+          : newProducto(),
+      ],
       tarimasEscaneadas: [],
+      ...(palletPrefill ? { prefilledPalletQr: palletPrefill.qrIdentifier } : {}),
       evidencePhotos: {},
       status: programado ? "programado" : "en-proceso",
       paso: 1,
@@ -2689,6 +2716,45 @@ export default function Embarques({
     setActiveId(id);
     setView("crear");
   }
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const stored = window.sessionStorage.getItem("shipmentPalletPrefill");
+    if (!stored) return;
+    window.sessionStorage.removeItem("shipmentPalletPrefill");
+    try {
+      const value = JSON.parse(stored) as Partial<ShipmentPalletPrefill>;
+      if (
+        typeof value.qrIdentifier === "string" &&
+        typeof value.productId === "string" &&
+        Number.isInteger(value.quantity) &&
+        Number(value.quantity) > 0 &&
+        typeof value.unit === "string" &&
+        typeof value.warehouseId === "string"
+      ) {
+        setShipmentPalletPrefill(value as ShipmentPalletPrefill);
+      } else {
+        setErrorFs("No se pudo preparar el embarque: faltan datos confiables de la tarima.");
+      }
+    } catch {
+      setErrorFs("No se pudo preparar el embarque: los datos de la tarima no son válidos.");
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!shipmentPalletPrefill || shipmentPrefillConsumedRef.current) return;
+    if (!accessibleWarehouseIds.includes(shipmentPalletPrefill.warehouseId)) {
+      shipmentPrefillConsumedRef.current = true;
+      setErrorFs("No tenés acceso al almacén de esta tarima; no se creó un embarque.");
+      return;
+    }
+    if (activeWarehouseId !== shipmentPalletPrefill.warehouseId) {
+      setSelectedWarehouse(shipmentPalletPrefill.warehouseId);
+      return;
+    }
+    shipmentPrefillConsumedRef.current = true;
+    createNew(false, shipmentPalletPrefill);
+  }, [shipmentPalletPrefill, activeWarehouseId, accessibleWarehouseIds]);
 
   async function updateActive(updated: Embarque): Promise<void> {
     if (activeLocalDraftRef.current?.id === updated.id) {

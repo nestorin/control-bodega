@@ -212,7 +212,7 @@ export interface PalletDoc extends BaseDoc {
   palletNumber?: number;
   qrIdentifier: string;
   shipmentId?: string;
-  status: "CREATED" | "RECEIVED" | "STORED" | "BLOCKED";
+  status: "CREATED" | "RECEIVED" | "STORED" | "IN_LABELING" | "LABELED" | "DAMAGED" | "BLOCKED";
   productId: string;
   quantity: number;
   unit: string;

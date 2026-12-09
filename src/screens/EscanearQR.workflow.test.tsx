@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const mocks = vi.hoisted(() => ({
@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   getReception: vi.fn(),
   getActiveReceptions: vi.fn(),
   validatePalletScan: vi.fn(),
+  transitionLifecycle: vi.fn(),
   setCurrentReception: vi.fn(),
   setScannedQrCode: vi.fn(),
   navigate: vi.fn(),
@@ -40,7 +41,10 @@ vi.mock("@/hooks/useQrScanner", () => ({
 }));
 vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
-    pallets: { getByQRMatches: mocks.getByQRMatches },
+    pallets: {
+      getByQRMatches: mocks.getByQRMatches,
+      transitionLifecycle: mocks.transitionLifecycle,
+    },
     receptions: {
       getById: mocks.getReception,
       getInProgressByPlannedQr: mocks.getActiveReceptions,
@@ -102,6 +106,11 @@ describe("EscanearQR workflow routing", () => {
       status: "PLANNED",
       activated: false,
     });
+    mocks.transitionLifecycle.mockImplementation(async (_qr, _warehouse, _expected, target) => ({
+      qrIdentifier: "TQR-OC-1-001",
+      warehouseId: "warehouse-1",
+      status: target,
+    }));
   });
 
   it("validates then routes only an exact unique CREATED pallet in its exact IN_PROGRESS reception", async () => {
@@ -224,7 +233,7 @@ describe("EscanearQR workflow routing", () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  it("offers incomplete-module actions for validated pallets without mutating them", async () => {
+  it("offers lifecycle choices for stored pallets without mutating before selection", async () => {
     mocks.getByQRMatches.mockResolvedValue([
       {
         id: "pallet-1",
@@ -239,16 +248,22 @@ describe("EscanearQR workflow routing", () => {
     ]);
     render(<EscanearQR />);
     scan();
-    await screen.findByRole("button", { name: "Enviar a etiquetado" });
-    fireEvent.click(screen.getByRole("button", { name: "Enviar a etiquetado" }));
-    expect(await screen.findByText(/Módulo aún no terminado/)).toBeInTheDocument();
+    await screen.findByRole("button", { name: "Iniciar etiquetado" });
     expect(screen.getByRole("button", { name: "Marcar como dañada" })).toBeInTheDocument();
+    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(mocks.validatePalletScan).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: "Marcar como dañada" }));
-    expect(
-      await screen.findByText(/Marcar como dañada: Módulo aún no terminado/),
-    ).toBeInTheDocument();
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/será marcada como dañada/i);
+    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(await screen.findByText(/Daño registrado/)).toBeInTheDocument();
+    expect(mocks.transitionLifecycle).toHaveBeenCalledWith(
+      "TQR-OC-1-001",
+      "warehouse-1",
+      "STORED",
+      "DAMAGED",
+    );
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(mocks.validatePalletScan).not.toHaveBeenCalled();
   });
@@ -263,7 +278,7 @@ describe("EscanearQR workflow routing", () => {
     expect(mocks.setCurrentReception).not.toHaveBeenCalled();
   });
 
-  it("uses the same unavailable notice for labeling scans and keeps scanner restart available", async () => {
+  it("offers trusted lifecycle transitions for received pallets", async () => {
     mocks.getByQRMatches.mockResolvedValue([
       {
         id: "pallet-1",
@@ -278,10 +293,91 @@ describe("EscanearQR workflow routing", () => {
     ]);
     render(<EscanearQR />);
     scan();
-    expect(await screen.findByText(/Módulo aún no terminado/)).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("button", { name: "Cerrar aviso" }));
-    fireEvent.click(screen.getByRole("button", { name: "Iniciar cámara" }));
-    expect(mocks.startScanning).toHaveBeenCalledOnce();
+    fireEvent.click(await screen.findByRole("button", { name: "Iniciar etiquetado" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/será enviada a Etiquetado/i);
+    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(await screen.findByText(/Estado IN_LABELING/)).toBeInTheDocument();
+    expect(mocks.transitionLifecycle).toHaveBeenCalledWith(
+      "TQR-OC-1-001",
+      "warehouse-1",
+      "RECEIVED",
+      "IN_LABELING",
+    );
+  });
+
+  it("asks before advancing an IN_LABELING scan to LABELED and honors cancel", async () => {
+    mocks.getByQRMatches.mockResolvedValue([
+      {
+        id: "pallet-1",
+        qrIdentifier: "TQR-OC-1-001",
+        warehouseId: "warehouse-1",
+        receptionId: "reception-1",
+        status: "IN_LABELING",
+        productId: "p1",
+        quantity: 4,
+        unit: "cajas",
+      },
+    ]);
+    render(<EscanearQR />);
+    scan();
+    expect(await screen.findByRole("dialog")).toHaveTextContent(/cambiará a Etiquetada/i);
+    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
+    fireEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Cancelar" }));
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
+    scan();
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "OK" }));
+    expect(await screen.findByText(/Estado LABELED/)).toBeInTheDocument();
+    expect(mocks.transitionLifecycle).toHaveBeenCalledWith(
+      "TQR-OC-1-001",
+      "warehouse-1",
+      "IN_LABELING",
+      "LABELED",
+    );
+  });
+
+  it("never offers label or shipment transitions for a damaged pallet", async () => {
+    mocks.getByQRMatches.mockResolvedValue([
+      {
+        id: "pallet-1",
+        qrIdentifier: "TQR-OC-1-001",
+        warehouseId: "warehouse-1",
+        receptionId: "reception-1",
+        status: "DAMAGED",
+        productId: "p1",
+        quantity: 4,
+        unit: "cajas",
+      },
+    ]);
+    render(<EscanearQR />);
+    scan();
+    expect(await screen.findByRole("alert")).toHaveTextContent(/marcada como dañada/i);
+    expect(screen.queryByRole("button", { name: /etiquetado|embarque/i })).not.toBeInTheDocument();
+    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
+  });
+
+  it("routes an authorized LABELED pallet to a prefilled shipment draft", async () => {
+    mocks.getByQRMatches.mockResolvedValue([
+      {
+        id: "pallet-1",
+        qrIdentifier: "TQR-OC-1-001",
+        warehouseId: "warehouse-1",
+        receptionId: "reception-1",
+        status: "LABELED",
+        productId: "p1",
+        productName: "Producto",
+        quantity: 4,
+        unit: "cajas",
+      },
+    ]);
+    render(<EscanearQR />);
+    scan();
+    await waitFor(() => expect(mocks.navigate).toHaveBeenCalledWith("embarques"));
+    expect(
+      JSON.parse(window.sessionStorage.getItem("shipmentPalletPrefill") || "{}"),
+    ).toMatchObject({ qrIdentifier: "TQR-OC-1-001", productId: "p1", warehouseId: "warehouse-1" });
   });
 
   it("does not route a CREATED pallet whose reception is no longer active", async () => {

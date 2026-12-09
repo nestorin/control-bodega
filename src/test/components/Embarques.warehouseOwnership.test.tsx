@@ -142,6 +142,7 @@ function renderScreen() {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  window.sessionStorage.removeItem("shipmentPalletPrefill");
   seedShipment();
   mocks.update.mockResolvedValue(undefined);
   mocks.scanPallet.mockResolvedValue({});
@@ -295,5 +296,33 @@ describe("Embarques warehouse ownership", () => {
       "user",
       expect.any(String),
     );
+  });
+
+  it("opens an authorized prefilled draft for a labeled pallet without confirming it", async () => {
+    window.sessionStorage.setItem(
+      "shipmentPalletPrefill",
+      JSON.stringify({
+        qrIdentifier: CANONICAL_QR,
+        productId: "CB0401",
+        productName: "Pallet product",
+        quantity: 10,
+        unit: "cajas",
+        warehouseId: SHIPMENT_WAREHOUSE_ID,
+      }),
+    );
+    mocks.createShipment.mockResolvedValue({ id: "shipment-prefilled" });
+    renderScreen();
+
+    await waitFor(() => expect(mocks.createShipment).toHaveBeenCalled());
+    expect(mocks.createShipment).toHaveBeenCalledWith(
+      expect.objectContaining({
+        warehouseId: SHIPMENT_WAREHOUSE_ID,
+        lines: [expect.objectContaining({ productId: "CB0401", quantity: 1 })],
+      }),
+      "user",
+      expect.any(String),
+    );
+    expect(mocks.createShipment.mock.calls[0][0]).not.toMatchObject({ status: "COMPLETED" });
+    expect(window.sessionStorage.getItem("shipmentPalletPrefill")).toBeNull();
   });
 });

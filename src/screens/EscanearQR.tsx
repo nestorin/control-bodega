@@ -8,11 +8,15 @@ import type { ReceptionData } from "@/types";
 
 const ORG_ID = "org_exepa_001";
 type ScanOutcome = {
-  kind: "error" | "notice" | "validated";
+  kind: "error" | "notice" | "validated" | "success";
   message: string;
   qr: string;
   pallet?: any;
   reception?: any;
+};
+type PendingPalletTransition = {
+  pallet: any;
+  targetStatus: "IN_LABELING" | "LABELED" | "DAMAGED";
 };
 
 function toReceptionData(reception: any): ReceptionData {
@@ -79,6 +83,7 @@ export default function EscanearQR() {
   const [manualId, setManualId] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [outcome, setOutcome] = useState<ScanOutcome | null>(null);
+  const [pendingTransition, setPendingTransition] = useState<PendingPalletTransition | null>(null);
   const [working, setWorking] = useState(false);
   const lock = useRef(false);
 
@@ -98,6 +103,7 @@ export default function EscanearQR() {
     lock.current = true;
     setWorking(true);
     setOutcome(null);
+    setPendingTransition(null);
     stopScanning();
     try {
       if (!canQuery || warehouseIds.length === 0 || !services) {
@@ -147,6 +153,50 @@ export default function EscanearQR() {
             "Esta tarima ya está asociada a un embarque. Consultá su detalle/historial; no se puede iniciar otra acción desde este lector.",
           pallet,
         });
+        return;
+      }
+      if (pallet.status === "DAMAGED") {
+        setOutcome({
+          kind: "error",
+          qr,
+          pallet,
+          message:
+            "Esta tarima está marcada como dañada. No puede etiquetarse ni agregarse a un embarque; consultá su detalle/historial.",
+        });
+        return;
+      }
+      if (pallet.status === "LABELED") {
+        let productName = (pallet as any).productName as string | undefined;
+        if (!productName && pallet.productId && services.products?.getById) {
+          try {
+            productName = (await services.products.getById(pallet.productId))?.name;
+          } catch {
+            productName = undefined;
+          }
+        }
+        window.sessionStorage.setItem(
+          "shipmentPalletPrefill",
+          JSON.stringify({
+            qrIdentifier: qr,
+            palletId: pallet.id,
+            productId: pallet.productId,
+            productName: productName || pallet.productId,
+            quantity: pallet.quantity,
+            unit: pallet.unit,
+            warehouseId: pallet.warehouseId,
+          }),
+        );
+        navigate("embarques");
+        return;
+      }
+      if (pallet.status === "IN_LABELING") {
+        setOutcome({
+          kind: "notice",
+          qr,
+          pallet,
+          message: "Tarima en departamento de etiquetado.",
+        });
+        setPendingTransition({ pallet, targetStatus: "LABELED" });
         return;
       }
       if (pallet.status === "CREATED") {
@@ -228,8 +278,7 @@ export default function EscanearQR() {
         setOutcome({
           kind: "notice",
           qr,
-          message:
-            "El estado de etiquetado no está disponible para verificarse. Módulo aún no terminado; no inferimos que esté etiquetada ni iniciamos un embarque.",
+          message: "Tarima recibida y autorizada. Elegí iniciar etiquetado o marcarla como dañada.",
           pallet,
         });
         return;
@@ -254,14 +303,72 @@ export default function EscanearQR() {
     }
   }
 
-  function unavailableAction(label: string) {
-    if (!outcome) return;
-    setOutcome({
-      ...outcome,
-      kind: "notice",
-      message: `${label}: Módulo aún no terminado. No se modificó la tarima ni el inventario. Consultá el detalle/historial o continuá manualmente con el responsable.`,
-    });
+  async function transitionPallet(
+    pallet: any,
+    targetStatus: "IN_LABELING" | "LABELED" | "DAMAGED",
+  ) {
+    if (!services) return;
+    lock.current = true;
+    setWorking(true);
+    setOutcome(null);
+    try {
+      const result = await services.pallets.transitionLifecycle(
+        pallet.qrIdentifier,
+        pallet.warehouseId,
+        pallet.status,
+        targetStatus,
+      );
+      if (
+        result.qrIdentifier !== pallet.qrIdentifier ||
+        result.warehouseId !== pallet.warehouseId ||
+        result.status !== targetStatus
+      ) {
+        throw new Error("Lifecycle response did not match the requested pallet transition");
+      }
+      setOutcome({
+        kind: targetStatus === "DAMAGED" ? "notice" : "success",
+        qr: pallet.qrIdentifier,
+        pallet: { ...pallet, status: targetStatus },
+        message:
+          targetStatus === "DAMAGED"
+            ? "Daño registrado. La tarima queda bloqueada para etiquetado y embarque; el inventario no fue modificado."
+            : `Estado ${targetStatus} confirmado para la tarima. El inventario no fue modificado.`,
+      });
+    } catch {
+      setOutcome({
+        kind: "error",
+        qr: pallet.qrIdentifier,
+        pallet,
+        message:
+          "No se pudo cambiar el estado de la tarima. Revisá el estado actual y la autorización del almacén antes de reintentar.",
+      });
+    } finally {
+      setWorking(false);
+      setPendingTransition(null);
+      lock.current = false;
+    }
   }
+
+  function requestTransition(pallet: any, targetStatus: PendingPalletTransition["targetStatus"]) {
+    setPendingTransition({ pallet, targetStatus });
+  }
+
+  function cancelPendingTransition() {
+    setPendingTransition(null);
+  }
+
+  function confirmPendingTransition() {
+    if (!pendingTransition) return;
+    void transitionPallet(pendingTransition.pallet, pendingTransition.targetStatus);
+  }
+
+  const pendingTransitionMessage = pendingTransition
+    ? {
+        IN_LABELING: "La tarima será enviada a Etiquetado.",
+        LABELED: "La tarima cambiará a Etiquetada.",
+        DAMAGED: "La tarima será marcada como dañada.",
+      }[pendingTransition.targetStatus]
+    : "";
 
   function handleManualSubmit(event: React.FormEvent) {
     event.preventDefault();
@@ -342,18 +449,20 @@ export default function EscanearQR() {
               Validación de solo lectura en curso…
             </p>
           )}
-          {outcome.kind === "notice" && (
+          {outcome.kind === "notice" && ["RECEIVED", "STORED"].includes(outcome.pallet?.status) && (
             <div className="mt-3 flex flex-col gap-2">
               <button
                 type="button"
-                onClick={() => unavailableAction("Enviar a etiquetado")}
+                disabled={working}
+                onClick={() => outcome.pallet && requestTransition(outcome.pallet, "IN_LABELING")}
                 className="rounded-lg bg-[#16343f] px-4 py-2 font-bold text-white"
               >
-                Enviar a etiquetado
+                Iniciar etiquetado
               </button>
               <button
                 type="button"
-                onClick={() => unavailableAction("Marcar como dañada")}
+                disabled={working}
+                onClick={() => outcome.pallet && requestTransition(outcome.pallet, "DAMAGED")}
                 className="rounded-lg border border-[#dce4e7] px-4 py-2 font-bold"
               >
                 Marcar como dañada
@@ -379,6 +488,39 @@ export default function EscanearQR() {
             )}
           </div>
         </section>
+      )}
+      {pendingTransition && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="pallet-transition-title"
+          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+        >
+          <section className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl">
+            <h2 id="pallet-transition-title" className="text-lg font-bold text-[#172126]">
+              Confirmar cambio de estado
+            </h2>
+            <p className="mt-2 text-sm text-[#40545c]">{pendingTransitionMessage}</p>
+            <div className="mt-5 flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={working}
+                onClick={cancelPendingTransition}
+                className="rounded-lg border border-[#dce4e7] px-4 py-2 font-semibold"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={working}
+                onClick={confirmPendingTransition}
+                className="rounded-lg bg-[#16343f] px-4 py-2 font-bold text-white disabled:opacity-60"
+              >
+                {working ? "Guardando…" : "OK"}
+              </button>
+            </div>
+          </section>
+        </div>
       )}
       <button
         type="button"
