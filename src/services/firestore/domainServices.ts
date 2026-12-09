@@ -389,6 +389,22 @@ export class ReceptionService extends BaseService<ReceptionDoc> {
     return result.data[0] || null;
   }
 
+  async getInProgressByPlannedQr(
+    qrIdentifier: string,
+    warehouseId: string,
+  ): Promise<ReceptionDoc[]> {
+    const result = await this.getAll({
+      where: [
+        ["warehouseId", "==", warehouseId],
+        ["status", "==", "IN_PROGRESS"],
+      ],
+      orderBy: null,
+    });
+    return result.data.filter((reception) =>
+      (reception.plannedPallets ?? []).some((pallet) => pallet.qrIdentifier === qrIdentifier),
+    );
+  }
+
   async getByWarehouse(
     warehouseId: string,
     status?: ReceptionDoc["status"],
@@ -774,6 +790,24 @@ export class PalletService extends BaseService<PalletDoc> {
       limit: 1,
     });
     return results[0] || null;
+  }
+
+  /** Return all exact QR matches within the caller's authorized warehouse scope. */
+  async getByQRMatches(
+    qrIdentifier: string,
+    authorizedWarehouseIds: string[],
+  ): Promise<PalletDoc[]> {
+    if (authorizedWarehouseIds.length === 0) return [];
+    return this.collectionGroupQuery("pallets", {
+      where: [
+        ["qrIdentifier", "==", qrIdentifier],
+        [
+          "warehouseId",
+          authorizedWarehouseIds.length === 1 ? "==" : "in",
+          authorizedWarehouseIds.length === 1 ? authorizedWarehouseIds[0] : authorizedWarehouseIds,
+        ],
+      ],
+    });
   }
 
   async getByReception(

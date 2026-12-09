@@ -157,6 +157,7 @@ export default function CapturaTarima({
   // ============================================
   const {
     currentReception: ctxCurrentReception,
+    scannedQrCode,
     setCurrentReception,
     setScannedQrCode,
     setTarimaActual,
@@ -344,6 +345,16 @@ export default function CapturaTarima({
   // Drives the "QR Detectado" banner and the save gate, mirroring the
   // pre-refactor `scannedCode` state.
   const [activeQr, setActiveQr] = useState<string | null>(null);
+  useEffect(() => {
+    if (scannedQrCode) {
+      // EscanearQR already completed the read-only validation against the
+      // authoritative reception. Keep that exact QR bound to the capture form
+      // while leaving lot/expiry and the rest of capture manual.
+      setManualPalletId(scannedQrCode);
+      setActiveQr(scannedQrCode);
+      setCaptureError(null);
+    }
+  }, [scannedQrCode]);
   const overlayClearTimerRef = useRef<number | null>(null);
 
   // Cleanup scanner on index change

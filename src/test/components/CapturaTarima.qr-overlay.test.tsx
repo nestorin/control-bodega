@@ -217,4 +217,35 @@ describe("CapturaTarima QR overlay", () => {
     await waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
     expect(screen.queryByText("Guardando...")).not.toBeInTheDocument();
   });
+
+  it("prefills the existing validation input with the QR routed from the reader", () => {
+    renderWithAppProviders(<CapturaTarima />, {
+      initialReceptionState: {
+        currentReception: {
+          ocFolio: "OC-2026-001",
+          tarimas: 1,
+          proveedor: "Proveedor",
+          proveedorLogistico: "Logística",
+          plannedPallets: [
+            {
+              palletNumber: 1,
+              lineIndex: 0,
+              productId: "product-1",
+              productName: "Producto",
+              quantity: 10,
+              unit: "cajas",
+              qrIdentifier: firstQr,
+              status: "PLANNED" as const,
+            },
+          ],
+        },
+        scannedQrCode: firstQr,
+        sessionState: "pallets",
+      },
+    });
+
+    expect(screen.getByLabelText("Ingresar ID de tarima manualmente")).toHaveValue(firstQr);
+    expect(screen.getByRole("button", { name: "Validar ID" })).toBeEnabled();
+    expect(screen.getByText("✓ QR Detectado")).toBeInTheDocument();
+  });
 });

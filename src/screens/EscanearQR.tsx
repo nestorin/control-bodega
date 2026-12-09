@@ -1,333 +1,395 @@
-/**
- * EscanearQR — Migrated to new architecture (God Component Refactor Phase 7)
- *
- * Uses hooks directly instead of props:
- * - useReceptionFlow for navigation
- * - useQrScanner for QR scanning (Phase 6)
- */
-
-import { useEffect, useRef, useState } from "react";
-import { BrowserMultiFormatReader } from "@zxing/browser";
+import { useMemo, useRef, useState } from "react";
+import { createFirestoreServices } from "@/services/firestore";
+import { db } from "@/lib/firebase";
+import { useAuthorization } from "@/hooks/useAuthorization";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
 import { useQrScanner } from "@/hooks/useQrScanner";
+import type { ReceptionData } from "@/types";
+
+const ORG_ID = "org_exepa_001";
+type ScanOutcome = {
+  kind: "error" | "notice" | "validated";
+  message: string;
+  qr: string;
+  pallet?: any;
+  reception?: any;
+};
+
+function toReceptionData(reception: any): ReceptionData {
+  const plannedPallets = Array.isArray(reception.plannedPallets) ? reception.plannedPallets : [];
+  const byProduct = new Map<string, any>();
+  for (const pallet of plannedPallets) {
+    const id = String(pallet.productId || "");
+    if (!id) continue;
+    const current = byProduct.get(id) ?? {
+      productId: id,
+      codigo: null,
+      nombre: pallet.productName || id,
+      unidad: pallet.unit || null,
+      cantidad: 0,
+      precio: 0,
+      importe: 0,
+      estadoMatch: "confirmado" as const,
+    };
+    current.cantidad += Number(pallet.quantity) || 0;
+    byProduct.set(id, current);
+  }
+  return {
+    receptionId: reception.id,
+    warehouseId: reception.warehouseId,
+    ocFolio:
+      reception.purchaseOrderNumber || reception.purchaseOrderId || reception.folio || reception.id,
+    purchaseOrderId: reception.purchaseOrderId,
+    purchaseOrderNumber: reception.purchaseOrderNumber,
+    tarimas: reception.palletCount || plannedPallets.length,
+    proveedor: reception.supplierName || "Proveedor sin nombre",
+    proveedorLogistico: reception.logisticsProvider || "Transporte sin nombre",
+    supplierName: reception.supplierName,
+    logisticsProvider: reception.logisticsProvider,
+    scheduledDate: reception.scheduledDate,
+    plannedPallets,
+    productos: [...byProduct.values()],
+  };
+}
+
+function validationErrorMessage(error: unknown): string {
+  const code =
+    typeof error === "object" && error !== null && "code" in error
+      ? String((error as { code?: unknown }).code)
+          .split("/")
+          .pop()
+      : "";
+  if (code === "permission-denied") {
+    return "No tenés permiso para validar esta tarima en el almacén de la recepción. Revisá tu acceso o consultá el detalle.";
+  }
+  if (code === "not-found") {
+    return "La recepción o tarima ya no está disponible. Consultá el detalle/historial o pedí revisión manual.";
+  }
+  if (code === "invalid-argument" || code === "failed-precondition") {
+    return "El QR ya no coincide con una tarima pendiente de esta recepción. Volvé a consultar el detalle antes de continuar.";
+  }
+  return "No se pudo validar el QR con la recepción. Revisá la conexión e intentá nuevamente; no se realizó ningún cambio.";
+}
 
 export default function EscanearQR() {
-  // ============================================
-  // New Architecture Hooks
-  // ============================================
-  const { navigate, setScannedQrCode: ctxSetScannedQrCode } = useReceptionFlow();
+  const { canQuery, warehouseIds } = useAuthorization();
+  const services = useMemo(() => (db ? createFirestoreServices(db, ORG_ID) : null), []);
+  const { navigate, setCurrentReception, setScannedQrCode } = useReceptionFlow();
+  const { qrReaderRef, isScanning, scanError, startScanning, stopScanning } = useQrScanner();
+  const [manualId, setManualId] = useState("");
+  const [readOnly, setReadOnly] = useState(false);
+  const [outcome, setOutcome] = useState<ScanOutcome | null>(null);
+  const [working, setWorking] = useState(false);
+  const lock = useRef(false);
 
-  // Use the Phase 6 QR scanner hook
-  const { qrReaderRef, isScanning, scanError, lastResult, startScanning, stopScanning } =
-    useQrScanner();
-
-  // Legacy callbacks replaced by navigation
-  const onFound = (id: string) => {
-    // Store the scanned QR in the context and open the pallet detail. The
-    // detail screen resolves the pallet from Firestore, so an unknown code
-    // ends in the explicit "Tarima no encontrada" state instead of a dead end.
-    ctxSetScannedQrCode(id);
+  const showDetail = (qr: string) => {
+    setScannedQrCode(qr);
     navigate("tarima-detalle", "qr");
   };
 
-  const onClose = () => {
-    navigate("home");
-  };
-
-  // Manual input state
-  const [manualId, setManualId] = useState("");
-  const [showManualError, setShowManualError] = useState(false);
-
-  function handleManual(e: React.FormEvent) {
-    e.preventDefault();
-    if (manualId.trim()) {
-      onFound(manualId.trim().toUpperCase());
+  async function classify(qrValue: string) {
+    const qr = qrValue.trim();
+    if (!qr || lock.current) return;
+    if (readOnly) {
+      stopScanning();
+      showDetail(qr);
+      return;
+    }
+    lock.current = true;
+    setWorking(true);
+    setOutcome(null);
+    stopScanning();
+    try {
+      if (!canQuery || warehouseIds.length === 0 || !services) {
+        setOutcome({
+          kind: "error",
+          qr,
+          message:
+            "No tenés un almacén autorizado disponible para verificar esta tarima. Revisá tu acceso o pedí asistencia al responsable del almacén.",
+        });
+        return;
+      }
+      const matches = await services.pallets.getByQRMatches(qr, warehouseIds);
+      if (matches.length === 0) {
+        setOutcome({
+          kind: "error",
+          qr,
+          message:
+            "No encontramos este QR en los almacenes autorizados. Verificá el código o consultá el detalle/historial; no se realizó ningún cambio.",
+        });
+        return;
+      }
+      if (matches.length !== 1) {
+        setOutcome({
+          kind: "error",
+          qr,
+          message:
+            "El QR coincide con más de una tarima autorizada. No podemos elegir una con seguridad; consultá el detalle o pedí revisión manual. No se realizó ningún cambio.",
+        });
+        return;
+      }
+      const pallet = matches[0];
+      if (!warehouseIds.includes(pallet.warehouseId)) {
+        setOutcome({
+          kind: "error",
+          qr,
+          message:
+            "La tarima pertenece a un almacén no autorizado. Solicitá acceso al responsable; no se realizó ningún cambio.",
+          pallet,
+        });
+        return;
+      }
+      if (pallet.shipmentId) {
+        setOutcome({
+          kind: "error",
+          qr,
+          message:
+            "Esta tarima ya está asociada a un embarque. Consultá su detalle/historial; no se puede iniciar otra acción desde este lector.",
+          pallet,
+        });
+        return;
+      }
+      if (pallet.status === "CREATED") {
+        const activeReceptions = await services.receptions.getInProgressByPlannedQr(
+          qr,
+          pallet.warehouseId,
+        );
+        if (activeReceptions.length !== 1 || activeReceptions[0].id !== pallet.receptionId) {
+          setOutcome({
+            kind: "error",
+            qr,
+            message:
+              "No encontramos una recepción activa y autorizada para esta tarima. Consultá el detalle/historial o solicitá revisión manual; no se realizó ningún cambio.",
+            pallet,
+          });
+          return;
+        }
+        const reception = activeReceptions[0];
+        const planned = (reception.plannedPallets || []).filter(
+          (entry: any) => entry.qrIdentifier === qr,
+        );
+        if (planned.length !== 1 || !["PLANNED", "IN_CAPTURE"].includes(planned[0].status)) {
+          setOutcome({
+            kind: "error",
+            qr,
+            message:
+              "La recepción activa no tiene una única tarima pendiente que coincida exactamente con este QR. Consultá el detalle o pedí revisión manual; no se realizó ningún cambio.",
+            pallet,
+            reception,
+          });
+          return;
+        }
+        setOutcome({
+          kind: "validated",
+          qr,
+          message: "Recepción y tarima exactas confirmadas. Verificando el QR con la recepción…",
+          pallet,
+          reception,
+        });
+        let validation: Awaited<ReturnType<typeof services.receptions.validatePalletScan>>;
+        try {
+          validation = await services.receptions.validatePalletScan(
+            reception.id,
+            qr,
+            pallet.warehouseId,
+          );
+        } catch (error) {
+          setOutcome({
+            kind: "error",
+            qr,
+            pallet,
+            reception,
+            message: validationErrorMessage(error),
+          });
+          return;
+        }
+        if (
+          validation.receptionId !== reception.id ||
+          validation.qrIdentifier !== qr ||
+          validation.activated !== false ||
+          !["PLANNED", "IN_CAPTURE"].includes(validation.status)
+        ) {
+          setOutcome({
+            kind: "error",
+            qr,
+            pallet,
+            reception,
+            message:
+              "La respuesta de validación no coincide con la recepción y el QR escaneados. No se abrió la captura; revisá el detalle o pedí revisión manual.",
+          });
+          return;
+        }
+        setCurrentReception(toReceptionData(reception));
+        setScannedQrCode(qr);
+        navigate("captura-tarima");
+        return;
+      }
+      if (pallet.status === "RECEIVED" || pallet.status === "STORED") {
+        setOutcome({
+          kind: "notice",
+          qr,
+          message:
+            "El estado de etiquetado no está disponible para verificarse. Módulo aún no terminado; no inferimos que esté etiquetada ni iniciamos un embarque.",
+          pallet,
+        });
+        return;
+      }
+      setOutcome({
+        kind: "error",
+        qr,
+        message: `La tarima está en estado ${String(pallet.status || "desconocido")}; este lector no puede continuar esa acción. Consultá el detalle/historial o pedí revisión manual.`,
+        pallet,
+      });
+    } catch (error) {
+      console.error("Pallet QR lookup failed:", error);
+      setOutcome({
+        kind: "error",
+        qr,
+        message:
+          "No se pudo verificar el QR. Revisá la conexión y volvé a intentar; no se realizó ningún cambio.",
+      });
+    } finally {
+      setWorking(false);
+      lock.current = false;
     }
   }
 
-  // Handle manual ID validation
-  const handleManualChange = (value: string) => {
-    setManualId(value);
-    setShowManualError(false);
-  };
+  function unavailableAction(label: string) {
+    if (!outcome) return;
+    setOutcome({
+      ...outcome,
+      kind: "notice",
+      message: `${label}: Módulo aún no terminado. No se modificó la tarima ni el inventario. Consultá el detalle/historial o continuá manualmente con el responsable.`,
+    });
+  }
 
-  // Handle manual submit with validation
-  const handleManualSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    const trimmed = manualId.trim().toUpperCase();
-    if (trimmed) {
-      // Basic QR format validation
-      if (/^TQR-[A-Z0-9]+-\d{3}$/.test(trimmed) || /^[A-Z0-9-]+$/.test(trimmed)) {
-        onFound(trimmed);
-      } else {
-        setShowManualError(true);
-      }
-    }
-  };
+  function handleManualSubmit(event: React.FormEvent) {
+    event.preventDefault();
+    void classify(manualId);
+  }
+
+  function startCamera() {
+    setOutcome(null);
+    void startScanning((code) => void classify(code));
+  }
 
   return (
-    <div
-      style={{
-        display: "flex",
-        flexDirection: "column",
-        alignItems: "center",
-        justifyContent: "center",
-        gap: "28px",
-        padding: "40px 28px",
-        height: "100%",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: "6px",
-        }}
-      >
-        <p
-          style={{
-            fontFamily: "Inter, sans-serif",
-            fontSize: "22px",
-            fontWeight: 800,
-            color: "#172126",
-            margin: 0,
-          }}
-        >
-          Escanear código QR
+    <main className="mx-auto flex w-full max-w-lg flex-col gap-5 p-6" aria-busy={working}>
+      <header>
+        <h1 className="text-2xl font-extrabold text-[#172126]">Escanear código QR</h1>
+        <p className="mt-1 text-sm text-[#607078]">
+          Escaneá una tarima para consultar su estado y abrir solo acciones habilitadas.
         </p>
-        <p
-          style={{
-            fontFamily: "Inter, sans-serif",
-            fontSize: "14px",
-            fontWeight: 400,
-            color: "#607078",
-            margin: 0,
-          }}
-        >
-          Apunta la cámara al código QR de la tarima
-        </p>
-      </div>
-
-      {/* Camera viewfinder */}
-      <div
-        style={{
-          position: "relative",
-          width: "min(320px, calc(100vw - 40px))",
-          aspectRatio: "1 / 1",
-          borderRadius: "20px",
-          overflow: "hidden",
-          background: "#172126",
-        }}
-      >
-        <video
-          ref={qrReaderRef}
-          style={{
-            width: "100%",
-            height: "100%",
-            objectFit: "cover",
-            display: scanError ? "none" : "block",
-          }}
-          muted
-          playsInline
-          autoPlay
+      </header>
+      <label className="flex items-center gap-3 rounded-lg border border-[#dce4e7] p-3 text-sm font-semibold text-[#172126]">
+        <input
+          type="checkbox"
+          checked={readOnly}
+          onChange={(event) => setReadOnly(event.target.checked)}
         />
-
-        {/* Corner guides */}
-        {isScanning && !scanError && (
-          <>
-            {[
-              {
-                top: 16,
-                left: 16,
-                borderTop: "3px solid #f2b84b",
-                borderLeft: "3px solid #f2b84b",
-              },
-              {
-                top: 16,
-                right: 16,
-                borderTop: "3px solid #f2b84b",
-                borderRight: "3px solid #f2b84b",
-              },
-              {
-                bottom: 16,
-                left: 16,
-                borderBottom: "3px solid #f2b84b",
-                borderLeft: "3px solid #f2b84b",
-              },
-              {
-                bottom: 16,
-                right: 16,
-                borderBottom: "3px solid #f2b84b",
-                borderRight: "3px solid #f2b84b",
-              },
-            ].map((style, i) => (
-              <div
-                key={i}
-                style={{
-                  position: "absolute",
-                  width: "28px",
-                  height: "28px",
-                  borderRadius: "3px",
-                  ...style,
-                }}
-              />
-            ))}
-            {/* Scan line animation */}
-            <div
-              style={{
-                position: "absolute",
-                left: "10%",
-                right: "10%",
-                height: "2px",
-                background: "rgba(242,184,75,0.7)",
-                borderRadius: "1px",
-                animation: "scanline 2s ease-in-out infinite",
-              }}
-            />
-          </>
-        )}
-
+        Solo lectura: consultar detalle e historial
+      </label>
+      <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-[#172126]">
+        <video ref={qrReaderRef} className="size-full object-cover" muted playsInline autoPlay />
         {scanError && (
-          <div
-            style={{
-              display: "flex",
-              flexDirection: "column",
-              alignItems: "center",
-              justifyContent: "center",
-              height: "100%",
-              gap: "12px",
-              padding: "24px",
-            }}
-          >
-            <svg
-              width="40"
-              height="40"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="#607078"
-              strokeWidth="1.5"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z" />
-              <circle cx="12" cy="13" r="4" />
-            </svg>
-            <p
-              style={{
-                fontFamily: "Inter, sans-serif",
-                fontSize: "12px",
-                fontWeight: 400,
-                color: "#b9c9cf",
-                textAlign: "center",
-                margin: 0,
-              }}
-            >
-              {scanError}
-            </p>
-          </div>
-        )}
-      </div>
-
-      {/* Manual fallback */}
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          alignItems: "center",
-          gap: "10px",
-          width: "100%",
-          maxWidth: "320px",
-        }}
-      >
-        <p
-          style={{
-            fontFamily: "Inter, sans-serif",
-            fontSize: "12px",
-            fontWeight: 400,
-            color: "#607078",
-            margin: 0,
-          }}
-        >
-          ¿No funciona la cámara? Ingresa el ID manualmente
-        </p>
-        <form onSubmit={handleManualSubmit} style={{ display: "flex", gap: "8px", width: "100%" }}>
-          <input
-            value={manualId}
-            onChange={(e) => handleManualChange(e.target.value)}
-            placeholder="TQR-24891-003"
-            style={{
-              flex: 1,
-              height: "44px",
-              padding: "0 14px",
-              borderRadius: "10px",
-              border: showManualError ? "1px solid #d9534f" : "1px solid #dce4e7",
-              fontFamily: "Inter, sans-serif",
-              fontSize: "14px",
-              fontWeight: 600,
-              color: "#172126",
-              outline: "none",
-            }}
-          />
-          <button
-            type="submit"
-            style={{
-              height: "44px",
-              padding: "0 18px",
-              borderRadius: "10px",
-              background: "#16343f",
-              border: "none",
-              fontFamily: "Inter, sans-serif",
-              fontSize: "13px",
-              fontWeight: 700,
-              color: "white",
-              cursor: "pointer",
-            }}
-          >
-            Buscar
-          </button>
-        </form>
-        {showManualError && (
           <p
-            style={{
-              fontFamily: "Inter, sans-serif",
-              fontSize: "11px",
-              fontWeight: 400,
-              color: "#d9534f",
-              margin: 0,
-              textAlign: "center",
-            }}
+            role="alert"
+            className="absolute inset-0 grid place-items-center p-6 text-center text-white"
           >
-            Formato inválido. Ej: TQR-24891-003
+            {scanError}
           </p>
         )}
       </div>
-
       <button
-        onClick={onClose}
-        style={{
-          height: "44px",
-          padding: "0 24px",
-          borderRadius: "12px",
-          border: "1px solid #dce4e7",
-          background: "white",
-          fontFamily: "Inter, sans-serif",
-          fontSize: "14px",
-          fontWeight: 700,
-          color: "#172126",
-          cursor: "pointer",
+        type="button"
+        disabled={isScanning || working}
+        onClick={startCamera}
+        className="rounded-xl bg-[#16343f] px-5 py-3 font-bold text-white disabled:opacity-60"
+      >
+        {isScanning ? "Cámara activa" : "Iniciar cámara"}
+      </button>
+      <form onSubmit={handleManualSubmit} className="flex gap-2">
+        <input
+          aria-label="Código QR"
+          value={manualId}
+          onChange={(event) => setManualId(event.target.value)}
+          placeholder="TQR-24891-003"
+          className="min-w-0 flex-1 rounded-lg border border-[#dce4e7] px-3"
+        />
+        <button
+          type="submit"
+          disabled={working || !manualId.trim()}
+          className="rounded-lg bg-[#f2b84b] px-4 font-bold text-[#16343f] disabled:opacity-60"
+        >
+          Buscar
+        </button>
+      </form>
+      {working && (
+        <p role="status" className="text-sm text-[#3276a8]">
+          Verificando tarima y QR con la recepción…
+        </p>
+      )}
+      {outcome && (
+        <section className="rounded-xl border border-[#dce4e7] bg-white p-4" aria-live="polite">
+          <p
+            role={outcome.kind === "error" ? "alert" : "status"}
+            className="text-sm text-[#172126]"
+          >
+            {outcome.message}
+          </p>
+          {outcome.kind === "validated" && (
+            <p className="mt-3 text-sm font-semibold text-[#3276a8]">
+              Validación de solo lectura en curso…
+            </p>
+          )}
+          {outcome.kind === "notice" && (
+            <div className="mt-3 flex flex-col gap-2">
+              <button
+                type="button"
+                onClick={() => unavailableAction("Enviar a etiquetado")}
+                className="rounded-lg bg-[#16343f] px-4 py-2 font-bold text-white"
+              >
+                Enviar a etiquetado
+              </button>
+              <button
+                type="button"
+                onClick={() => unavailableAction("Marcar como dañada")}
+                className="rounded-lg border border-[#dce4e7] px-4 py-2 font-bold"
+              >
+                Marcar como dañada
+              </button>
+            </div>
+          )}
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              onClick={() => showDetail(outcome.qr)}
+              className="flex-1 rounded-lg border border-[#dce4e7] px-3 py-2 text-sm font-semibold"
+            >
+              Ver detalle / historial
+            </button>
+            {outcome.kind !== "validated" && (
+              <button
+                type="button"
+                onClick={() => setOutcome(null)}
+                className="rounded-lg border border-[#dce4e7] px-3 py-2 text-sm font-semibold"
+              >
+                Cerrar aviso
+              </button>
+            )}
+          </div>
+        </section>
+      )}
+      <button
+        type="button"
+        onClick={() => {
+          stopScanning();
+          navigate("home");
         }}
+        className="rounded-lg border border-[#dce4e7] px-4 py-3 font-bold"
       >
         Cancelar
       </button>
-
-      <style>{`
-        @keyframes scanline {
-          0%   { top: 15%; }
-          50%  { top: 80%; }
-          100% { top: 15%; }
-        }
-      `}</style>
-    </div>
+    </main>
   );
 }
