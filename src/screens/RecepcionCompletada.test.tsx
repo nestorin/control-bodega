@@ -10,6 +10,7 @@ const firestoreHarness = vi.hoisted(() => ({
   palletsError: null as Error | null,
   reception: null as any,
   pallets: [] as any[],
+  palletsOptions: null as any,
   confirm: vi.fn(),
   getById: vi.fn(),
   navigate: vi.fn(),
@@ -27,12 +28,15 @@ vi.mock("@/hooks/useFirestore", () => ({
     error: firestoreHarness.receptionError,
     refresh: firestoreHarness.refreshReception,
   }),
-  useCollection: () => ({
-    data: firestoreHarness.pallets,
-    loading: firestoreHarness.palletsLoading,
-    error: firestoreHarness.palletsError,
-    refresh: firestoreHarness.refreshPallets,
-  }),
+  useCollection: (_db: unknown, _path: string, options: unknown) => {
+    firestoreHarness.palletsOptions = options;
+    return {
+      data: firestoreHarness.pallets,
+      loading: firestoreHarness.palletsLoading,
+      error: firestoreHarness.palletsError,
+      refresh: firestoreHarness.refreshPallets,
+    };
+  },
   useOfflineQueue: () => ({ enqueue: vi.fn(), isOnline: true }),
 }));
 vi.mock("@/lib/firebase", () => ({ db: {} }));
@@ -76,6 +80,7 @@ describe("RecepcionCompletada without Firestore observation", () => {
     firestoreHarness.palletsError = null;
     firestoreHarness.reception = null;
     firestoreHarness.pallets = [];
+    firestoreHarness.palletsOptions = null;
     firestoreHarness.confirm.mockReset().mockResolvedValue(undefined);
     firestoreHarness.getById.mockReset();
     firestoreHarness.navigate.mockReset();
@@ -298,6 +303,13 @@ describe("RecepcionCompletada without Firestore observation", () => {
     );
     const input = vi.mocked(generateEvidencePdf).mock.calls.at(-1)?.[0];
     expect(input?.date).not.toContain("19 Sep 2026");
+  });
+
+  it("bounds the receipt pallet subscription to the Firestore rules limit", () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = { id: "bounded-report", plannedPallets: [] };
+    render(<RecepcionCompletada />);
+    expect(firestoreHarness.palletsOptions).toEqual(expect.objectContaining({ limitCount: 43 }));
   });
 
   it("gates report actions until both authoritative snapshots resolve", async () => {

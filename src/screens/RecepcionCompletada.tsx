@@ -117,7 +117,7 @@ export default function RecepcionCompletada() {
   } = useCollection<any>(
     db,
     receptionId ? `organizations/${ORG_ID}/receptions/${receptionId}/pallets` : "",
-    { enabled: canQuery && !!receptionId },
+    { enabled: canQuery && !!receptionId, limitCount: 43 },
   );
 
   useEffect(() => {

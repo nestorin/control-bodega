@@ -232,6 +232,7 @@ export function mapReceptionEvidence(reception: any): EvidenciaData {
     pallets: receivedPallets.map((pallet: any) => ({
       palletNumber: pallet.palletNumber,
       qrIdentifier: pallet.qrIdentifier,
+      productName: pallet.productName,
       quantity: Number.isInteger(pallet.receivedQuantity) ? pallet.receivedQuantity : null,
       programmedQuantity: Number.isInteger(pallet.quantity) ? pallet.quantity : null,
       lot: pallet.lot,

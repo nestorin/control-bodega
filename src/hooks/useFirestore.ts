@@ -23,6 +23,8 @@ import {
 
 interface UseCollectionOptions<T> {
   constraints?: QueryConstraint[];
+  /** Override the subscription/page size when collection rules impose a tighter bound. */
+  limitCount?: number;
   mapFn?: (doc: QueryDocumentSnapshot) => T;
   enabled?: boolean;
 }
@@ -43,7 +45,7 @@ export function useCollection<T>(
   collectionPath: string,
   options: UseCollectionOptions<T> = {},
 ): UseCollectionResult<T> {
-  const { constraints = EMPTY_CONSTRAINTS, mapFn, enabled = true } = options;
+  const { constraints = EMPTY_CONSTRAINTS, limitCount = 50, mapFn, enabled = true } = options;
   const [data, setData] = useState<T[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
@@ -52,11 +54,19 @@ export function useCollection<T>(
   const unsubscribeRef = useRef<Unsubscribe | null>(null);
   const isMountedRef = useRef(true);
 
-  const buildQuery = useCallback(() => {
-    if (!db) throw new Error("Firestore not initialized");
-    const colRef = collection(db, collectionPath);
-    return query(colRef, ...constraints, orderBy("createdAt", "desc"), limit(50));
-  }, [db, collectionPath, constraints]);
+  const buildQuery = useCallback(
+    (includeLimit = true) => {
+      if (!db) throw new Error("Firestore not initialized");
+      const colRef = collection(db, collectionPath);
+      return query(
+        colRef,
+        ...constraints,
+        orderBy("createdAt", "desc"),
+        ...(includeLimit ? [limit(limitCount)] : []),
+      );
+    },
+    [db, collectionPath, constraints, limitCount],
+  );
 
   const subscribe = useCallback(() => {
     if (!enabled || !db || !collectionPath) {
@@ -75,7 +85,7 @@ export function useCollection<T>(
         if (!isMountedRef.current) return;
         const items = snap.docs.map((d) => (mapFn ? mapFn(d) : ({ id: d.id, ...d.data() } as T)));
         setData(items);
-        setHasMore(snap.docs.length === 50);
+        setHasMore(snap.docs.length === limitCount);
         lastDocRef.current = snap.docs[snap.docs.length - 1] || null;
         setLoading(false);
       },
@@ -85,24 +95,24 @@ export function useCollection<T>(
         setLoading(false);
       },
     );
-  }, [buildQuery, enabled, mapFn, db]);
+  }, [buildQuery, enabled, mapFn, db, limitCount]);
 
   const loadMore = useCallback(async () => {
     if (!lastDocRef.current || loading || !hasMore || !db) return;
     setLoading(true);
     try {
-      const q = query(buildQuery(), startAfter(lastDocRef.current), limit(50));
+      const q = query(buildQuery(false), startAfter(lastDocRef.current), limit(limitCount));
       const snap = await getDocs(q);
       const items = snap.docs.map((d) => (mapFn ? mapFn(d) : ({ id: d.id, ...d.data() } as T)));
       setData((prev) => [...prev, ...items]);
-      setHasMore(snap.docs.length === 50);
+      setHasMore(snap.docs.length === limitCount);
       lastDocRef.current = snap.docs[snap.docs.length - 1] || null;
     } catch (err) {
       setError(err as Error);
     } finally {
       setLoading(false);
     }
-  }, [buildQuery, loading, hasMore, db]);
+  }, [buildQuery, loading, hasMore, db, limitCount]);
 
   const refresh = useCallback(async () => {
     lastDocRef.current = null;

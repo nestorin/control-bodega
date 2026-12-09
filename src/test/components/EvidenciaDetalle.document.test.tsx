@@ -45,7 +45,7 @@ describe("evidence document display", () => {
 
     expect(evidence.programmedBoxes).toBe(20);
     expect(evidence.pallets).toEqual([
-      expect.objectContaining({ quantity: 8, programmedQuantity: 10 }),
+      expect.objectContaining({ productName: "Agua", quantity: 8, programmedQuantity: 10 }),
     ]);
   });
 
