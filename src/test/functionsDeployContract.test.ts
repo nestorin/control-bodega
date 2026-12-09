@@ -33,6 +33,7 @@ describe("Cloud Functions deployment contract", () => {
       "mutate_reception",
       "addBatchLine",
       "createBatch",
+      "transition_pallet_lifecycle",
     ]);
   });
 
