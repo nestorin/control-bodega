@@ -19,6 +19,9 @@ test.describe("TarimaDetalle — E2E QR Flow", () => {
     // Seeded by e2e/global-setup.ts: collection-group lookup on qrIdentifier.
     await escanear.enterManualTarimaId("TQR-24891-001");
 
+    // Normal scan mode presents the safe workflow first; detail/history is an explicit action.
+    await page.getByRole("button", { name: "Ver detalle / historial" }).click();
+
     await expect(page.getByText("Detalle de Tarima")).toBeVisible({
       timeout: 15000,
     });

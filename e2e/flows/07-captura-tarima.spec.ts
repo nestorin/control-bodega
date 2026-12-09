@@ -200,11 +200,11 @@ test.describe("Flujo: Captura de Tarima - Casos Edge", () => {
 
     await escanear.enterManualTarimaId("INVALID-ID-123");
 
-    // La UI puede permanecer en escaneo o mostrar el estado explícito de no encontrado.
-    await expect(page.getByText("Tarima no encontrada")).toBeVisible({
-      timeout: 5000,
-    });
-    await expect(page.getByRole("button", { name: "Volver al escáner" })).toBeVisible();
+    // Unknown QR results keep the user in the scanner and offer explicit next actions.
+    await expect(page.getByRole("alert")).toContainText(/No encontramos este QR/i);
+    await expect(page.getByText("Escanear código QR")).toBeVisible();
+    await expect(page.getByRole("button", { name: "Ver detalle / historial" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Cerrar aviso" })).toBeVisible();
   });
 
   test("input manual vacío no envía formulario", async ({ page }) => {
@@ -212,9 +212,8 @@ test.describe("Flujo: Captura de Tarima - Casos Edge", () => {
     const escanear = new EscanearQRPage(page);
     await escanear.expectOnScanScreen();
 
-    await page.getByRole("button", { name: "Buscar" }).click();
-
-    // Debe mantenerse en pantalla (validación cliente)
+    // Empty input is blocked by native/client validation; no click is possible or needed.
+    await expect(page.getByRole("button", { name: "Buscar" })).toBeDisabled();
     await expect(page.getByText("Escanear código QR")).toBeVisible();
   });
 

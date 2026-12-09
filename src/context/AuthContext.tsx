@@ -213,6 +213,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       organizationId: "org_exepa_001",
       role: "ADMIN",
       warehouseId: WAREHOUSE_IDS.NORTH,
+      warehouseIds: [WAREHOUSE_IDS.NORTH],
       status: "ACTIVE",
     };
 
