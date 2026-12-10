@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, type ReactNode } from "react";
 import { BrowserRouter, Route, Routes } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import { ReceptionProvider, useReceptionContext } from "@/context/ReceptionContext";
+import { popScreenHistory, pushScreenHistory } from "@/navigation/screenHistory";
 import { CatalogosProvider } from "@/context/CatalogosContext";
 import { InventoryProvider } from "@/context/InventoryContext";
 import { UIProvider } from "@/context/UIContext";
@@ -232,6 +233,7 @@ function AppLayout() {
     setScannedQrCode,
   } = useReceptionContext();
   const [screen, setScreen] = useState<Screen>("home");
+  const screenHistoryRef = useRef<string[]>(["home"]);
   const [activeNav, setActiveNav] = useState<NavItem>("home");
   const [editId, setEditId] = useState<string>("OC-24891");
   const [tarimaActual, setTarimaActual] = useState(3);
@@ -251,6 +253,7 @@ function AppLayout() {
   useEffect(() => {
     if (syncedScreenRef.current === ctxCurrentScreen && screen === ctxCurrentScreen) return;
     syncedScreenRef.current = ctxCurrentScreen;
+    screenHistoryRef.current = pushScreenHistory(screenHistoryRef.current, ctxCurrentScreen);
     setScreen(ctxCurrentScreen as Screen);
   }, [ctxCurrentScreen, screen]);
 
@@ -737,9 +740,36 @@ function AppLayout() {
     // Dispatch as well so ReceptionContext stays the single source of truth
     // for the active screen (screens navigate through useReceptionFlow).
     // Cast for the same Screen union drift noted in the sync effect above.
+    screenHistoryRef.current = pushScreenHistory(screenHistoryRef.current, s);
     ctxNavigate(s as ContextScreen, nav);
     setScreen(s);
     if (nav) setActiveNav(nav);
+    if (isMobile) setSidebarOpen(false);
+  }
+
+  function navigateBack() {
+    const result = popScreenHistory(screenHistoryRef.current, screen);
+    screenHistoryRef.current = result.history;
+    const target = result.screen as Screen;
+    const navByScreen: Partial<Record<Screen, NavItem>> = {
+      home: "home",
+      recepciones: "recepciones",
+      "editar-recepcion": "recepciones",
+      impresion: "recepciones",
+      "escanear-qr": "qr",
+      "tarima-detalle": "qr",
+      evidencias: "evidencias",
+      "evidencia-detalle": "evidencias",
+      "lotes-caducidades": "lotes",
+      embarques: "embarques",
+      configuracion: "configuracion",
+    };
+    if (screen === "nueva-step1" && target === "captura-evidencia") {
+      setCurrentReception(null);
+    }
+    ctxNavigate(target as ContextScreen, navByScreen[target] ?? "home");
+    setScreen(target);
+    setActiveNav(navByScreen[target] ?? "home");
     if (isMobile) setSidebarOpen(false);
   }
 
@@ -1113,6 +1143,18 @@ function AppLayout() {
         {/* ─── Mobile Header ─── */}
         {isMobile && (
           <header className="bg-white border-b border-[#dce4e7] flex items-center justify-between gap-2 px-3 min-h-[64px] py-2 shrink-0 safe-top">
+            {screen !== "home" && (
+              <button
+                type="button"
+                onClick={navigateBack}
+                className="flex items-center justify-center size-10 rounded-[10px] border border-[#dce4e7] bg-white touch-target"
+                aria-label="Volver"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#172126" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <polyline points="15 18 9 12 15 6" />
+                </svg>
+              </button>
+            )}
             <button
               onClick={() => setSidebarOpen(true)}
               className="flex items-center justify-center size-10 rounded-[10px] border border-[#dce4e7] bg-white touch-target"
@@ -1166,14 +1208,13 @@ function AppLayout() {
         {!isMobile && (
           <header className="bg-white border-b border-[#dce4e7] flex items-center justify-between px-7 h-[72px] shrink-0">
             <div className="flex items-center gap-4">
-              {screen === "nueva-step1" && (
+              {screen !== "home" && (
                 <button
-                  onClick={() => {
-                    setCurrentReception(null);
-                    navigate("captura-evidencia", "home");
-                  }}
+                  type="button"
+                  onClick={navigateBack}
                   className="flex items-center justify-center size-9 rounded-[10px] border border-[#dce4e7] bg-white hover:bg-[#f4f7f8] transition-colors shrink-0 touch-target"
-                  title="Volver a captura de evidencia"
+                  aria-label="Volver"
+                  title="Volver"
                 >
                   <svg
                     width="14"

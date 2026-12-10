@@ -109,6 +109,28 @@ vi.mock("@/screens/RecepcionCompletada", () => ({
 }));
 
 describe("legacy reception flow", () => {
+  it("shows a shared back action on child screens and returns to the previous in-app screen", () => {
+    render(<App />);
+
+    expect(screen.queryByRole("button", { name: "Volver" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Start reception" }));
+    fireEvent.click(screen.getByRole("button", { name: "Continue legacy reception" }));
+
+    fireEvent.click(screen.getByRole("button", { name: "Volver" }));
+
+    expect(screen.getByRole("button", { name: "Continue legacy reception" })).toBeInTheDocument();
+  });
+
+  it("shows the shared back action in the mobile header", () => {
+    Object.defineProperty(window, "innerWidth", { configurable: true, value: 390 });
+    render(<App />);
+    fireEvent.resize(window);
+
+    fireEvent.click(screen.getByRole("button", { name: "Start reception" }));
+    expect(screen.getByRole("button", { name: "Volver" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Abrir menú" })).toBeInTheDocument();
+  });
+
   it("reaches pallet capture and completes without a reception session", () => {
     render(<App />);
 
