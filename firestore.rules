@@ -759,6 +759,14 @@ service cloud.firestore {
       match /labelingIdempotency/{key} {
         allow read, create, update, delete: if false;
       }
+
+      // Authoritative worked/labeled projections are published only by the
+      // closeLabelingBatch callable. Clients may read their warehouse scope.
+      match /labelingProjections/{projectionId} {
+        allow read: if isMemberOf(orgId) &&
+          canAccessWarehouse(orgId, resource.data.warehouseId);
+        allow create, update, delete: if false;
+      }
     }
   }
 }

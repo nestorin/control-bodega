@@ -38,6 +38,8 @@ describe("Cloud Functions deployment contract", () => {
       "confirmHandoff",
       "registerReturn",
       "createOutputPallets",
+      "reconcileLabelingBatch",
+      "closeLabelingBatch",
       "transition_pallet_lifecycle",
     ]);
   });

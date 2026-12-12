@@ -1,3 +1,4 @@
+import copy
 import inspect
 import unittest
 from types import SimpleNamespace
@@ -36,9 +37,21 @@ class _Query:
     def __init__(self, path, filters):
         self.path = path
         self.filters = filters
+        self._limit = None
 
-    def where(self, field_path, op_string, value):
-        return _Query(self.path, self.filters + [(field_path, op_string, value)])
+    def where(self, field_path=None, op_string=None, value=None, *, filter=None):
+        if filter is not None:
+            field_path = filter.field_path
+            op_string = filter.op_string
+            value = filter.value
+        query = _Query(self.path, self.filters + [(field_path, op_string, value)])
+        query._limit = self._limit
+        return query
+
+    def limit(self, count):
+        query = _Query(self.path, list(self.filters))
+        query._limit = count
+        return query
 
 
 class _Collection:
@@ -53,7 +66,11 @@ class _Collection:
             document_id = f"generated-{self._sequence}"
         return _Reference(f"{self.path}/{document_id}", self._documents)
 
-    def where(self, field_path, op_string, value):
+    def where(self, field_path=None, op_string=None, value=None, *, filter=None):
+        if filter is not None:
+            field_path = filter.field_path
+            op_string = filter.op_string
+            value = filter.value
         return _Query(self.path, [(field_path, op_string, value)])
 
 
@@ -81,6 +98,7 @@ class _Transaction:
         self._assert_read_before_write()
         if isinstance(reference, _Query):
             self.queries.append(reference)
+            yielded = 0
             # Handle collectionGroup queries
             if reference.path.startswith("__collectionGroup__/"):
                 collection_id = reference.path.split("/", 1)[1]
@@ -98,9 +116,12 @@ class _Transaction:
                                     match = False
                                     break
                             if match:
+                                if reference._limit is not None and yielded >= reference._limit:
+                                    return
                                 doc_id = sub_path.rsplit("/", 1)[-1]
                                 ref = _Reference(sub_path, self.documents)
                                 yield _Snapshot(sub_data, doc_id, ref)
+                                yielded += 1
                                 if "version" in sub_data:
                                     self._read_versions[sub_path] = sub_data["version"]
                 return
@@ -112,6 +133,9 @@ class _Transaction:
                     doc_id = path.rsplit("/", 1)[-1]
                     ref = _Reference(path, self.documents)
                     yield _Snapshot(data, doc_id, ref)
+                    yielded += 1
+                    if reference._limit is not None and yielded >= reference._limit:
+                        return
                     # Track version for optimistic locking simulation
                     if "version" in data:
                         self._read_versions[path] = data["version"]
@@ -979,6 +1003,47 @@ class AddBatchLineCallableTests(unittest.TestCase):
         }
         self.database = _Database(self.documents)
 
+    def test_add_batch_line_rejects_read_limit(self):
+        """Adding a line when existing lines + batch read would exceed 500 read limit."""
+        # Patch MAX_TRANSACTION_READS to a lower value so read limit is hit before line limit
+        import labeling as labeling_module
+        original_max_reads = labeling_module.MAX_TRANSACTION_READS
+        labeling_module.MAX_TRANSACTION_READS = 10
+        try:
+            # Create 9 existing lines (with patched limit of 10, 9 + 2 = 11 > 10)
+            for i in range(9):
+                line_id = f"line-{i}"
+                self.documents[f"{self.batch_path}/lines/{line_id}"] = {
+                    "trackingKey": f"product-{i}|LOT-{i}|2027-01-01",
+                    "productId": f"product-{i}",
+                    "lotKey": f"LOT-{i}",
+                    "expiryKey": "2027-01-01",
+                    "estimatedBoxes": 10,
+                    "estimatedPallets": 1,
+                    "batchId": self.batch_id,
+                }
+            self.documents[self.batch_path]["estimatedTotals"] = {"boxes": 90, "pallets": 9}
+
+            payload = self.payload(requestId="123e4567-e89b-12d3-a456-426614174002")
+            payload["line"]["trackingKey"] = "product-9|LOT-9|2027-01-01"
+            payload["line"]["productId"] = "product-9"
+            payload["line"]["productSnapshot"]["id"] = "product-9"
+            payload["line"]["productSnapshot"]["sku"] = "SKU-9"
+            payload["line"]["productSnapshot"]["name"] = "Product 9"
+            payload["line"]["lotKey"] = "LOT-9"
+            payload["line"]["lotSnapshot"] = "LOT-9"
+            payload["line"]["expiryKey"] = "2027-01-01"
+            payload["line"]["expiryDate"] = "2027-01-01"
+
+            with self.assertRaises(https_fn.HttpsError) as raised:
+                self.invoke(payload)
+
+            self.assertEqual(raised.exception.code, "resource-exhausted")
+            self.assertEqual(self.database.transaction_value.sets, [])
+            self.assertEqual(self.database.transaction_value.updates, [])
+        finally:
+            labeling_module.MAX_TRANSACTION_READS = original_max_reads
+
     def payload(self, **overrides):
         payload = {
             "requestId": "123e4567-e89b-12d3-a456-426614174001",
@@ -1035,6 +1100,22 @@ class AddBatchLineCallableTests(unittest.TestCase):
         self.assertEqual(audit["action"], "ADD_LINE")
         self.assertEqual(audit["actorUserId"], self.uid)
 
+    def test_rejects_tracking_key_path_separators(self):
+        payload = self.payload()
+        payload["line"]["productId"] = "product/escape"
+        payload["line"]["trackingKey"] = "product/escape|LOT-2|2027-02-01"
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(payload)
+        self.assertEqual(raised.exception.code, "invalid-argument")
+
+    def test_rejects_backslash_in_tracking_key(self):
+        payload = self.payload()
+        payload["line"]["productId"] = r"product\\escape"
+        payload["line"]["trackingKey"] = r"product\\escape|LOT-2|2027-02-01"
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(payload)
+        self.assertEqual(raised.exception.code, "invalid-argument")
+
     def test_rejects_missing_batch(self):
         self.documents.pop(self.batch_path)
 
@@ -1074,6 +1155,43 @@ class AddBatchLineCallableTests(unittest.TestCase):
 
         self.assertEqual(raised.exception.code, "permission-denied")
         self.assertEqual(self.database.transaction_value.sets, [])
+
+    def test_add_batch_line_rejects_cumulative_limit(self):
+        """Adding the 498th line should be rejected (MAX_BATCH_LINES = 497)."""
+        # Create 497 existing lines
+        for i in range(497):
+            line_id = f"line-{i}"
+            self.documents[f"{self.batch_path}/lines/{line_id}"] = {
+                "trackingKey": f"product-{i}|LOT-{i}|2027-01-01",
+                "productId": f"product-{i}",
+                "lotKey": f"LOT-{i}",
+                "expiryKey": "2027-01-01",
+                "estimatedBoxes": 10,
+                "estimatedPallets": 1,
+                "batchId": self.batch_id,
+            }
+        # Update batch estimated totals to reflect 497 lines
+        self.documents[self.batch_path]["estimatedTotals"] = {"boxes": 4970, "pallets": 497}
+
+        # Try to add the 498th line with a new requestId - ensure all line fields are consistent
+        payload = self.payload(requestId="123e4567-e89b-12d3-a456-426614174002")
+        payload["line"]["trackingKey"] = "product-498|LOT-498|2027-01-01"
+        payload["line"]["productId"] = "product-498"
+        payload["line"]["productSnapshot"]["id"] = "product-498"
+        payload["line"]["productSnapshot"]["sku"] = "SKU-498"
+        payload["line"]["productSnapshot"]["name"] = "Product 498"
+        payload["line"]["lotKey"] = "LOT-498"
+        payload["line"]["lotSnapshot"] = "LOT-498"
+        payload["line"]["expiryKey"] = "2027-01-01"
+        payload["line"]["expiryDate"] = "2027-01-01"
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(payload)
+
+        self.assertEqual(raised.exception.code, "resource-exhausted")
+        self.assertIn("Batch line limit reached", raised.exception.message)
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
 
 
 class RegisterReturnCallableTests(unittest.TestCase):
@@ -1565,6 +1683,13 @@ class CreateOutputPalletsCallableTests(unittest.TestCase):
 
     def updated_documents(self):
         return {path: data for path, data in self.database.transaction_value.updates}
+
+    def test_rejects_backslash_in_output_tracking_key(self):
+        payload = self.payload()
+        payload["outputs"][0]["trackingKey"] = r"prod-agua-mineral\escape|LOT-1|2027-01-01"
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(payload)
+        self.assertEqual(raised.exception.code, "invalid-argument")
 
     def test_publishes_output_pallet_and_updates_server_state(self):
         result = self.invoke(self.payload())
@@ -2095,3 +2220,1179 @@ class CreateOutputPalletsCallableTests(unittest.TestCase):
         self.assertEqual(receipt["operation"], "createOutputPallets")
         self.assertEqual(receipt["resourceId"], self.batch_id)
         self.assertEqual(receipt["result"]["outputPallets"][0]["outputQr"], f"TQR-{self.batch_id}-001")
+
+
+class _Corte4FixtureMixin:
+    def setUp(self):
+        self.uid = "corte4-supervisor"
+        self.batch_id = "batch-corte4-test"
+        self.batch_path = f"organizations/{labeling.ORG_ID}/labelingBatches/{self.batch_id}"
+        self.tracking_key = "prod-agua-mineral|LOT-1|2027-01-01"
+        self.second_tracking_key = "prod-agua-mineral|LOT-2|2027-01-01"
+        self.projection_id = (
+            f"{labeling.PILOT_WAREHOUSE_ID}_prod-agua-mineral__LOT-1__2027-01-01"
+        )
+        self.second_projection_id = (
+            f"{labeling.PILOT_WAREHOUSE_ID}_prod-agua-mineral__LOT-2__2027-01-01"
+        )
+        self.idempotency_key = "123e4567-e89b-12d3-a456-426614174004"
+        self.documents = {
+            f"organizations/{labeling.ORG_ID}/users/{self.uid}": {
+                "userId": self.uid,
+                "organizationId": labeling.ORG_ID,
+                "status": "ACTIVE",
+                "role": "GERENTE_ALMACEN",
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            },
+        }
+        self.database = _Database(self.documents)
+
+    def request(self, payload, uid=None, auth=True):
+        return SimpleNamespace(
+            auth=SimpleNamespace(uid=uid or self.uid, token={}) if auth else None,
+            data=payload,
+        )
+
+    def assert_no_writes(self):
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
+
+    def assert_store_unchanged(self, snapshot):
+        self.assertEqual(self.database.documents, snapshot)
+        self.assert_no_writes()
+
+    def written_documents(self):
+        return {reference.path: data for reference, data in self.database.transaction_value.sets}
+
+    def updated_documents(self):
+        return {path: data for path, data in self.database.transaction_value.updates}
+
+
+class ReconcileLabelingBatchCallableTests(_Corte4FixtureMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.documents.update({
+            self.batch_path: {
+                "organizationId": labeling.ORG_ID,
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+                "status": "in_progress",
+                "version": 4,
+                "actualTotals": {
+                    "assigned": 0,
+                    "returned": 0,
+                    "loss": 0,
+                    "pending": 0,
+                    "output": 0,
+                },
+            },
+            f"{self.batch_path}/lines/line-1": {
+                "trackingKey": self.tracking_key,
+                "batchId": self.batch_id,
+                "assignedBoxes": 0,
+                "returnedBoxes": 10,
+                "approvedLossBoxes": 0,
+                "outputBoxes": 10,
+                "pendingBoxes": 0,
+            },
+            f"{self.batch_path}/lines/line-2": {
+                "trackingKey": self.second_tracking_key,
+                "batchId": self.batch_id,
+                "assignedBoxes": 0,
+                "returnedBoxes": 4,
+                "approvedLossBoxes": 0,
+                "outputBoxes": 3,
+                "pendingBoxes": 0,
+            },
+            f"{self.batch_path}/assignments/assignment-1": {
+                "assignmentId": "assignment-1",
+                "batchId": self.batch_id,
+                "trackingKey": self.tracking_key,
+                "confirmedBoxes": 10,
+                "returnedBoxes": 10,
+                "status": "confirmed",
+            },
+            f"{self.batch_path}/assignments/assignment-2": {
+                "assignmentId": "assignment-2",
+                "batchId": self.batch_id,
+                "trackingKey": self.second_tracking_key,
+                "confirmedBoxes": 5,
+                "returnedBoxes": 4,
+                "status": "confirmed",
+            },
+            f"{self.batch_path}/returns/return-1": {
+                "returnId": "return-1",
+                "batchId": self.batch_id,
+                "trackingKey": self.tracking_key,
+                "receivedBoxes": 10,
+                "status": "completed",
+            },
+            f"{self.batch_path}/returns/return-2": {
+                "returnId": "return-2",
+                "batchId": self.batch_id,
+                "trackingKey": self.second_tracking_key,
+                "receivedBoxes": 4,
+                "status": "completed",
+            },
+            f"{self.batch_path}/outputPallets/output-1": {
+                "outputPalletId": "output-1",
+                "batchId": self.batch_id,
+                "trackingKey": self.tracking_key,
+                "boxes": 10,
+                "status": "created",
+            },
+            f"{self.batch_path}/outputPallets/output-2": {
+                "outputPalletId": "output-2",
+                "batchId": self.batch_id,
+                "trackingKey": self.second_tracking_key,
+                "boxes": 3,
+                "status": "created",
+            },
+            f"{self.batch_path}/discrepancies/discrepancy-1": {
+                "discrepancyId": "discrepancy-1",
+                "batchId": self.batch_id,
+                "trackingKey": self.second_tracking_key,
+                "boxes": 1,
+                "reason": "damaged_merchandise",
+                "evidenceRefs": [],
+                "status": "pending",
+            },
+        })
+
+    def payload(self, **overrides):
+        payload = {
+            "batchId": self.batch_id,
+            "expectedVersion": 4,
+            "idempotencyKey": self.idempotency_key,
+        }
+        payload.update(overrides)
+        return payload
+
+    def invoke(self, payload, uid=None, auth=True):
+        with (
+            patch.object(labeling.firestore, "client", return_value=self.database),
+            patch.object(labeling.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            return inspect.unwrap(labeling.reconcileLabelingBatch)(
+                self.request(payload, uid, auth)
+            )
+
+    def test_requires_authentication(self):
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload(), auth=False)
+
+        self.assertEqual(raised.exception.code, "unauthenticated")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_invalid_uuid_and_expected_version(self):
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as uuid_error:
+            self.invoke(self.payload(idempotencyKey="not-a-uuid"))
+        with self.assertRaises(https_fn.HttpsError) as version_error:
+            self.invoke(self.payload(idempotencyKey=self.idempotency_key, expectedVersion=0))
+
+        self.assertEqual(uuid_error.exception.code, "invalid-argument")
+        self.assertEqual(version_error.exception.code, "invalid-argument")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_operator_and_auditor_roles(self):
+        snapshot = copy.deepcopy(self.documents)
+        membership_path = f"organizations/{labeling.ORG_ID}/users/{self.uid}"
+
+        for role in ("OPERATOR", "AUDITOR"):
+            with self.subTest(role=role):
+                self.documents[membership_path]["role"] = role
+                try:
+                    with self.assertRaises(https_fn.HttpsError) as raised:
+                        self.invoke(self.payload())
+                finally:
+                    self.documents[membership_path]["role"] = "GERENTE_ALMACEN"
+                self.assertEqual(raised.exception.code, "permission-denied")
+
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_actor_without_pilot_warehouse_access(self):
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"][
+            "warehouseId"
+        ] = "wh_tehuacan_1"
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_missing_batch(self):
+        self.documents.pop(self.batch_path)
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "not-found")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_batch_not_in_progress(self):
+        self.documents[self.batch_path]["status"] = "planned"
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_stale_expected_version(self):
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload(expectedVersion=3))
+
+        self.assertEqual(raised.exception.code, "aborted")
+        self.assertEqual(raised.exception.message, "VERSION_CONFLICT")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_an_open_operation_without_documented_discrepancy(self):
+        self.documents.pop(f"{self.batch_path}/discrepancies/discrepancy-1")
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assert_store_unchanged(snapshot)
+
+    def test_returns_difference_and_pending_values_for_every_line(self):
+        result = self.invoke(self.payload())
+
+        self.assertEqual(result["lines"], [
+            {
+                "trackingKey": self.tracking_key,
+                "assignedBoxes": 10,
+                "returnedBoxes": 10,
+                "approvedLossBoxes": 0,
+                "pendingBoxes": 0,
+                "discrepancyBoxes": 0,
+                "outputBoxes": 10,
+                "differenceBoxes": 0,
+            },
+            {
+                "trackingKey": self.second_tracking_key,
+                "assignedBoxes": 5,
+                "returnedBoxes": 4,
+                "approvedLossBoxes": 0,
+                "pendingBoxes": 1,
+                "discrepancyBoxes": 1,
+                "outputBoxes": 3,
+                "differenceBoxes": 2,
+            },
+        ])
+        self.assertEqual(result["openOperations"], [])
+
+    def test_accounts_for_approved_loss_and_persists_authoritative_line_quantities(self):
+        self.documents[f"{self.batch_path}/assignments/assignment-1"]["confirmedBoxes"] = 12
+        self.documents[f"{self.batch_path}/lines/line-1"]["approvedLossBoxes"] = 2
+
+        result = self.invoke(self.payload())
+
+        self.assertEqual(result["lines"][0], {
+            "trackingKey": self.tracking_key,
+            "assignedBoxes": 12,
+            "returnedBoxes": 10,
+            "approvedLossBoxes": 2,
+            "pendingBoxes": 0,
+            "discrepancyBoxes": 0,
+            "outputBoxes": 10,
+            "differenceBoxes": 0,
+        })
+        line_update = self.updated_documents()[f"{self.batch_path}/lines/line-1"]
+        self.assertEqual(line_update["assignedBoxes"], 12)
+        self.assertEqual(line_update["returnedBoxes"], 10)
+        self.assertEqual(line_update["outputBoxes"], 10)
+        self.assertEqual(self.updated_documents()[self.batch_path]["actualTotals"], {
+            "assigned": 17,
+            "returned": 14,
+            "loss": 2,
+            "pending": 1,
+            "output": 13,
+        })
+
+    def test_rejects_pending_discrepancy_larger_than_the_pending_balance(self):
+        self.documents[f"{self.batch_path}/discrepancies/discrepancy-1"]["boxes"] = 2
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assert_store_unchanged(snapshot)
+
+    def test_transitions_batch_to_reconciling_and_recomputes_totals(self):
+        result = self.invoke(self.payload())
+
+        self.assertEqual(result["status"], "reconciling")
+        self.assertEqual(result["version"], 5)
+        batch_update = self.updated_documents()[self.batch_path]
+        self.assertEqual(batch_update["status"], "reconciling")
+        self.assertEqual(batch_update["version"], 5)
+        self.assertIs(batch_update["reconciledAt"], labeling.firestore.SERVER_TIMESTAMP)
+        self.assertEqual(batch_update["actualTotals"], {
+            "assigned": 15,
+            "returned": 14,
+            "loss": 0,
+            "pending": 1,
+            "output": 13,
+        })
+
+    def test_writes_one_reconcile_ledger_event_per_key_audit_and_receipt(self):
+        self.invoke(self.payload())
+
+        writes = self.written_documents()
+        ledger = {
+            path: data
+            for path, data in writes.items()
+            if f"{self.batch_path}/ledger/" in path
+        }
+        self.assertEqual(len(ledger), 2)
+        self.assertEqual(
+            {data["trackingKey"] for data in ledger.values()},
+            {self.tracking_key, self.second_tracking_key},
+        )
+        for data in ledger.values():
+            self.assertEqual(data["action"], "RECONCILE")
+            self.assertEqual(data["entityType"], "labeling_batch")
+            self.assertEqual(data["entityId"], self.batch_id)
+            self.assertEqual(data["quantityDelta"], 0)
+            self.assertEqual(data["actorUserId"], self.uid)
+            self.assertEqual(data["schemaVersion"], 1)
+        self.assertEqual(
+            len([path for path in writes if "/auditEvents/" in path]),
+            1,
+        )
+        receipt = writes[
+            f"organizations/{labeling.ORG_ID}/labelingIdempotency/{self.idempotency_key}"
+        ]
+        self.assertEqual(receipt["kind"], labeling.RECONCILE_BATCH_KIND)
+        self.assertEqual(receipt["operation"], "reconcileLabelingBatch")
+
+    def test_replays_same_payload_without_new_writes(self):
+        first = self.invoke(self.payload())
+        set_count = len(self.database.transaction_value.sets)
+        update_count = len(self.database.transaction_value.updates)
+
+        repeated = self.invoke(self.payload())
+
+        self.assertFalse(first["idempotent"])
+        self.assertTrue(repeated["idempotent"])
+        self.assertEqual(
+            {key: value for key, value in repeated.items() if key != "idempotent"},
+            {key: value for key, value in first.items() if key != "idempotent"},
+        )
+        self.assertEqual(len(self.database.transaction_value.sets), set_count)
+        self.assertEqual(len(self.database.transaction_value.updates), update_count)
+
+    def test_rejects_idempotency_key_reused_with_different_payload(self):
+        self.invoke(self.payload())
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload(expectedVersion=99))
+
+        self.assertEqual(raised.exception.code, "already-exists")
+        self.assertEqual(raised.exception.message, "IDEMPOTENCY_KEY_REUSED")
+
+    def test_later_line_validation_failure_leaves_the_store_unchanged(self):
+        self.documents[f"{self.batch_path}/outputPallets/output-2"]["boxes"] = 6
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_too_many_tracking_keys(self):
+        """Reconcile with 250 trackingKeys should be rejected (exceeds write budget)."""
+        # Clear existing fixture data that would conflict (mutate in place to keep db reference)
+        keys_to_delete = [k for k in self.documents if k.startswith(self.batch_path)]
+        for k in keys_to_delete:
+            del self.documents[k]
+        self.documents[self.batch_path] = {
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "status": "in_progress",
+            "version": 4,
+            "actualTotals": {"assigned": 0, "returned": 0, "loss": 0, "pending": 0, "output": 0},
+        }
+        # Create 250 tracking keys with their lines, assignments, returns, outputs
+        for i in range(250):
+            tk = f"product-{i}|LOT-{i}|2027-01-01"
+            self.documents[f"{self.batch_path}/lines/line-{i}"] = {
+                "trackingKey": tk,
+                "batchId": self.batch_id,
+                "assignedBoxes": 10,
+                "returnedBoxes": 10,
+                "approvedLossBoxes": 0,
+                "outputBoxes": 10,
+                "pendingBoxes": 0,
+            }
+            self.documents[f"{self.batch_path}/assignments/assignment-{i}"] = {
+                "assignmentId": f"assignment-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "confirmedBoxes": 10,
+                "returnedBoxes": 10,
+                "status": "confirmed",
+            }
+            self.documents[f"{self.batch_path}/returns/return-{i}"] = {
+                "returnId": f"return-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "receivedBoxes": 10,
+                "status": "completed",
+            }
+            self.documents[f"{self.batch_path}/outputPallets/output-{i}"] = {
+                "outputPalletId": f"output-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "boxes": 10,
+                "status": "created",
+            }
+
+        # 250 trackingKeys exceeds the limit of 248 (MAX_TRANSACTION_WRITES // 2 - 2 = 500//2 - 2 = 248)
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "resource-exhausted")
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
+
+    def test_reconcile_rejects_too_many_reads(self):
+        """Reconcile with 100 trackingKeys should be rejected (est. 501 reads > 500 limit)."""
+        # Clear existing fixture data
+        keys_to_delete = [k for k in self.documents if k.startswith(self.batch_path)]
+        for k in keys_to_delete:
+            del self.documents[k]
+        self.documents[self.batch_path] = {
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "status": "in_progress",
+            "version": 4,
+            "actualTotals": {"assigned": 0, "returned": 0, "loss": 0, "pending": 0, "output": 0},
+        }
+        # Create 100 tracking keys with their lines, assignments, returns, outputs, discrepancies
+        # Read estimate: 1 batch + 5*100 = 501 reads (batch + lines + assignments + returns + discrepancies + outputPallets)
+        for i in range(100):
+            tk = f"product-{i}|LOT-{i}|2027-01-01"
+            self.documents[f"{self.batch_path}/lines/line-{i}"] = {
+                "trackingKey": tk,
+                "batchId": self.batch_id,
+                "assignedBoxes": 10,
+                "returnedBoxes": 10,
+                "approvedLossBoxes": 0,
+                "outputBoxes": 10,
+                "pendingBoxes": 0,
+            }
+            self.documents[f"{self.batch_path}/assignments/assignment-{i}"] = {
+                "assignmentId": f"assignment-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "confirmedBoxes": 10,
+                "returnedBoxes": 10,
+                "status": "confirmed",
+            }
+            self.documents[f"{self.batch_path}/returns/return-{i}"] = {
+                "returnId": f"return-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "receivedBoxes": 10,
+                "status": "completed",
+            }
+            self.documents[f"{self.batch_path}/outputPallets/output-{i}"] = {
+                "outputPalletId": f"output-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "boxes": 10,
+                "status": "created",
+            }
+            self.documents[f"{self.batch_path}/discrepancies/discrepancy-{i}"] = {
+                "discrepancyId": f"discrepancy-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "boxes": 0,
+                "reason": "damaged_merchandise",
+                "evidenceRefs": [],
+                "status": "pending",
+            }
+
+        # 100 trackingKeys -> est. 1 + 5*100 = 501 reads > 500
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "resource-exhausted")
+        self.assertIn("read", raised.exception.message.lower())
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
+
+
+class CloseLabelingBatchCallableTests(_Corte4FixtureMixin, unittest.TestCase):
+    def setUp(self):
+        super().setUp()
+        self.documents.update({
+            self.batch_path: {
+                "organizationId": labeling.ORG_ID,
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+                "status": "reconciling",
+                "version": 7,
+                "actualTotals": {
+                    "assigned": 0,
+                    "returned": 0,
+                    "loss": 0,
+                    "pending": 0,
+                    "output": 0,
+                },
+            },
+            f"{self.batch_path}/lines/line-1": {
+                "trackingKey": self.tracking_key,
+                "batchId": self.batch_id,
+                "assignedBoxes": 0,
+                "returnedBoxes": 10,
+                "approvedLossBoxes": 0,
+                "outputBoxes": 10,
+                "pendingBoxes": 0,
+            },
+            f"{self.batch_path}/assignments/assignment-1": {
+                "assignmentId": "assignment-1",
+                "batchId": self.batch_id,
+                "trackingKey": self.tracking_key,
+                "confirmedBoxes": 10,
+                "returnedBoxes": 10,
+                "status": "confirmed",
+            },
+            f"{self.batch_path}/returns/return-1": {
+                "returnId": "return-1",
+                "batchId": self.batch_id,
+                "trackingKey": self.tracking_key,
+                "receivedBoxes": 10,
+                "status": "completed",
+            },
+            f"{self.batch_path}/outputPallets/output-1": {
+                "outputPalletId": "output-1",
+                "batchId": self.batch_id,
+                "trackingKey": self.tracking_key,
+                "boxes": 10,
+                "status": "created",
+                "sourceAllocation": [],
+            },
+            f"organizations/{labeling.ORG_ID}/labelingProjections/{self.projection_id}": {
+                "organizationId": labeling.ORG_ID,
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+                "trackingKey": self.tracking_key,
+                "projectionId": self.projection_id,
+                "receivedBoxes": 2,
+                "inLabelingBoxes": 3,
+                "workedBoxes": 4,
+            },
+            f"{self.batch_path}/projections/{self.projection_id}": {
+                "organizationId": labeling.ORG_ID,
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+                "batchId": self.batch_id,
+                "trackingKey": self.tracking_key,
+                "projectionId": self.projection_id,
+                "receivedBoxes": 10,
+                "inLabelingBoxes": 0,
+                "workedBoxes": 3,
+            },
+        })
+
+    def add_pending_discrepancy(self):
+        self.documents.update({
+            f"{self.batch_path}/lines/line-2": {
+                "trackingKey": self.second_tracking_key,
+                "batchId": self.batch_id,
+                "assignedBoxes": 0,
+                "returnedBoxes": 6,
+                "approvedLossBoxes": 0,
+                "outputBoxes": 6,
+                "pendingBoxes": 2,
+            },
+            f"{self.batch_path}/assignments/assignment-2": {
+                "assignmentId": "assignment-2",
+                "batchId": self.batch_id,
+                "trackingKey": self.second_tracking_key,
+                "confirmedBoxes": 8,
+                "returnedBoxes": 6,
+                "status": "confirmed",
+            },
+            f"{self.batch_path}/returns/return-2": {
+                "returnId": "return-2",
+                "batchId": self.batch_id,
+                "trackingKey": self.second_tracking_key,
+                "receivedBoxes": 6,
+                "status": "completed",
+            },
+            f"{self.batch_path}/outputPallets/output-2": {
+                "outputPalletId": "output-2",
+                "batchId": self.batch_id,
+                "trackingKey": self.second_tracking_key,
+                "boxes": 6,
+                "status": "created",
+                "sourceAllocation": [],
+            },
+            f"{self.batch_path}/discrepancies/discrepancy-1": {
+                "discrepancyId": "discrepancy-1",
+                "batchId": self.batch_id,
+                "trackingKey": self.second_tracking_key,
+                "boxes": 2,
+                "reason": "damaged_merchandise",
+                "evidenceRefs": [],
+                "status": "pending",
+            },
+        })
+
+    def payload(self, **overrides):
+        payload = {
+            "batchId": self.batch_id,
+            "expectedVersion": 7,
+            "idempotencyKey": self.idempotency_key,
+            "resolution": {"type": "reconciled"},
+        }
+        payload.update(overrides)
+        return payload
+
+    def discrepancy_payload(self, **overrides):
+        resolution = {
+            "type": "with_discrepancy",
+            "reason": "Physical damage confirmed",
+            "evidenceRefs": ["evidence://photo-1"],
+            "discrepancyIds": ["discrepancy-1"],
+        }
+        resolution.update(overrides)
+        return self.payload(resolution=resolution)
+
+    def invoke(self, payload, uid=None, auth=True):
+        with (
+            patch.object(labeling.firestore, "client", return_value=self.database),
+            patch.object(labeling.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            return inspect.unwrap(labeling.closeLabelingBatch)(
+                self.request(payload, uid, auth)
+            )
+
+    def invoke_reconcile(self, payload, uid=None, auth=True):
+        with (
+            patch.object(labeling.firestore, "client", return_value=self.database),
+            patch.object(labeling.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            return inspect.unwrap(labeling.reconcileLabelingBatch)(
+                self.request(payload, uid, auth)
+            )
+
+    def test_rejects_authentication_and_invalid_payloads(self):
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as auth_error:
+            self.invoke(self.payload(), auth=False)
+        with self.assertRaises(https_fn.HttpsError) as payload_error:
+            self.invoke(self.payload(resolution={"type": "unknown"}))
+        with self.assertRaises(https_fn.HttpsError) as uuid_error:
+            self.invoke(self.payload(idempotencyKey="not-a-uuid"))
+        with self.assertRaises(https_fn.HttpsError) as version_error:
+            self.invoke(self.payload(idempotencyKey=self.idempotency_key, expectedVersion=0))
+
+        self.assertEqual(auth_error.exception.code, "unauthenticated")
+        self.assertEqual(payload_error.exception.code, "invalid-argument")
+        self.assertEqual(uuid_error.exception.code, "invalid-argument")
+        self.assertEqual(version_error.exception.code, "invalid-argument")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_operator_role(self):
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "OPERATOR"
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_actor_without_pilot_warehouse_access(self):
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"][
+            "warehouseId"
+        ] = "wh_tehuacan_1"
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_missing_batch(self):
+        self.documents.pop(self.batch_path)
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "not-found")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_batch_not_reconciling(self):
+        self.documents[self.batch_path]["status"] = "in_progress"
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_stale_expected_version(self):
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload(expectedVersion=6))
+
+        self.assertEqual(raised.exception.code, "aborted")
+        self.assertEqual(raised.exception.message, "VERSION_CONFLICT")
+        self.assert_store_unchanged(snapshot)
+
+    def test_closes_clean_batch_as_closed_reconciled(self):
+        result = self.invoke(self.payload())
+
+        self.assertEqual(result["status"], "closed_reconciled")
+        self.assertEqual(result["version"], 8)
+        self.assertEqual(result["publishedWorkedBoxes"], 10)
+        self.assertEqual(result["approvedDiscrepancyIds"], [])
+        self.assertIsInstance(result["closedAt"], str)
+        batch_update = self.updated_documents()[self.batch_path]
+        self.assertEqual(batch_update["status"], "closed_reconciled")
+        self.assertEqual(batch_update["version"], 8)
+        self.assertEqual(batch_update["actualTotals"], {
+            "assigned": 10,
+            "returned": 10,
+            "loss": 0,
+            "pending": 0,
+            "output": 10,
+        })
+
+    def test_rejects_reconciled_resolution_with_non_zero_difference(self):
+        self.add_pending_discrepancy()
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_pending_discrepancy_not_listed_in_resolution(self):
+        self.add_pending_discrepancy()
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "ADMIN"
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.discrepancy_payload(discrepancyIds=["other-discrepancy"]))
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assert_store_unchanged(snapshot)
+
+    def test_approves_discrepancy_and_closes_with_discrepancy(self):
+        self.add_pending_discrepancy()
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "ADMIN"
+
+        result = self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(result["status"], "closed_with_discrepancy")
+        self.assertEqual(result["approvedDiscrepancyIds"], ["discrepancy-1"])
+        self.assertEqual(result["publishedWorkedBoxes"], 16)
+        line_update = self.updated_documents()[f"{self.batch_path}/lines/line-2"]
+        self.assertEqual(line_update["approvedLossBoxes"], 2)
+        self.assertEqual(line_update["pendingBoxes"], 0)
+        self.assertEqual(line_update["differenceBoxes"], 0)
+        discrepancy_update = self.updated_documents()[
+            f"{self.batch_path}/discrepancies/discrepancy-1"
+        ]
+        self.assertEqual(discrepancy_update["status"], "approved")
+        self.assertEqual(discrepancy_update["approvedBy"], self.uid)
+        self.assertEqual(discrepancy_update["approvedBoxes"], 2)
+        self.assertEqual(discrepancy_update["resolution"], "Physical damage confirmed")
+        self.assertEqual(discrepancy_update["evidenceRefs"], ["evidence://photo-1"])
+
+    def test_rejects_with_discrepancy_without_evidence(self):
+        self.add_pending_discrepancy()
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "ADMIN"
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.discrepancy_payload(evidenceRefs=[]))
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_supervisor_approving_a_discrepancy(self):
+        """SUPERVISOR rejected for discrepancy approval (not in APPROVE_DISCREPANCY_ROLES)."""
+        self.add_pending_discrepancy()
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "SUPERVISOR"
+        # Make discrepancy 15 boxes (> threshold of 10); ensure pending >= discrepancy
+        self.documents[f"{self.batch_path}/discrepancies/discrepancy-1"]["boxes"] = 15
+        self.documents[f"{self.batch_path}/lines/line-2"]["assignedBoxes"] = 21
+        self.documents[f"{self.batch_path}/lines/line-2"]["returnedBoxes"] = 6
+        self.documents[f"{self.batch_path}/assignments/assignment-2"]["confirmedBoxes"] = 21
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+        self.assertIn("Close batch denied", raised.exception.message)
+        self.assert_store_unchanged(snapshot)
+
+    def test_publishes_every_output_pallet(self):
+        self.add_pending_discrepancy()
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "ADMIN"
+
+        self.invoke(self.discrepancy_payload())
+
+        updates = self.updated_documents()
+        for output_id in ("output-1", "output-2"):
+            update = updates[f"{self.batch_path}/outputPallets/{output_id}"]
+            self.assertEqual(update["status"], "published")
+            self.assertIs(update["publishedAt"], labeling.firestore.SERVER_TIMESTAMP)
+
+    def test_persists_authoritative_line_quantities_at_close(self):
+        self.invoke(self.payload())
+
+        line_update = self.updated_documents()[f"{self.batch_path}/lines/line-1"]
+        self.assertEqual(line_update["assignedBoxes"], 10)
+        self.assertEqual(line_update["returnedBoxes"], 10)
+        self.assertEqual(line_update["outputBoxes"], 10)
+
+    def test_writes_flat_projection_nested_projection_close_ledger_and_receipt(self):
+        self.invoke(self.payload())
+
+        writes = self.written_documents()
+        flat = writes[
+            f"organizations/{labeling.ORG_ID}/labelingProjections/{self.projection_id}"
+        ]
+        self.assertEqual(flat["receivedBoxes"], 12)
+        self.assertEqual(flat["inLabelingBoxes"], 3)
+        self.assertEqual(flat["workedBoxes"], 14)
+        self.assertEqual(flat["lastClosedBatchId"], self.batch_id)
+        nested = writes[f"{self.batch_path}/projections/{self.projection_id}"]
+        self.assertEqual(nested["receivedBoxes"], 10)
+        self.assertEqual(nested["inLabelingBoxes"], 0)
+        self.assertEqual(nested["workedBoxes"], 10)
+        ledger = {
+            path: data
+            for path, data in writes.items()
+            if f"{self.batch_path}/ledger/" in path
+        }
+        self.assertEqual(len(ledger), 1)
+        event = next(iter(ledger.values()))
+        self.assertEqual(event["action"], "CLOSE")
+        self.assertEqual(event["quantityKind"], "workedBoxes")
+        self.assertEqual(event["quantityDelta"], 10)
+        self.assertEqual(event["sourceRefs"], ["output-1"])
+        self.assertEqual(nested["ledgerCursor"], next(iter(ledger)).rsplit("/", 1)[-1])
+        receipt = writes[
+            f"organizations/{labeling.ORG_ID}/labelingIdempotency/{self.idempotency_key}"
+        ]
+        self.assertEqual(receipt["kind"], labeling.CLOSE_BATCH_KIND)
+        self.assertEqual(receipt["operation"], "closeLabelingBatch")
+
+    def test_replays_close_without_duplicating_worked_boxes(self):
+        first = self.invoke(self.payload())
+        set_count = len(self.database.transaction_value.sets)
+        update_count = len(self.database.transaction_value.updates)
+
+        repeated = self.invoke(self.payload())
+
+        self.assertFalse(first["idempotent"])
+        self.assertTrue(repeated["idempotent"])
+        self.assertEqual(repeated["publishedWorkedBoxes"], 10)
+        self.assertEqual(len(self.database.transaction_value.sets), set_count)
+        self.assertEqual(len(self.database.transaction_value.updates), update_count)
+        projection = self.database.documents[
+            f"organizations/{labeling.ORG_ID}/labelingProjections/{self.projection_id}"
+        ]
+        self.assertEqual(projection["workedBoxes"], 14)
+
+    def test_rejects_idempotency_key_reused_with_different_resolution(self):
+        self.invoke(self.payload())
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(raised.exception.code, "already-exists")
+        self.assertEqual(raised.exception.message, "IDEMPOTENCY_KEY_REUSED")
+
+    def test_terminal_batch_rejects_reconcile_and_further_close(self):
+        self.invoke(self.payload())
+        set_count = len(self.database.transaction_value.sets)
+        update_count = len(self.database.transaction_value.updates)
+        reconcile_key = "123e4567-e89b-12d3-a456-426614174005"
+        close_key = "123e4567-e89b-12d3-a456-426614174006"
+
+        with self.assertRaises(https_fn.HttpsError) as reconcile_error:
+            self.invoke_reconcile({
+                "batchId": self.batch_id,
+                "expectedVersion": 8,
+                "idempotencyKey": reconcile_key,
+            })
+        with self.assertRaises(https_fn.HttpsError) as close_error:
+            self.invoke(self.payload(expectedVersion=8, idempotencyKey=close_key))
+
+        self.assertEqual(reconcile_error.exception.code, "failed-precondition")
+        self.assertEqual(close_error.exception.code, "failed-precondition")
+        self.assertEqual(len(self.database.transaction_value.sets), set_count)
+        self.assertEqual(len(self.database.transaction_value.updates), update_count)
+
+    def test_failed_close_leaves_batch_version_projections_pallets_and_ledger_unchanged(self):
+        self.add_pending_discrepancy()
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError):
+            self.invoke(self.payload())
+
+        self.assert_store_unchanged(snapshot)
+
+    def test_rejects_batch_too_large_to_close(self):
+        """Close with 200 trackingKeys + discrepancies + outputs should be rejected (exceeds read budget first)."""
+        # Clear existing fixture data that would conflict (mutate in place to keep db reference)
+        keys_to_delete = [k for k in self.documents if k.startswith(self.batch_path)]
+        for k in keys_to_delete:
+            del self.documents[k]
+        self.documents[self.batch_path] = {
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "status": "reconciling",
+            "version": 7,
+            "actualTotals": {"assigned": 0, "returned": 0, "loss": 0, "pending": 0, "output": 0},
+        }
+        # Create 200 tracking keys with their lines, assignments, returns, outputs
+        for i in range(200):
+            tk = f"product-{i}|LOT-{i}|2027-01-01"
+            # assigned=12, returned=10, approved_loss=0 -> pending=2 (to cover discrepancy of 2)
+            self.documents[f"{self.batch_path}/lines/line-{i}"] = {
+                "trackingKey": tk,
+                "batchId": self.batch_id,
+                "assignedBoxes": 12,
+                "returnedBoxes": 10,
+                "approvedLossBoxes": 0,
+                "outputBoxes": 10,
+                "pendingBoxes": 2,
+            }
+            self.documents[f"{self.batch_path}/assignments/assignment-{i}"] = {
+                "assignmentId": f"assignment-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "confirmedBoxes": 12,
+                "returnedBoxes": 10,
+                "status": "confirmed",
+            }
+            self.documents[f"{self.batch_path}/returns/return-{i}"] = {
+                "returnId": f"return-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "receivedBoxes": 10,
+                "status": "completed",
+            }
+            self.documents[f"{self.batch_path}/outputPallets/output-{i}"] = {
+                "outputPalletId": f"output-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "boxes": 10,
+                "status": "created",
+                "sourceAllocation": [],
+            }
+        # Add 5 discrepancies (2 boxes each, covered by pending=2)
+        for i in range(5):
+            tk = f"product-{i}|LOT-{i}|2027-01-01"
+            self.documents[f"{self.batch_path}/discrepancies/discrepancy-{i}"] = {
+                "discrepancyId": f"discrepancy-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "boxes": 2,
+                "reason": "damaged_merchandise",
+                "evidenceRefs": [],
+                "status": "pending",
+            }
+
+        # 200 trackingKeys -> est. 1 + 6*200 = 1201 reads > 500 (read limit hit first)
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "resource-exhausted")
+        self.assertIn("read", raised.exception.message.lower())
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
+
+    def test_close_rejects_too_many_reads(self):
+        """Close with 84 trackingKeys should be rejected (est. 505 reads > 500 limit)."""
+        # Clear existing fixture data
+        keys_to_delete = [k for k in self.documents if k.startswith(self.batch_path)]
+        for k in keys_to_delete:
+            del self.documents[k]
+        self.documents[self.batch_path] = {
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "status": "reconciling",
+            "version": 7,
+            "actualTotals": {"assigned": 0, "returned": 0, "loss": 0, "pending": 0, "output": 0},
+        }
+        # Create 84 tracking keys with their lines, assignments, returns, outputs
+        # Read estimate: 1 batch + 6*84 = 505 reads (batch + 5 subcollections + flat projections)
+        for i in range(84):
+            tk = f"product-{i}|LOT-{i}|2027-01-01"
+            self.documents[f"{self.batch_path}/lines/line-{i}"] = {
+                "trackingKey": tk,
+                "batchId": self.batch_id,
+                "assignedBoxes": 10,
+                "returnedBoxes": 10,
+                "approvedLossBoxes": 0,
+                "outputBoxes": 10,
+                "pendingBoxes": 0,
+            }
+            self.documents[f"{self.batch_path}/assignments/assignment-{i}"] = {
+                "assignmentId": f"assignment-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "confirmedBoxes": 10,
+                "returnedBoxes": 10,
+                "status": "confirmed",
+            }
+            self.documents[f"{self.batch_path}/returns/return-{i}"] = {
+                "returnId": f"return-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "receivedBoxes": 10,
+                "status": "completed",
+            }
+            self.documents[f"{self.batch_path}/outputPallets/output-{i}"] = {
+                "outputPalletId": f"output-{i}",
+                "batchId": self.batch_id,
+                "trackingKey": tk,
+                "boxes": 10,
+                "status": "created",
+                "sourceAllocation": [],
+            }
+            # Flat projection read
+            flat_projection_id = f"{labeling.PILOT_WAREHOUSE_ID}_product-{i}__LOT-{i}__2027-01-01"
+            self.documents[f"organizations/{labeling.ORG_ID}/labelingProjections/{flat_projection_id}"] = {
+                "organizationId": labeling.ORG_ID,
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+                "trackingKey": tk,
+                "projectionId": flat_projection_id,
+                "receivedBoxes": 0,
+                "inLabelingBoxes": 0,
+                "workedBoxes": 0,
+            }
+
+        # 84 trackingKeys -> est. 1 + 6*84 = 505 reads > 500
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "resource-exhausted")
+        self.assertIn("read", raised.exception.message.lower())
+        self.assertIn("84", raised.exception.message)
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
+
+    def test_supervisor_rejected_even_for_small_discrepancy(self):
+        """SUPERVISOR rejected for discrepancy approval (not in APPROVE_DISCREPANCY_ROLES)."""
+        self.add_pending_discrepancy()
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "SUPERVISOR"
+        # Make discrepancy 5 boxes (≤ threshold); ensure pending >= discrepancy
+        self.documents[f"{self.batch_path}/discrepancies/discrepancy-1"]["boxes"] = 5
+        self.documents[f"{self.batch_path}/lines/line-2"]["assignedBoxes"] = 11
+        self.documents[f"{self.batch_path}/lines/line-2"]["returnedBoxes"] = 6
+        self.documents[f"{self.batch_path}/assignments/assignment-2"]["confirmedBoxes"] = 11
+        snapshot = copy.deepcopy(self.documents)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+        self.assertIn("Close batch denied", raised.exception.message)
+        self.assert_store_unchanged(snapshot)
+
+    def test_gerente_almacen_can_approve_small_discrepancy(self):
+        """GERENTE_ALMACEN can approve discrepancy ≤ 10 boxes."""
+        self.add_pending_discrepancy()
+        self.documents[f"{self.batch_path}/discrepancies/discrepancy-1"]["boxes"] = 5
+        self.documents[f"{self.batch_path}/lines/line-2"]["assignedBoxes"] = 11
+        self.documents[f"{self.batch_path}/lines/line-2"]["returnedBoxes"] = 6
+        self.documents[f"{self.batch_path}/assignments/assignment-2"]["confirmedBoxes"] = 11
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "GERENTE_ALMACEN"
+
+        result = self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(result["status"], "closed_with_discrepancy")
+        self.assertEqual(result["approvedDiscrepancyIds"], ["discrepancy-1"])
+
+    def test_supervisor_rejected_on_large_discrepancy(self):
+        """SUPERVISOR rejected for discrepancy approval (not in APPROVE_DISCREPANCY_ROLES)."""
+        self.add_pending_discrepancy()
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "SUPERVISOR"
+        # Make discrepancy 15 boxes (> threshold of 10); ensure pending >= discrepancy
+        self.documents[f"{self.batch_path}/discrepancies/discrepancy-1"]["boxes"] = 15
+        self.documents[f"{self.batch_path}/lines/line-2"]["assignedBoxes"] = 21
+        self.documents[f"{self.batch_path}/lines/line-2"]["returnedBoxes"] = 6
+        self.documents[f"{self.batch_path}/assignments/assignment-2"]["confirmedBoxes"] = 21
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+        self.assertIn("Close batch denied", raised.exception.message)
+        self.assert_store_unchanged(copy.deepcopy(self.documents))
+
+    def test_gerente_almacen_rejected_on_large_discrepancy(self):
+        """GERENTE_ALMACEN rejected for discrepancy > 10 boxes."""
+        self.add_pending_discrepancy()
+        self.documents[f"{self.batch_path}/discrepancies/discrepancy-1"]["boxes"] = 15
+        self.documents[f"{self.batch_path}/lines/line-2"]["assignedBoxes"] = 21
+        self.documents[f"{self.batch_path}/lines/line-2"]["returnedBoxes"] = 6
+        self.documents[f"{self.batch_path}/assignments/assignment-2"]["confirmedBoxes"] = 21
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "GERENTE_ALMACEN"
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(raised.exception.code, "permission-denied")
+        self.assertIn("requires ADMIN/SUPER_ADMIN for >10 boxes", raised.exception.message)
+        self.assert_store_unchanged(copy.deepcopy(self.documents))
+
+    def test_admin_can_approve_any_size(self):
+        """ADMIN can approve discrepancy of any size."""
+        self.add_pending_discrepancy()
+        # Make discrepancy 100 boxes (> threshold); ensure pending >= discrepancy
+        self.documents[f"{self.batch_path}/discrepancies/discrepancy-1"]["boxes"] = 100
+        self.documents[f"{self.batch_path}/lines/line-2"]["assignedBoxes"] = 106
+        self.documents[f"{self.batch_path}/lines/line-2"]["returnedBoxes"] = 6
+        self.documents[f"{self.batch_path}/assignments/assignment-2"]["confirmedBoxes"] = 106
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "ADMIN"
+
+        result = self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(result["status"], "closed_with_discrepancy")
+        self.assertEqual(result["approvedDiscrepancyIds"], ["discrepancy-1"])
+
+    def test_super_admin_can_approve_any_size(self):
+        """SUPER_ADMIN can approve discrepancy of any size."""
+        self.add_pending_discrepancy()
+        # Make discrepancy 100 boxes (> threshold); ensure pending >= discrepancy
+        self.documents[f"{self.batch_path}/discrepancies/discrepancy-1"]["boxes"] = 100
+        self.documents[f"{self.batch_path}/lines/line-2"]["assignedBoxes"] = 106
+        self.documents[f"{self.batch_path}/lines/line-2"]["returnedBoxes"] = 6
+        self.documents[f"{self.batch_path}/assignments/assignment-2"]["confirmedBoxes"] = 106
+        self.documents[f"organizations/{labeling.ORG_ID}/users/{self.uid}"]["role"] = "SUPER_ADMIN"
+
+        result = self.invoke(self.discrepancy_payload())
+
+        self.assertEqual(result["status"], "closed_with_discrepancy")
+        self.assertEqual(result["approvedDiscrepancyIds"], ["discrepancy-1"])

@@ -26,7 +26,9 @@ CORTE 0: Contrato + Tests base (estado actual)
     │       │
     │       ├── CORTE 2: addBatchLine + scanSourcePallet + confirmHandoff
     │       │       │
-    │       │       ├── CORTE 3: registerReturn + createOutputPallets
+    │       │       ├── CORTE 3: registerReturn + createOutputPallets ✅ COMPLETADO (`05622cc`)
+    │       │       │       │
+    │       │       │       ├── CORTE 4: reconcileLabelingBatch + closeLabelingBatch 🔄 EN CURSO
     │       │       │       │
     │       │       │       ├── CORTE 4: reconcileLabelingBatch + closeLabelingBatch
     │       │       │       │       │
@@ -100,16 +102,19 @@ CORTE 0: Contrato + Tests base (estado actual)
 
 **Objetivo:** Recibir retorno (con faltantes) + crear tarimas de salida (dividir/fusionar)
 
-**Estado (2026-12-09):** ⚠️ **CORTE 3 — EVIDENCIA COMPLETA, NO APROBADO (pendiente de
-aprobación del responsable).**
+**Estado (2026-12-11):** ✅ **CORTE 3 — COMPLETADO.**
 Los dos callables del corte están **implementados y validados contra emulador real**:
 `registerReturn` (8/8 casos de integración) y `createOutputPallets` (18/18 casos de
 integración; `pnpm run test:integration:labeling` → 26/26) y 82/82 unitarios en
 `functions/test_labeling.py` (47 de `registerReturn` + 35 de `createOutputPallets`).
 La evidencia literal (comando, salida y código de salida) quedó registrada en
-`docs/labeling/phase-0-contract.md` §0.1.
-El corte **no se marca COMPLETADO** en esta unidad: el cierre exige la aprobación
-explícita del responsable.
+`docs/labeling/phase-0-contract.md` §0.1 (snapshot 2026-12-10 16:02, HEAD `9fbd9bd`).
+**Cierre del corte:** commit `05622cc` (`feat(labeling): complete return and output pallet
+flows`, 22 archivos) verificado y publicado en `main`/`origin/main` el 2026-12-11.
+**SDK de Firestore:** quedó alineado al pin del repo (`google-cloud-firestore==2.32.0`)
+por la vía oficial `scripts/functions-pytest.sh` (`pnpm test:functions` → 201/201 sobre
+`functions/`); el intérprete global de la máquina permanece bloqueado por PEP 668 y **no
+se modifica** (`docs/labeling/phase-0-contract.md` §0.1.1).
 
 | Entregable                     | Archivos previstos                 | Pruebas                                                                       | Criterio de salida                                           |
 | ------------------------------ | ---------------------------------- | ----------------------------------------------------------------------------- | ------------------------------------------------------------ |
@@ -129,6 +134,34 @@ explícita del responsable.
 ### CORTE 4 — reconcileLabelingBatch + closeLabelingBatch
 
 **Objetivo:** Conciliar diferencias + cerrar lote (publicar worked/labeled)
+
+**Estado (2026-12-11):** ⚠️ **EVIDENCIA COMPLETA, NO APROBADO (pendiente de revisión
+del responsable).** `reconcileLabelingBatch` y `closeLabelingBatch` están implementados
+con TDD estricto (RED-GREEN-REFACTOR), idempotencia,
+`expectedVersion`/`VERSION_CONFLICT`, autorización por rol y bodega, y transacciones
+atómicas (evento + documento operativo + proyección + idempotencia en la misma
+transacción). Hay tests unitarios e integración contra emulador real, y rules de
+`labelingProjections` e `labelingIdempotency` **sin escrituras directas** (solo a través
+de Functions). `VITE_ENABLE_LABELING_UI=false` se mantiene y **no hay deploy**. El corte
+NO se marca COMPLETADO: el cierre requiere revisión y aprobación explícita del
+responsable.
+
+**Evidencia CORTE 4 (snapshot 2026-12-11):**
+
+| Comando                                                  | Salida literal resumida                                                             | Código de salida |
+| -------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------- |
+| `pnpm test:functions`                                    | `236 passed in 0.86s`                                                               | `0`              |
+| `pnpm run test:integration:labeling`                     | `Test Files 3 passed (3)` — `Tests 42 passed (42)`                                  | `0`              |
+| `pnpm test:run`                                          | `Test Files 109 passed \| 1 skipped (110)` — `Tests 581 passed \| 67 skipped (648)` | `0`              |
+| `pnpm run test:rules`                                    | `Test Files 4 passed (4)` — `Tests 87 passed (87)`                                  | `0`              |
+| `./node_modules/.bin/oxfmt --check <archivos del corte>` | `All matched files use the correct format`                                          | `0`              |
+| `git diff --check`                                       | sin salida                                                                          | `0`              |
+
+**RED capturado antes de implementar:** `pnpm test:functions` → `34 failed, 201 passed`
+(exit `1`) por ausencia de los dos callables; `pnpm run test:integration:labeling` →
+`16 failed | 26 passed (42)` (exit `1`) porque el emulador no pudo resolver los nuevos
+endpoints. La salida verbatim completa se conservó fuera del repositorio en
+`/private/var/folders/7b/cmkgps0d0p30csbwr27vsh8w0000gn/T/opencode/corte4-red.log`.
 
 | Entregable                        | Archivos previstos                 | Pruebas                                                                          | Criterio de salida                                             |
 | --------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------- | -------------------------------------------------------------- |

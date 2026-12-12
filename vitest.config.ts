@@ -19,6 +19,7 @@ export default defineConfig({
       // and run only through `pnpm run test:integration:labeling`.
       "src/test/labeling.registerReturn.integration.test.ts",
       "src/test/labeling.createOutputPallets.integration.test.ts",
+      "src/test/labeling.corte4.integration.test.ts",
     ],
     coverage: {
       provider: "v8",

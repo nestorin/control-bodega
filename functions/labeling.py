@@ -5,7 +5,7 @@ validation, idempotency, and audit persistence are enforced before and inside
 the transaction.
 """
 
-from datetime import date
+from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
 import uuid
@@ -24,6 +24,84 @@ from rbac import (
     _error,
     _warehouse_allowed,
 )
+
+
+class _TransactionReadBudget:
+    """Conservative per-transaction read budget (Firestore hard limit: 500)."""
+
+    def __init__(self, limit=None):
+        self.limit = MAX_TRANSACTION_READS if limit is None else limit
+        self.used = 0
+
+    @property
+    def remaining(self):
+        return self.limit - self.used
+
+    def consume_document(self):
+        if self.remaining <= 0:
+            raise https_fn.HttpsError(
+                "resource-exhausted", "Transaction read budget exhausted"
+            )
+        self.used += 1
+
+    def consume_query(self, count, requested):
+        if count > requested or self.used + count > self.limit:
+            raise https_fn.HttpsError(
+                "resource-exhausted", "Transaction read budget exhausted"
+            )
+        self.used += count
+
+
+def _budgeted_document(transaction, reference, budget):
+    budget.consume_document()
+    return read_document(transaction, reference)
+
+
+def _budgeted_documents(transaction, query, budget):
+    remaining = budget.remaining
+    if remaining <= 0:
+        raise https_fn.HttpsError("resource-exhausted", "Transaction read budget exhausted")
+    snapshots = read_documents(transaction, query.limit(remaining))
+    budget.consume_query(len(snapshots), remaining)
+    return snapshots
+
+
+class _BudgetedTransaction:
+    """Transaction facade that bounds every read before delegating to Firestore."""
+
+    def __init__(self, transaction, budget=None):
+        self._transaction = transaction
+        self.budget = budget or _TransactionReadBudget()
+
+    def get(self, reference):
+        if hasattr(reference, "where") or hasattr(reference, "filters"):
+            remaining = self.budget.remaining
+            if remaining <= 0:
+                raise https_fn.HttpsError("resource-exhausted", "Transaction read budget exhausted")
+            if not hasattr(reference, "limit"):
+                result = self._transaction.get(reference)
+                values = list(result)
+                self.budget.used += len(values)
+                if self.budget.used >= self.budget.limit:
+                    raise https_fn.HttpsError("resource-exhausted", "Transaction read budget exhausted")
+                return iter(values)
+            result = self._transaction.get(reference.limit(remaining))
+            if hasattr(result, "exists"):
+                self.budget.consume_document()
+                return result
+            values = list(result)
+            self.budget.used += len(values)
+            if len(values) >= remaining:
+                raise https_fn.HttpsError("resource-exhausted", "Transaction read budget exhausted")
+            return iter(values)
+        self.budget.consume_document()
+        return self._transaction.get(reference)
+
+    def set(self, *args, **kwargs):
+        return self._transaction.set(*args, **kwargs)
+
+    def update(self, *args, **kwargs):
+        return self._transaction.update(*args, **kwargs)
 
 PILOT_WAREHOUSE_ID = "piloto-1"
 CREATE_BATCH_KIND = "labeling_create_batch"
@@ -49,6 +127,13 @@ MAX_TOTAL_SOURCE_ALLOCATIONS = 200
 # Projection documents are keyed by warehouse + trackingKey. The `|` of the
 # trackingKey becomes `__` so the document id stays readable and path-safe.
 PROJECTION_ID_SEPARATOR = "__"
+
+RECONCILE_BATCH_KIND = "labeling_reconcile_batch"
+RECONCILE_BATCH_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
+CLOSE_BATCH_KIND = "labeling_close_batch"
+CLOSE_BATCH_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
+APPROVE_DISCREPANCY_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
+DISCREPANCY_APPROVAL_THRESHOLD = 10  # boxes; can be overridden by env/config later
 
 
 def _data(req):
@@ -95,7 +180,7 @@ def _request_id(value):
 
 def _document_id(value, name):
     value = _string(value, name, 128)
-    if "/" in value:
+    if "/" in value or "\\" in value:
         raise https_fn.HttpsError("invalid-argument", f"{name} is invalid")
     return value
 
@@ -128,6 +213,8 @@ def _line(line):
     product_id = _string(line.get("productId"), "productId", 128)
     lot_key = _string(line.get("lotKey"), "lotKey", 128)
     expiry_key = _string(line.get("expiryKey"), "expiryKey", 32)
+    if any("/" in value or "\\" in value for value in (tracking_key, product_id, lot_key, expiry_key)):
+        raise https_fn.HttpsError("invalid-argument", "trackingKey contains an invalid path character")
     if tracking_key != f"{product_id}|{lot_key}|{expiry_key}":
         raise https_fn.HttpsError("invalid-argument", "trackingKey does not match line components")
 
@@ -157,6 +244,7 @@ def _line(line):
         "approvedLossBoxes": 0,
         "outputBoxes": 0,
         "pendingBoxes": 0,
+        "differenceBoxes": 0,
     }
 
 
@@ -220,6 +308,7 @@ def createBatch(req: https_fn.CallableRequest):
 
     @firestore.transactional
     def _transaction(transaction):
+        transaction = _BudgetedTransaction(transaction)
         previous = read_document(transaction, operation_ref)
         if previous is not None and previous.exists:
             return _operation_result(previous, payload_digest), True
@@ -316,11 +405,12 @@ def addBatchLine(req: https_fn.CallableRequest):
 
     @firestore.transactional
     def _transaction(transaction):
-        previous = read_document(transaction, operation_ref)
+        budget = _TransactionReadBudget()
+        previous = _budgeted_document(transaction, operation_ref, budget)
         if previous is not None and previous.exists:
             return _operation_result_for(previous, "labeling_add_batch_line", payload_digest), True
 
-        batch_snapshot = read_document(transaction, batch_ref)
+        batch_snapshot = _budgeted_document(transaction, batch_ref, budget)
         if batch_snapshot is None or not batch_snapshot.exists:
             raise https_fn.HttpsError("not-found", "Labeling batch not found")
         batch = batch_snapshot.to_dict() or {}
@@ -336,9 +426,21 @@ def addBatchLine(req: https_fn.CallableRequest):
         if batch.get("version") != expected_version:
             raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")
 
-        existing = read_documents(
+        # P0: prevent cumulative lines from exceeding MAX_BATCH_LINES (497)
+        # batch + audit + receipt + N lines must stay within 500 writes
+        existing_lines = _budgeted_documents(
+            transaction,
+            batch_ref.collection("lines").where(filter=firestore.FieldFilter("batchId", "==", batch_id))
+            , budget
+        )
+        if len(existing_lines) >= MAX_BATCH_LINES:
+            raise https_fn.HttpsError("resource-exhausted", "Batch line limit reached")
+
+        # P0: prevent read limit exceedance — 1 batch + N lines read
+        existing = _budgeted_documents(
             transaction,
             batch_ref.collection("lines").where("trackingKey", "==", line["trackingKey"]),
+            budget,
         )
         if existing:
             raise https_fn.HttpsError("already-exists", "TRACKING_KEY_EXISTS")
@@ -466,6 +568,7 @@ def planLabelingBatch(req: https_fn.CallableRequest):
 
     @firestore.transactional
     def _transaction(transaction):
+        transaction = _BudgetedTransaction(transaction)
         previous = read_document(transaction, operation_ref)
         if previous is not None and previous.exists:
             return _operation_result_plan(previous, PLAN_BATCH_KIND, payload_digest), True
@@ -644,6 +747,7 @@ def scanSourcePallet(req: https_fn.CallableRequest):
     def _make_transaction(operation_ref, payload_digest, batch_ref, root, actor, db):
         @firestore.transactional
         def _transaction(transaction):
+            transaction = _BudgetedTransaction(transaction)
             previous = read_document(transaction, operation_ref)
             if previous is not None and previous.exists:
                 return _operation_result_scan(previous, SCAN_SOURCE_PALLET_KIND, payload_digest), True
@@ -767,6 +871,7 @@ def confirmHandoff(req: https_fn.CallableRequest):
 
     @firestore.transactional
     def _transaction(transaction):
+        transaction = _BudgetedTransaction(transaction)
         previous = read_document(transaction, operation_ref)
         if previous is not None and previous.exists:
             return _operation_result_handoff(previous, CONFIRM_HANDOFF_KIND, payload_digest), True
@@ -985,6 +1090,7 @@ def registerReturn(req: https_fn.CallableRequest):
 
     @firestore.transactional
     def _transaction(transaction):
+        transaction = _BudgetedTransaction(transaction)
         previous = read_document(transaction, operation_ref)
         if previous is not None and previous.exists:
             return _operation_result_return(previous, REGISTER_RETURN_KIND, payload_digest), True
@@ -1236,6 +1342,8 @@ def _output_pallets_payload(data):
         if not isinstance(output, dict):
             raise https_fn.HttpsError("invalid-argument", "output is invalid")
         tracking_key = _string(output.get("trackingKey"), "trackingKey", 512)
+        if "/" in tracking_key or "\\" in tracking_key:
+            raise https_fn.HttpsError("invalid-argument", "trackingKey contains an invalid path character")
         boxes = _positive_int(output.get("boxes"), "boxes")
         allocations = output.get("sourceAllocation")
         if not isinstance(allocations, list) or not 1 <= len(allocations) <= MAX_SOURCE_ALLOCATIONS:
@@ -1331,6 +1439,7 @@ def createOutputPallets(req: https_fn.CallableRequest):
 
     @firestore.transactional
     def _transaction(transaction):
+        transaction = _BudgetedTransaction(transaction)
         # The idempotency receipt is the FIRST read of the transaction, so a
         # replay never re-reads mutable state and never writes.
         previous = read_document(transaction, operation_ref)
@@ -1617,6 +1726,707 @@ def createOutputPallets(req: https_fn.CallableRequest):
             "createdAt": firestore.SERVER_TIMESTAMP,
         })
 
+        return result, False
+
+    result, idempotent = _transaction(db.transaction())
+    return {**result, "idempotent": idempotent}
+
+
+def _reconcile_payload(data):
+    return {
+        "batchId": _document_id(data.get("batchId"), "batchId"),
+        "expectedVersion": _version(data.get("expectedVersion")),
+        "idempotencyKey": _idempotency_key(data.get("idempotencyKey")),
+    }
+
+
+def _close_payload(data):
+    resolution = data.get("resolution")
+    if not isinstance(resolution, dict):
+        raise https_fn.HttpsError("invalid-argument", "resolution is invalid")
+    resolution_type = resolution.get("type")
+    if resolution_type == "reconciled":
+        normalized_resolution = {"type": "reconciled"}
+    elif resolution_type == "with_discrepancy":
+        normalized_resolution = {
+            "type": "with_discrepancy",
+            "reason": resolution.get("reason"),
+            "evidenceRefs": resolution.get("evidenceRefs"),
+            "discrepancyIds": resolution.get("discrepancyIds"),
+        }
+    else:
+        raise https_fn.HttpsError("invalid-argument", "resolution is invalid")
+    return {
+        "batchId": _document_id(data.get("batchId"), "batchId"),
+        "expectedVersion": _version(data.get("expectedVersion")),
+        "idempotencyKey": _idempotency_key(data.get("idempotencyKey")),
+        "resolution": normalized_resolution,
+    }
+
+
+def _check_actor_reconcile(req, db):
+    actor = _actor(req, db)
+    if actor.get("role") not in RECONCILE_BATCH_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Reconcile batch denied")
+    return actor
+
+
+def _check_actor_close(req, db):
+    actor = _actor(req, db)
+    if actor.get("role") not in CLOSE_BATCH_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Close batch denied")
+    return actor
+
+
+def _batch_documents(transaction, batch_ref, batch_id, collection_id, budget):
+    query = batch_ref.collection(collection_id).where(
+        filter=firestore.FieldFilter("batchId", "==", batch_id)
+    )
+    remaining = budget.remaining
+    if remaining <= 0:
+        raise https_fn.HttpsError("resource-exhausted", "Transaction read budget exhausted")
+    snapshots = read_documents(transaction, query.limit(remaining))
+    budget.used += len(snapshots)
+    if len(snapshots) == remaining:
+        raise https_fn.HttpsError("resource-exhausted", "Transaction read budget exhausted")
+    return snapshots
+
+
+def _state_quantity(data, field, label):
+    value = data.get(field, 0)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise _error(f"{label} is invalid")
+    return value
+
+
+def _read_labeling_state(transaction, batch_ref, batch_id, budget):
+    """Read the authoritative batch quantities before any transaction write."""
+    line_snapshots = _batch_documents(transaction, batch_ref, batch_id, "lines", budget)
+    assignment_snapshots = _batch_documents(transaction, batch_ref, batch_id, "assignments", budget)
+    return_snapshots = _batch_documents(transaction, batch_ref, batch_id, "returns", budget)
+    discrepancy_snapshots = _batch_documents(
+        transaction, batch_ref, batch_id, "discrepancies", budget
+    )
+    output_snapshots = _batch_documents(transaction, batch_ref, batch_id, "outputPallets", budget)
+
+    lines = {}
+    for snapshot in line_snapshots:
+        data = snapshot.to_dict() or {}
+        tracking_key = data.get("trackingKey")
+        if not isinstance(tracking_key, str) or not tracking_key:
+            raise _error("Labeling line trackingKey is invalid")
+        if tracking_key in lines:
+            raise _error("Labeling line trackingKey is duplicated")
+        lines[tracking_key] = snapshot
+
+    def group_by_tracking_key(snapshots, quantity_field, label):
+        grouped = {tracking_key: 0 for tracking_key in lines}
+        grouped_snapshots = {tracking_key: [] for tracking_key in lines}
+        for snapshot in snapshots:
+            data = snapshot.to_dict() or {}
+            tracking_key = data.get("trackingKey")
+            if tracking_key not in lines:
+                raise _error(f"{label} trackingKey is not in the batch")
+            grouped[tracking_key] += _state_quantity(data, quantity_field, label)
+            grouped_snapshots[tracking_key].append(snapshot)
+        return grouped, grouped_snapshots
+
+    assigned, assignment_sources = group_by_tracking_key(
+        assignment_snapshots, "confirmedBoxes", "Assignment"
+    )
+    returned, return_sources = group_by_tracking_key(
+        return_snapshots, "receivedBoxes", "Return"
+    )
+    output, output_sources = group_by_tracking_key(
+        output_snapshots, "boxes", "Output pallet"
+    )
+
+    pending_discrepancies = []
+    pending_discrepancy_boxes = {tracking_key: 0 for tracking_key in lines}
+    discrepancy_sources = {tracking_key: [] for tracking_key in lines}
+    for snapshot in discrepancy_snapshots:
+        data = snapshot.to_dict() or {}
+        tracking_key = data.get("trackingKey")
+        if tracking_key not in lines:
+            raise _error("Discrepancy trackingKey is not in the batch")
+        boxes = _state_quantity(data, "boxes", "Discrepancy")
+        status = data.get("status")
+        if status == "pending":
+            pending_discrepancies.append(snapshot)
+            pending_discrepancy_boxes[tracking_key] += boxes
+        discrepancy_sources[tracking_key].append(snapshot)
+
+    metrics = {}
+    open_operations = []
+    for tracking_key, line_snapshot in lines.items():
+        line = line_snapshot.to_dict() or {}
+        line_returned = _state_quantity(line, "returnedBoxes", "Labeling line")
+        approved_loss = _state_quantity(line, "approvedLossBoxes", "Labeling line")
+        pending = assigned[tracking_key] - returned[tracking_key] - approved_loss
+        difference = assigned[tracking_key] - approved_loss - output[tracking_key]
+        if returned[tracking_key] != line_returned:
+            raise _error("Labeling line returnedBoxes does not match returns")
+        if pending < 0 or difference < 0 or output[tracking_key] > returned[tracking_key]:
+            raise _error("Conservation violated for trackingKey")
+        discrepancy_boxes = pending_discrepancy_boxes[tracking_key]
+        if discrepancy_boxes > pending:
+            raise _error("Discrepancy exceeds the pending balance")
+        open_boxes = pending - discrepancy_boxes
+        if open_boxes > 0:
+            open_operations.append({
+                "trackingKey": tracking_key,
+                "assignedBoxes": assigned[tracking_key],
+                "returnedBoxes": returned[tracking_key],
+                "approvedLossBoxes": approved_loss,
+                "documentedDiscrepancyBoxes": discrepancy_boxes,
+                "openBoxes": open_boxes,
+            })
+        metrics[tracking_key] = {
+            "line": line_snapshot,
+            "assignedBoxes": assigned[tracking_key],
+            "returnedBoxes": returned[tracking_key],
+            "approvedLossBoxes": approved_loss,
+            "pendingBoxes": pending,
+            "discrepancyBoxes": discrepancy_boxes,
+            "outputBoxes": output[tracking_key],
+            "differenceBoxes": difference,
+            "sourceRefs": [
+                snapshot.id
+                for snapshot in (
+                    assignment_sources[tracking_key]
+                    + return_sources[tracking_key]
+                    + discrepancy_sources[tracking_key]
+                    + output_sources[tracking_key]
+                )
+            ],
+        }
+
+    return {
+        "metrics": metrics,
+        "openOperations": open_operations,
+        "pendingDiscrepancies": pending_discrepancies,
+        "outputPallets": output_snapshots,
+    }
+
+
+def _resolution_evidence(existing, incoming):
+    if not isinstance(incoming, list) or not incoming:
+        raise _error("Discrepancy evidenceRefs are required")
+    if any(
+        not isinstance(reference, str) or not reference.strip() or len(reference) > 512
+        for reference in incoming
+    ):
+        raise _error("Discrepancy evidenceRefs are invalid")
+    existing_refs = existing if isinstance(existing, list) else []
+    return list(dict.fromkeys([*existing_refs, *incoming]))
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def reconcileLabelingBatch(req: https_fn.CallableRequest):
+    """Reconcile authoritative batch quantities and advance to reconciling."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    payload = _reconcile_payload(_data(req))
+    db = firestore.client()
+    actor = _check_actor_reconcile(req, db)
+    root = db.collection("organizations").document(ORG_ID)
+    batch_ref = root.collection("labelingBatches").document(payload["batchId"])
+    operation_ref = root.collection("labelingIdempotency").document(payload["idempotencyKey"])
+    payload_digest = _digest(payload)
+
+    @firestore.transactional
+    def _transaction(transaction):
+        budget = _TransactionReadBudget()
+        previous = _budgeted_document(transaction, operation_ref, budget)
+        if previous is not None and previous.exists:
+            return _operation_result_for(previous, RECONCILE_BATCH_KIND, payload_digest), True
+
+        batch_snapshot = _budgeted_document(transaction, batch_ref, budget)
+        if batch_snapshot is None or not batch_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Labeling batch not found")
+        batch = batch_snapshot.to_dict() or {}
+        warehouse_id = batch.get("warehouseId")
+        if (
+            batch.get("organizationId") != ORG_ID
+            or warehouse_id != PILOT_WAREHOUSE_ID
+            or not _warehouse_allowed(actor, warehouse_id)
+        ):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if batch.get("status") != "in_progress":
+            raise _error("Batch is not in progress")
+        if batch.get("version") != payload["expectedVersion"]:
+            raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")
+
+        state = _read_labeling_state(transaction, batch_ref, payload["batchId"], budget)
+        if state["openOperations"]:
+            raise _error("Batch has open operations")
+
+        metrics = state["metrics"]
+
+        tracking_key_count = len(metrics)
+
+        # P0: transaction write budget — 2 writes per trackingKey (line + ledger) + 3 fixed
+        if len(metrics) > MAX_TRANSACTION_WRITES // 2 - 2:  # 500//2 - 2 = 248
+            raise https_fn.HttpsError(
+                "resource-exhausted",
+                f"Too many trackingKeys ({len(metrics)}) to reconcile atomically"
+            )
+
+        now = firestore.SERVER_TIMESTAMP
+        next_version = payload["expectedVersion"] + 1
+        ledger_collection = batch_ref.collection("ledger")
+        audit_ref = root.collection("auditEvents").document()
+
+        for tracking_key in sorted(metrics):
+            metric = metrics[tracking_key]
+            transaction.update(metric["line"].reference, {
+                "assignedBoxes": metric["assignedBoxes"],
+                "returnedBoxes": metric["returnedBoxes"],
+                "outputBoxes": metric["outputBoxes"],
+                "pendingBoxes": metric["pendingBoxes"],
+                "differenceBoxes": metric["differenceBoxes"],
+                "updatedAt": now,
+            })
+            ledger_ref = ledger_collection.document()
+            transaction.set(ledger_ref, {
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "entityType": "labeling_batch",
+                "entityId": payload["batchId"],
+                "action": "RECONCILE",
+                "batchId": payload["batchId"],
+                "trackingKey": tracking_key,
+                "quantityDelta": 0,
+                "differenceBoxes": metric["differenceBoxes"],
+                "pendingBoxes": metric["pendingBoxes"],
+                "actorUserId": req.auth.uid,
+                "actorRole": actor["role"],
+                "correlationId": payload["batchId"],
+                "idempotencyKey": payload["idempotencyKey"],
+                "sourceRefs": metric["sourceRefs"],
+                "occurredAt": now,
+                "schemaVersion": 1,
+            })
+
+        actual_totals = {
+            "assigned": sum(metric["assignedBoxes"] for metric in metrics.values()),
+            "returned": sum(metric["returnedBoxes"] for metric in metrics.values()),
+            "loss": sum(metric["approvedLossBoxes"] for metric in metrics.values()),
+            "pending": sum(metric["pendingBoxes"] for metric in metrics.values()),
+            "output": sum(metric["outputBoxes"] for metric in metrics.values()),
+        }
+        transaction.update(batch_ref, {
+            "status": "reconciling",
+            "reconciledAt": now,
+            "actualTotals": actual_totals,
+            "version": next_version,
+            "updatedAt": now,
+        })
+
+        result = {
+            "batchId": payload["batchId"],
+            "correlationId": payload["batchId"],
+            "version": next_version,
+            "status": "reconciling",
+            "lines": [
+                {
+                    "trackingKey": tracking_key,
+                    "assignedBoxes": metrics[tracking_key]["assignedBoxes"],
+                    "returnedBoxes": metrics[tracking_key]["returnedBoxes"],
+                    "approvedLossBoxes": metrics[tracking_key]["approvedLossBoxes"],
+                    "pendingBoxes": metrics[tracking_key]["pendingBoxes"],
+                    "discrepancyBoxes": metrics[tracking_key]["discrepancyBoxes"],
+                    "outputBoxes": metrics[tracking_key]["outputBoxes"],
+                    "differenceBoxes": metrics[tracking_key]["differenceBoxes"],
+                }
+                for tracking_key in sorted(metrics)
+            ],
+            "openOperations": [],
+            "idempotent": False,
+        }
+
+        transaction.set(audit_ref, {
+            "organizationId": ORG_ID,
+            "warehouseId": warehouse_id,
+            "entityType": "labeling_batch",
+            "entityId": payload["batchId"],
+            "action": "RECONCILE",
+            "actorUserId": req.auth.uid,
+            "actorRole": actor["role"],
+            "correlationId": payload["batchId"],
+            "idempotencyKey": payload["idempotencyKey"],
+            "occurredAt": now,
+            "schemaVersion": 1,
+        })
+        transaction.set(operation_ref, {
+            "key": payload["idempotencyKey"],
+            "kind": RECONCILE_BATCH_KIND,
+            "operation": "reconcileLabelingBatch",
+            "payloadDigest": payload_digest,
+            "resourceId": payload["batchId"],
+            "result": result,
+            "actorUserId": req.auth.uid,
+            "createdAt": firestore.SERVER_TIMESTAMP,
+        })
+        return result, False
+
+    result, idempotent = _transaction(db.transaction())
+    return {**result, "idempotent": idempotent}
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def closeLabelingBatch(req: https_fn.CallableRequest):
+    """Close a reconciled batch and publish its authoritative worked projection."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    payload = _close_payload(_data(req))
+    db = firestore.client()
+    actor = _check_actor_close(req, db)
+    root = db.collection("organizations").document(ORG_ID)
+    batch_ref = root.collection("labelingBatches").document(payload["batchId"])
+    operation_ref = root.collection("labelingIdempotency").document(payload["idempotencyKey"])
+    payload_digest = _digest(payload)
+
+    @firestore.transactional
+    def _transaction(transaction):
+        budget = _TransactionReadBudget()
+        previous = _budgeted_document(transaction, operation_ref, budget)
+        if previous is not None and previous.exists:
+            return _operation_result_for(previous, CLOSE_BATCH_KIND, payload_digest), True
+        if payload["resolution"]["type"] == "with_discrepancy":
+            actor_role = actor.get("role")
+            if actor_role not in APPROVE_DISCREPANCY_ROLES:
+                raise https_fn.HttpsError("permission-denied", "Discrepancy approval denied")
+
+        batch_snapshot = _budgeted_document(transaction, batch_ref, budget)
+        if batch_snapshot is None or not batch_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Labeling batch not found")
+        batch = batch_snapshot.to_dict() or {}
+        warehouse_id = batch.get("warehouseId")
+        if (
+            batch.get("organizationId") != ORG_ID
+            or warehouse_id != PILOT_WAREHOUSE_ID
+            or not _warehouse_allowed(actor, warehouse_id)
+        ):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if batch.get("status") != "reconciling":
+            raise _error("Batch is not reconciling")
+        if batch.get("version") != payload["expectedVersion"]:
+            raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")
+
+        state = _read_labeling_state(transaction, batch_ref, payload["batchId"], budget)
+        metrics = state["metrics"]
+        resolution = payload["resolution"]
+        pending_discrepancies = state["pendingDiscrepancies"]
+        tracking_key_count = len(metrics)
+        # P0: read budget — reconcile reads + N flat projections = 1 + 5*keys + 1*keys = 1 + 6*keys
+        # P0: transaction write budget estimation
+        discrepancy_count = len(pending_discrepancies)
+        output_pallet_count = len(state["outputPallets"])
+        # 3 writes per trackingKey (ledger + nested proj + flat proj) + 1 per discrepancy + 1 per outputPallet + 4 fixed
+        estimated_writes = (3 * tracking_key_count) + discrepancy_count + output_pallet_count + 4
+        if estimated_writes > MAX_TRANSACTION_WRITES:
+            raise https_fn.HttpsError(
+                "resource-exhausted",
+                f"Batch too large to close atomically (est. {estimated_writes} writes, limit {MAX_TRANSACTION_WRITES})"
+            )
+        # P0: threshold check — only ADMIN/SUPER_ADMIN can approve > threshold
+        if payload["resolution"]["type"] == "with_discrepancy":
+            actor_role = actor.get("role")
+            if actor_role not in {"ADMIN", "SUPER_ADMIN"}:
+                for discrepancy_id in resolution.get("discrepancyIds", []):
+                    # Find the discrepancy in pending_discrepancies
+                    for snapshot in pending_discrepancies:
+                        disc = snapshot.to_dict() or {}
+                        disc_id = disc.get("discrepancyId") or snapshot.id
+                        if disc_id == discrepancy_id:
+                            boxes = _state_quantity(disc, "boxes", "Discrepancy")
+                            if boxes > DISCREPANCY_APPROVAL_THRESHOLD:
+                                raise https_fn.HttpsError(
+                                    "permission-denied",
+                                    f"Discrepancy approval requires ADMIN/SUPER_ADMIN for >{DISCREPANCY_APPROVAL_THRESHOLD} boxes"
+                                )
+                            break
+        approved_by_key = {
+            tracking_key: metric["approvedLossBoxes"]
+            for tracking_key, metric in metrics.items()
+        }
+        approved_discrepancies = []
+
+        if resolution["type"] == "reconciled":
+            if pending_discrepancies:
+                raise _error("Pending discrepancies must be approved before close")
+            if any(metric["differenceBoxes"] != 0 for metric in metrics.values()):
+                raise _error("Batch has unresolved differences")
+        else:
+            reason = resolution.get("reason")
+            if not isinstance(reason, str) or not reason.strip() or len(reason) > 1000:
+                raise _error("Discrepancy resolution reason is required")
+            evidence_refs = _resolution_evidence([], resolution.get("evidenceRefs"))
+            discrepancy_ids = resolution.get("discrepancyIds")
+            if not isinstance(discrepancy_ids, list) or not discrepancy_ids:
+                raise _error("Discrepancy resolution ids are required")
+            if any(
+                not isinstance(discrepancy_id, str)
+                or not discrepancy_id.strip()
+                or len(discrepancy_id) > 128
+                for discrepancy_id in discrepancy_ids
+            ):
+                raise _error("Discrepancy resolution ids are invalid")
+
+            selectors = {}
+            for snapshot in pending_discrepancies:
+                selectors[snapshot.id] = snapshot
+                discrepancy_id = (snapshot.to_dict() or {}).get("discrepancyId")
+                if isinstance(discrepancy_id, str) and discrepancy_id:
+                    selectors[discrepancy_id] = snapshot
+            selected = []
+            selected_ids = set()
+            for discrepancy_id in discrepancy_ids:
+                snapshot = selectors.get(discrepancy_id)
+                if snapshot is None or snapshot.id in selected_ids:
+                    raise _error("Resolution must cover every pending discrepancy")
+                selected.append(snapshot)
+                selected_ids.add(snapshot.id)
+            if selected_ids != {snapshot.id for snapshot in pending_discrepancies}:
+                raise _error("Resolution must cover every pending discrepancy")
+
+            for snapshot in selected:
+                discrepancy = snapshot.to_dict() or {}
+                tracking_key = discrepancy.get("trackingKey")
+                boxes = _state_quantity(discrepancy, "boxes", "Discrepancy")
+                open_balance = (
+                    metrics[tracking_key]["assignedBoxes"]
+                    - metrics[tracking_key]["returnedBoxes"]
+                    - approved_by_key[tracking_key]
+                )
+                if boxes > open_balance:
+                    raise _error("Discrepancy exceeds the open balance")
+                approved_by_key[tracking_key] += boxes
+                approved_discrepancies.append((snapshot, discrepancy, reason, evidence_refs))
+
+            for tracking_key, metric in metrics.items():
+                final_difference = (
+                    metric["assignedBoxes"]
+                    - approved_by_key[tracking_key]
+                    - metric["outputBoxes"]
+                )
+                final_pending = (
+                    metric["assignedBoxes"]
+                    - metric["returnedBoxes"]
+                    - approved_by_key[tracking_key]
+                )
+                if final_difference != 0 or final_pending != 0:
+                    raise _error("Batch has unresolved differences")
+
+        for tracking_key, metric in metrics.items():
+            final_difference = (
+                metric["assignedBoxes"]
+                - approved_by_key[tracking_key]
+                - metric["outputBoxes"]
+            )
+            final_pending = (
+                metric["assignedBoxes"]
+                - metric["returnedBoxes"]
+                - approved_by_key[tracking_key]
+            )
+            if final_difference != 0 or final_pending != 0:
+                raise _error("Batch has unresolved differences")
+
+        projection_reads = {}
+        # Each tracking key requires one projection read after the five state
+        # queries. Reject conservatively before starting that read phase.
+        if 1 + 6 * tracking_key_count > MAX_TRANSACTION_READS:
+            raise https_fn.HttpsError(
+                "resource-exhausted",
+                f"Transaction read budget exhausted before projections ({tracking_key_count} projections required)",
+            )
+        for tracking_key in sorted(metrics):
+            projection_id = (
+                f"{warehouse_id}_{tracking_key.replace('|', PROJECTION_ID_SEPARATOR)}"
+            )
+            projection_ref = root.collection("labelingProjections").document(projection_id)
+            projection_snapshot = _budgeted_document(transaction, projection_ref, budget)
+            projection = {}
+            if projection_snapshot is not None and projection_snapshot.exists:
+                projection = projection_snapshot.to_dict() or {}
+            projection_reads[tracking_key] = {
+                "id": projection_id,
+                "receivedBoxes": _state_quantity(
+                    projection, "receivedBoxes", "Labeling projection"
+                ),
+                "inLabelingBoxes": _state_quantity(
+                    projection, "inLabelingBoxes", "Labeling projection"
+                ),
+                "workedBoxes": _state_quantity(
+                    projection, "workedBoxes", "Labeling projection"
+                ),
+            }
+
+        now = firestore.SERVER_TIMESTAMP
+        next_version = payload["expectedVersion"] + 1
+        closed_at = datetime.now(timezone.utc).isoformat()
+        final_status = (
+            "closed_reconciled"
+            if resolution["type"] == "reconciled"
+            else "closed_with_discrepancy"
+        )
+        ledger_collection = batch_ref.collection("ledger")
+        audit_ref = root.collection("auditEvents").document()
+
+        for snapshot, discrepancy, reason, evidence_refs in approved_discrepancies:
+            transaction.update(snapshot.reference, {
+                "status": "approved",
+                "approvedBy": req.auth.uid,
+                "approvedAt": now,
+                "approvedBoxes": discrepancy["boxes"],
+                "resolution": reason.strip(),
+                "evidenceRefs": _resolution_evidence(
+                    discrepancy.get("evidenceRefs"), evidence_refs
+                ),
+                "updatedAt": now,
+            })
+
+        for tracking_key, metric in metrics.items():
+            transaction.update(metric["line"].reference, {
+                "assignedBoxes": metric["assignedBoxes"],
+                "returnedBoxes": metric["returnedBoxes"],
+                "approvedLossBoxes": approved_by_key[tracking_key],
+                "outputBoxes": metric["outputBoxes"],
+                "pendingBoxes": 0,
+                "differenceBoxes": 0,
+                "updatedAt": now,
+            })
+
+        for snapshot in state["outputPallets"]:
+            transaction.update(snapshot.reference, {
+                "status": "published",
+                "publishedAt": now,
+                "updatedAt": now,
+            })
+
+        output_sources = {}
+        for snapshot in state["outputPallets"]:
+            tracking_key = (snapshot.to_dict() or {}).get("trackingKey")
+            output_sources.setdefault(tracking_key, []).append(snapshot.id)
+
+        projection_results = []
+        for tracking_key in sorted(metrics):
+            metric = metrics[tracking_key]
+            published_boxes = metric["outputBoxes"]
+            ledger_ref = ledger_collection.document()
+            transaction.set(ledger_ref, {
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "entityType": "labeling_batch",
+                "entityId": payload["batchId"],
+                "action": "CLOSE",
+                "batchId": payload["batchId"],
+                "trackingKey": tracking_key,
+                "quantityDelta": published_boxes,
+                "quantityKind": "workedBoxes",
+                "publishedBoxes": published_boxes,
+                "differenceBoxes": 0,
+                "actorUserId": req.auth.uid,
+                "actorRole": actor["role"],
+                "correlationId": payload["batchId"],
+                "idempotencyKey": payload["idempotencyKey"],
+                "sourceRefs": output_sources.get(tracking_key, []),
+                "occurredAt": now,
+                "schemaVersion": 1,
+            })
+
+            projection = projection_reads[tracking_key]
+            remaining = (
+                metric["assignedBoxes"]
+                - metric["returnedBoxes"]
+                - approved_by_key[tracking_key]
+            )
+            transaction.set(batch_ref.collection("projections").document(projection["id"]), {
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "batchId": payload["batchId"],
+                "trackingKey": tracking_key,
+                "projectionId": projection["id"],
+                "receivedBoxes": metric["returnedBoxes"],
+                "inLabelingBoxes": remaining,
+                "workedBoxes": published_boxes,
+                "ledgerCursor": ledger_ref.id,
+                "updatedAt": now,
+            })
+
+            final_worked = projection["workedBoxes"] + published_boxes
+            transaction.set(root.collection("labelingProjections").document(projection["id"]), {
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "batchId": payload["batchId"],
+                "trackingKey": tracking_key,
+                "projectionId": projection["id"],
+                "receivedBoxes": projection["receivedBoxes"] + metric["returnedBoxes"],
+                "inLabelingBoxes": projection["inLabelingBoxes"] + remaining,
+                "workedBoxes": final_worked,
+                "ledgerCursor": ledger_ref.id,
+                "lastClosedBatchId": payload["batchId"],
+                "updatedAt": now,
+            })
+            projection_results.append({
+                "trackingKey": tracking_key,
+                "projectionId": projection["id"],
+                "workedBoxes": final_worked,
+            })
+
+        actual_totals = {
+            "assigned": sum(metric["assignedBoxes"] for metric in metrics.values()),
+            "returned": sum(metric["returnedBoxes"] for metric in metrics.values()),
+            "loss": sum(approved_by_key.values()),
+            "pending": 0,
+            "output": sum(metric["outputBoxes"] for metric in metrics.values()),
+        }
+        transaction.update(batch_ref, {
+            "status": final_status,
+            "closedAt": now,
+            "actualTotals": actual_totals,
+            "version": next_version,
+            "updatedAt": now,
+        })
+
+        result = {
+            "batchId": payload["batchId"],
+            "correlationId": payload["batchId"],
+            "version": next_version,
+            "status": final_status,
+            "closedAt": closed_at,
+            "publishedWorkedBoxes": actual_totals["output"],
+            "approvedDiscrepancyIds": sorted(
+                snapshot.id for snapshot, _, _, _ in approved_discrepancies
+            ),
+            "projections": projection_results,
+            "idempotent": False,
+        }
+
+        transaction.set(audit_ref, {
+            "organizationId": ORG_ID,
+            "warehouseId": warehouse_id,
+            "entityType": "labeling_batch",
+            "entityId": payload["batchId"],
+            "action": "CLOSE",
+            "actorUserId": req.auth.uid,
+            "actorRole": actor["role"],
+            "correlationId": payload["batchId"],
+            "idempotencyKey": payload["idempotencyKey"],
+            "occurredAt": now,
+            "schemaVersion": 1,
+        })
+        transaction.set(operation_ref, {
+            "key": payload["idempotencyKey"],
+            "kind": CLOSE_BATCH_KIND,
+            "operation": "closeLabelingBatch",
+            "payloadDigest": payload_digest,
+            "resourceId": payload["batchId"],
+            "result": result,
+            "actorUserId": req.auth.uid,
+            "createdAt": firestore.SERVER_TIMESTAMP,
+        })
         return result, False
 
     result, idempotent = _transaction(db.transaction())

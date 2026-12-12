@@ -21,5 +21,15 @@ from receptions import (
 
 # Firebase Functions Gen2 detecta automáticamente las funciones decoradas
 # en este módulo principal
-from labeling import addBatchLine, createBatch, planLabelingBatch, scanSourcePallet, confirmHandoff, registerReturn, createOutputPallets
+from labeling import (
+    addBatchLine,
+    createBatch,
+    planLabelingBatch,
+    scanSourcePallet,
+    confirmHandoff,
+    registerReturn,
+    createOutputPallets,
+    reconcileLabelingBatch,
+    closeLabelingBatch,
+)
 from pallet_lifecycle import transition_pallet_lifecycle

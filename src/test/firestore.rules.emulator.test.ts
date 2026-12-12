@@ -1597,6 +1597,7 @@ describe("Firestore security rules (emulator)", () => {
 
 describe.skipIf(!rulesEmulatorConfigured)("Labeling module security rules (emulator)", () => {
   const labelingBatchPath = `organizations/${orgId}/labelingBatches/labeling-batch-test`;
+  const labelingProjectionPath = `organizations/${orgId}/labelingProjections/labeling-projection-test`;
   const childCollections = [
     "lines",
     "assignments",
@@ -1624,6 +1625,17 @@ describe.skipIf(!rulesEmulatorConfigured)("Labeling module security rules (emula
           warehouseId: pilotWarehouse,
           status: "planned",
           version: 2,
+        }),
+        setDoc(doc(db, labelingProjectionPath), {
+          organizationId: orgId,
+          warehouseId: pilotWarehouse,
+          trackingKey: "prod-agua-mineral|LOT-1|2027-01-01",
+          receivedBoxes: 10,
+          inLabelingBoxes: 0,
+          workedBoxes: 10,
+        }),
+        setDoc(doc(db, `organizations/${orgId}/labelingIdempotency/server-created`), {
+          key: "server-created",
         }),
         ...childCollections.map((collectionName) =>
           setDoc(doc(db, `${labelingBatchPath}/${collectionName}/seed`), {
@@ -1706,5 +1718,45 @@ describe.skipIf(!rulesEmulatorConfigured)("Labeling module security rules (emula
         key: "client",
       }),
     );
+  });
+
+  rulesTest("allows warehouse-scoped reads of flat labeling projections", async () => {
+    await seedLabelingFixtures();
+    const pilotDb = testEnv!.authenticatedContext("labeling-pilot").firestore();
+    const otherDb = testEnv!.authenticatedContext("labeling-other").firestore();
+
+    await assertSucceeds(getDoc(doc(pilotDb, labelingProjectionPath)));
+    await assertFails(getDoc(doc(otherDb, labelingProjectionPath)));
+  });
+
+  rulesTest("denies every direct client mutation of flat labeling projections", async () => {
+    await seedLabelingFixtures();
+    const pilotDb = testEnv!.authenticatedContext("labeling-pilot").firestore();
+    const adminDb = testEnv!.authenticatedContext("admin-1").firestore();
+
+    await assertFails(
+      setDoc(doc(pilotDb, `organizations/${orgId}/labelingProjections/client-created`), {
+        organizationId: orgId,
+        warehouseId: pilotWarehouse,
+        workedBoxes: 1,
+      }),
+    );
+    await assertFails(updateDoc(doc(pilotDb, labelingProjectionPath), { workedBoxes: 99 }));
+    await assertFails(deleteDoc(doc(adminDb, labelingProjectionPath)));
+  });
+
+  rulesTest("denies direct client reads and writes of labeling idempotency receipts", async () => {
+    await seedLabelingFixtures();
+    const pilotDb = testEnv!.authenticatedContext("labeling-pilot").firestore();
+    const receiptPath = `organizations/${orgId}/labelingIdempotency/server-created`;
+
+    await assertFails(getDoc(doc(pilotDb, receiptPath)));
+    await assertFails(
+      setDoc(doc(pilotDb, `organizations/${orgId}/labelingIdempotency/client-created`), {
+        key: "client",
+      }),
+    );
+    await assertFails(updateDoc(doc(pilotDb, receiptPath), { key: "changed" }));
+    await assertFails(deleteDoc(doc(pilotDb, receiptPath)));
   });
 });
