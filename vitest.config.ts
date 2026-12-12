@@ -15,6 +15,10 @@ export default defineConfig({
       "src/test/services/palletService.getByQR.test.ts",
       "src/test/services/userMembership.updateRole.test.ts",
       "src/test/storage.rules.emulator.test.ts",
+      // Callable integration tests need the Functions + Auth + Firestore emulators
+      // and run only through `pnpm run test:integration:labeling`.
+      "src/test/labeling.registerReturn.integration.test.ts",
+      "src/test/labeling.createOutputPallets.integration.test.ts",
     ],
     coverage: {
       provider: "v8",

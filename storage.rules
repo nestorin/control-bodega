@@ -55,6 +55,12 @@ service firebase.storage {
         shipment.data.warehouseId == warehouseId;
     }
 
+    function labelingBatchIsInScope(orgId, warehouseId, batchId) {
+      let batch = firestore.get(/databases/(default)/documents/organizations/$(orgId)/labelingBatches/$(batchId));
+      return batch != null && batch.data != null && batch.data.organizationId == orgId &&
+        batch.data.warehouseId == warehouseId;
+    }
+
     // An initial upload can fail after Storage created the object but before
     // its callable records the reference. Let the same operational role retry
     // only that still-unregistered slot; once metadata exists, corrections are
@@ -178,6 +184,43 @@ service firebase.storage {
       allow update, delete: if fileName.matches('^invoice-preview\\.(jpg|jpeg)$') &&
         hasRole('org_exepa_001', ['SUPER_ADMIN', 'ADMIN']) &&
         receptionActor('org_exepa_001', receptionId) == request.auth.uid;
+    }
+    // ===== LABELING EVIDENCE (evidencia de etiquetado) =====
+    match /organizations/{orgId}/warehouses/{warehouseId}/labeling/{batchId}/evidence/{fileName} {
+      // Reads need warehouse membership; scope and file name alone never grant access.
+      allow read: if hasWarehouseAccess(orgId, warehouseId) &&
+        labelingBatchIsInScope(orgId, warehouseId, batchId) &&
+        fileName.matches('^(trailer|product|documentation|purchase-order|supplier-invoice|invoice-preview)\\.(jpg|jpeg|png|webp)$');
+      // Operators can create missing evidence during initial capture. Corrections
+      // are admin-only so an operational account cannot replace prior evidence.
+      allow create: if hasWarehouseAccess(orgId, warehouseId) &&
+        labelingBatchIsInScope(orgId, warehouseId, batchId) &&
+        hasRole(orgId, ['SUPER_ADMIN', 'ADMIN', 'GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
+        fileName.matches('^(trailer|product|documentation|purchase-order|supplier-invoice|invoice-preview)\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
+      allow update: if hasWarehouseAccess(orgId, warehouseId) &&
+        labelingBatchIsInScope(orgId, warehouseId, batchId) &&
+        (hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']) ||
+          (hasRole(orgId, ['GERENTE_ALMACEN', 'AUXILIAR_ALMACENISTA', 'ALMACENISTA', 'SUPERVISOR', 'OPERATOR']) &&
+            labelingEvidenceSlotIsMissing(orgId, batchId, fileName))) &&
+        fileName.matches('^(trailer|product|documentation|purchase-order|supplier-invoice|invoice-preview)\\.(jpg|jpeg|png|webp)$') && validEvidenceUpload();
+      allow delete: if hasWarehouseAccess(orgId, warehouseId) &&
+        labelingBatchIsInScope(orgId, warehouseId, batchId) &&
+        hasRole(orgId, ['SUPER_ADMIN', 'ADMIN']);
+    }
+
+    // Helper to check if a labeling evidence slot is missing (for updates)
+    function labelingEvidenceSlotIsMissing(orgId, batchId, fileName) {
+      let batch = firestore.get(/databases/(default)/documents/organizations/$(orgId)/labelingBatches/$(batchId));
+      let evidenceMap = (batch != null && batch.data != null && 'evidencePhotos' in batch.data &&
+        batch.data.evidencePhotos is map) ? batch.data.evidencePhotos : {};
+      return (batch != null && batch.data != null) && (
+        (fileName.matches('^trailer\\.') && !('trailer' in evidenceMap)) ||
+        (fileName.matches('^product\\.') && !('product' in evidenceMap)) ||
+        (fileName.matches('^documentation\\.') && !('documentation' in evidenceMap)) ||
+        (fileName.matches('^purchase-order\\.') && !('purchaseOrder' in evidenceMap)) ||
+        (fileName.matches('^supplier-invoice\\.') && !('supplierInvoice' in evidenceMap)) ||
+        (fileName.matches('^invoice-preview\\.') && !('invoicePreviewPath' in batch.data))
+      );
     }
   }
 }

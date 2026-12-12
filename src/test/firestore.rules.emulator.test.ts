@@ -1594,3 +1594,117 @@ describe("Firestore security rules (emulator)", () => {
     });
   });
 });
+
+describe.skipIf(!rulesEmulatorConfigured)("Labeling module security rules (emulator)", () => {
+  const labelingBatchPath = `organizations/${orgId}/labelingBatches/labeling-batch-test`;
+  const childCollections = [
+    "lines",
+    "assignments",
+    "returns",
+    "outputPallets",
+    "discrepancies",
+    "ledger",
+    "projections",
+  ] as const;
+
+  async function seedLabelingFixtures() {
+    await testEnv!.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      await Promise.all([
+        setDoc(
+          doc(db, `organizations/${orgId}/users/labeling-pilot`),
+          membership("labeling-pilot", "SUPERVISOR", pilotWarehouse),
+        ),
+        setDoc(
+          doc(db, `organizations/${orgId}/users/labeling-other`),
+          membership("labeling-other", "SUPERVISOR", wh1),
+        ),
+        setDoc(doc(db, labelingBatchPath), {
+          organizationId: orgId,
+          warehouseId: pilotWarehouse,
+          status: "planned",
+          version: 2,
+        }),
+        ...childCollections.map((collectionName) =>
+          setDoc(doc(db, `${labelingBatchPath}/${collectionName}/seed`), {
+            organizationId: orgId,
+            // Deliberately forged: authorization must come from the parent batch.
+            warehouseId: wh1,
+            batchId: "labeling-batch-test",
+          }),
+        ),
+      ]);
+    });
+  }
+
+  rulesTest("inherits child read scope from the batch parent", async () => {
+    await seedLabelingFixtures();
+    const pilotDb = testEnv!.authenticatedContext("labeling-pilot").firestore();
+    const otherDb = testEnv!.authenticatedContext("labeling-other").firestore();
+
+    await assertSucceeds(getDoc(doc(pilotDb, labelingBatchPath)));
+    await assertFails(getDoc(doc(otherDb, labelingBatchPath)));
+    for (const collectionName of childCollections) {
+      const childPath = `${labelingBatchPath}/${collectionName}/seed`;
+      await assertSucceeds(getDoc(doc(pilotDb, childPath)));
+      await assertFails(getDoc(doc(otherDb, childPath)));
+    }
+  });
+
+  rulesTest("denies reads of orphaned labeling children", async () => {
+    const pilotDb = testEnv!.authenticatedContext("labeling-pilot").firestore();
+    await testEnv!.withSecurityRulesDisabled(async (context) => {
+      await setDoc(
+        doc(
+          context.firestore(),
+          `organizations/${orgId}/labelingBatches/missing-parent/assignments/orphan`,
+        ),
+        { organizationId: orgId, warehouseId: pilotWarehouse, batchId: "missing-parent" },
+      );
+    });
+    await assertFails(
+      getDoc(
+        doc(pilotDb, `organizations/${orgId}/labelingBatches/missing-parent/assignments/orphan`),
+      ),
+    );
+  });
+
+  rulesTest("denies every direct client mutation in the labeling domain", async () => {
+    await seedLabelingFixtures();
+    const pilotDb = testEnv!.authenticatedContext("labeling-pilot").firestore();
+    const adminDb = testEnv!.authenticatedContext("admin-1").firestore();
+
+    await assertFails(
+      setDoc(doc(pilotDb, `organizations/${orgId}/labelingBatches/client-created`), {
+        organizationId: orgId,
+        warehouseId: pilotWarehouse,
+        status: "draft",
+        version: 1,
+      }),
+    );
+    await assertFails(updateDoc(doc(pilotDb, labelingBatchPath), { version: 3 }));
+    await assertFails(deleteDoc(doc(adminDb, labelingBatchPath)));
+
+    for (const collectionName of childCollections) {
+      const seedPath = `${labelingBatchPath}/${collectionName}/seed`;
+      await assertFails(
+        setDoc(doc(pilotDb, `${labelingBatchPath}/${collectionName}/client-created`), {
+          organizationId: orgId,
+          warehouseId: pilotWarehouse,
+          batchId: "labeling-batch-test",
+        }),
+      );
+      await assertFails(updateDoc(doc(pilotDb, seedPath), { clientMutation: true }));
+      await assertFails(deleteDoc(doc(adminDb, seedPath)));
+    }
+
+    await assertFails(
+      setDoc(doc(pilotDb, `${labelingBatchPath}/idempotency/client-created`), { key: "client" }),
+    );
+    await assertFails(
+      setDoc(doc(pilotDb, `organizations/${orgId}/labelingIdempotency/client-created`), {
+        key: "client",
+      }),
+    );
+  });
+});

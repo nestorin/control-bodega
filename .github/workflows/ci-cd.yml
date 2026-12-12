@@ -168,9 +168,10 @@ jobs:
         # Without the virtualenv the emulator starts with an EMPTY function
         # registry ("valid functions are: "), and every contract case answers
         # 404 instead of the documented status codes.
-        run: |
-          python -m venv functions/venv
-          functions/venv/bin/python -m pip install --disable-pip-version-check -r functions/requirements.txt
+        # scripts/functions-pytest.sh is the official bootstrap: it provisions
+        # functions/venv from functions/requirements.txt (the pin source of
+        # truth) and fails when the installed google-cloud-firestore drifts.
+        run: bash scripts/functions-pytest.sh --bootstrap-only
 
       - name: Generate OpenAPI spec
         run: python3 scripts/generate_openapi.py > openapi.json
@@ -292,12 +293,14 @@ jobs:
           python-version: "3.11"
 
       - name: Install Functions Emulator dependencies
-        run: |
-          python -m venv functions/venv
-          functions/venv/bin/python -m pip install --disable-pip-version-check -r functions/requirements.txt
+        # Official bootstrap: provisions functions/venv from
+        # functions/requirements.txt and verifies the pinned SDK.
+        run: bash scripts/functions-pytest.sh --bootstrap-only
 
       - name: Run Functions unit tests
-        run: functions/venv/bin/python -m unittest discover -s functions -p "test_*.py" -t functions
+        # Same command as local: the runner provisions the pinned virtualenv,
+        # revalidates google-cloud-firestore against the pin and runs pytest.
+        run: bash scripts/functions-pytest.sh
 
       - name: Set up Java for Firebase emulators
         uses: actions/setup-java@v4
@@ -723,9 +726,9 @@ jobs:
           python-version: "3.11"
 
       - name: Build Functions virtualenv
-        run: |
-          python -m venv functions/venv
-          functions/venv/bin/python -m pip install --disable-pip-version-check -r functions/requirements.txt
+        # Official bootstrap: provisions functions/venv from
+        # functions/requirements.txt and verifies the pinned SDK before deploy.
+        run: bash scripts/functions-pytest.sh --bootstrap-only
 
       - name: Deploy Functions
         env:

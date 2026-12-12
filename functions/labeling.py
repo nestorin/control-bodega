@@ -15,12 +15,40 @@ from firebase_admin import firestore
 
 from firestore_transactions import read_document, read_documents
 from http_cors import CORS_OPTS
-from rbac import ORG_ID, _actor, _canonical_warehouse_id, _error, _warehouse_allowed
+from rbac import (
+    MAX_TRANSACTION_READS,
+    MAX_TRANSACTION_WRITES,
+    ORG_ID,
+    _actor,
+    _canonical_warehouse_id,
+    _error,
+    _warehouse_allowed,
+)
 
 PILOT_WAREHOUSE_ID = "piloto-1"
 CREATE_BATCH_KIND = "labeling_create_batch"
 MAX_BATCH_LINES = 497  # batch, audit, and idempotency receipt share Firestore's 500-write limit.
 CREATE_BATCH_ROLES = {"SUPERVISOR", "ADMIN", "GERENTE_ALMACEN", "SUPER_ADMIN"}
+
+REGISTER_RETURN_KIND = "labeling_register_return"
+REGISTER_RETURN_ROLES = {"SUPERVISOR", "ADMIN", "GERENTE_ALMACEN", "SUPER_ADMIN", "OPERATOR"}
+VALID_SHORTAGE_REASONS = {"damaged_merchandise", "poor_condition", "damaged_during_labeling"}
+
+CREATE_OUTPUT_PALLETS_KIND = "labeling_create_output_pallets"
+# Creating a worked output pallet is a labeling-floor action, so the role set
+# matches registerReturn: the operator who returns the boxes is the operator
+# who may publish the worked pallet.
+CREATE_OUTPUT_PALLETS_ROLES = {"SUPERVISOR", "ADMIN", "GERENTE_ALMACEN", "SUPER_ADMIN", "OPERATOR"}
+MAX_OUTPUT_PALLETS = 50
+MAX_SOURCE_ALLOCATIONS = 50
+# The transaction writes one output pallet, one ledger event and (at most) one
+# return update per allocation, plus one line and one projection per tracking
+# key. The total allocation count is bounded so the atomic write and read
+# budgets of Firestore (500) can never be exceeded.
+MAX_TOTAL_SOURCE_ALLOCATIONS = 200
+# Projection documents are keyed by warehouse + trackingKey. The `|` of the
+# trackingKey becomes `__` so the document id stays readable and path-safe.
+PROJECTION_ID_SEPARATOR = "__"
 
 
 def _data(req):
@@ -36,6 +64,12 @@ def _string(value, name, max_len=256):
 def _positive_int(value, name, maximum=100000):
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
         raise https_fn.HttpsError("invalid-argument", f"{name} is invalid")
+    return value
+
+
+def _nonnegative_int(value, name, maximum=100000):
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= maximum:
+        raise https_fn.HttpsError("invalid-argument", f"{name} must be non-negative")
     return value
 
 
@@ -376,6 +410,1213 @@ def addBatchLine(req: https_fn.CallableRequest):
             "actorUserId": req.auth.uid,
             "createdAt": now,
         })
+        return result, False
+
+    result, idempotent = _transaction(db.transaction())
+    return {**result, "idempotent": idempotent}
+
+PLAN_BATCH_KIND = "labeling_plan_batch"
+PLAN_BATCH_ROLES = {"SUPERVISOR", "ADMIN", "GERENTE_ALMACEN", "SUPER_ADMIN"}
+
+
+def _plan_payload(data):
+    batch_id = _document_id(data.get("batchId"), "batchId")
+    expected_version = _version(data.get("expectedVersion"))
+    idempotency_key = _idempotency_key(data.get("idempotencyKey"))
+    return {
+        "batchId": batch_id,
+        "expectedVersion": expected_version,
+        "idempotencyKey": idempotency_key,
+    }
+
+
+def _check_actor_plan(req, db, warehouse_id=None):
+    actor = _actor(req, db)
+    if actor.get("role") not in PLAN_BATCH_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Labeling batch planning denied")
+    if warehouse_id is not None and (
+        warehouse_id != PILOT_WAREHOUSE_ID or not _warehouse_allowed(actor, warehouse_id)
+    ):
+        raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+    return actor
+
+
+def _operation_result_plan(snapshot, kind, digest):
+    previous = snapshot.to_dict() or {}
+    if previous.get("kind") != kind or previous.get("payloadDigest") != digest:
+        raise https_fn.HttpsError("already-exists", "IDEMPOTENCY_KEY_REUSED")
+    result = previous.get("result")
+    if not isinstance(result, dict):
+        raise _error("Idempotency record is invalid")
+    return result
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def planLabelingBatch(req: https_fn.CallableRequest):
+    """Transition a draft batch to planned by recalculating totals from lines."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    payload = _plan_payload(_data(req))
+    db = firestore.client()
+    actor = _check_actor_plan(req, db)
+    root = db.collection("organizations").document(ORG_ID)
+    batch_ref = root.collection("labelingBatches").document(payload["batchId"])
+    operation_ref = root.collection("labelingIdempotency").document(payload["idempotencyKey"])
+    payload_digest = _digest(payload)
+
+    @firestore.transactional
+    def _transaction(transaction):
+        previous = read_document(transaction, operation_ref)
+        if previous is not None and previous.exists:
+            return _operation_result_plan(previous, PLAN_BATCH_KIND, payload_digest), True
+
+        batch_snapshot = read_document(transaction, batch_ref)
+        if batch_snapshot is None or not batch_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Labeling batch not found")
+        batch = batch_snapshot.to_dict() or {}
+        warehouse_id = batch.get("warehouseId")
+        if (
+            batch.get("organizationId") != ORG_ID
+            or warehouse_id != PILOT_WAREHOUSE_ID
+            or not _warehouse_allowed(actor, warehouse_id)
+        ):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if batch.get("status") != "draft":
+            raise _error("Batch is not draft")
+        if batch.get("version") != payload["expectedVersion"]:
+            raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")
+
+        # Read all lines to recalculate totals
+        lines_ref = batch_ref.collection("lines")
+        lines_snapshots = read_documents(transaction, lines_ref)
+        if not lines_snapshots:
+            raise https_fn.HttpsError("invalid-argument", "lines must not be empty")
+
+        total_boxes = 0
+        total_pallets = 0
+        for line_snap in lines_snapshots:
+            line = line_snap.to_dict() or {}
+            estimated_boxes = line.get("estimatedBoxes", 0)
+            estimated_pallets = line.get("estimatedPallets", 0)
+            if estimated_boxes <= 0:
+                raise https_fn.HttpsError("invalid-argument", "estimatedBoxes must be positive")
+            if estimated_pallets <= 0:
+                raise https_fn.HttpsError("invalid-argument", "estimatedPallets must be positive")
+            total_boxes += estimated_boxes
+            total_pallets += estimated_pallets
+
+        audit_ref = root.collection("auditEvents").document()
+        now = firestore.SERVER_TIMESTAMP
+        next_version = payload["expectedVersion"] + 1
+        next_totals = {"boxes": total_boxes, "pallets": total_pallets}
+        transaction.update(batch_ref, {
+            "status": "planned",
+            "estimatedTotals": next_totals,
+            "version": next_version,
+            "updatedAt": now,
+            "openedAt": now,
+        })
+        result = {
+            "batchId": payload["batchId"],
+            "correlationId": payload["batchId"],
+            "version": next_version,
+        }
+        transaction.set(audit_ref, {
+            "organizationId": ORG_ID,
+            "warehouseId": warehouse_id,
+            "entityType": "labeling_batch",
+            "entityId": payload["batchId"],
+            "action": "PLAN",
+            "actorUserId": req.auth.uid,
+            "actorRole": actor["role"],
+            "correlationId": payload["batchId"],
+            "idempotencyKey": payload["idempotencyKey"],
+            "occurredAt": now,
+            "schemaVersion": 1,
+        })
+        transaction.set(operation_ref, {
+            "key": payload["idempotencyKey"],
+            "kind": PLAN_BATCH_KIND,
+            "operation": "planLabelingBatch",
+            "payloadDigest": payload_digest,
+            "resourceId": payload["batchId"],
+            "result": result,
+            "actorUserId": req.auth.uid,
+            "createdAt": now,
+        })
+        return result, False
+
+    result, idempotent = _transaction(db.transaction())
+    return {**result, "idempotent": idempotent}
+
+SCAN_SOURCE_PALLET_KIND = "labeling_scan_source_pallet"
+SCAN_SOURCE_PALLET_ROLES = {"SUPERVISOR", "ADMIN", "GERENTE_ALMACEN", "SUPER_ADMIN", "OPERATOR"}
+
+CONFIRM_HANDOFF_KIND = "labeling_confirm_handoff"
+CONFIRM_HANDOFF_ROLES = {"SUPERVISOR", "ADMIN", "GERENTE_ALMACEN", "SUPER_ADMIN", "OPERATOR"}
+
+
+def _scan_payload(data):
+    batch_id = _document_id(data.get("batchId"), "batchId")
+    qr_code = _string(data.get("qrCode"), "qrCode", 128)
+    idempotency_key = data.get("idempotencyKey")
+    if not idempotency_key:
+        idempotency_key = str(uuid.uuid4())
+    else:
+        idempotency_key = _idempotency_key(idempotency_key)
+    return {
+        "batchId": batch_id,
+        "qrCode": qr_code,
+        "idempotencyKey": idempotency_key,
+    }
+
+
+def _handoff_payload(data):
+    batch_id = _document_id(data.get("batchId"), "batchId")
+    qr_code = _string(data.get("qrCode"), "qrCode", 128)
+    confirmed_boxes = _positive_int(data.get("confirmedBoxes"), "confirmedBoxes")
+    expected_version = _version(data.get("expectedVersion"))
+    idempotency_key = _idempotency_key(data.get("idempotencyKey"))
+    return {
+        "batchId": batch_id,
+        "qrCode": qr_code,
+        "confirmedBoxes": confirmed_boxes,
+        "expectedVersion": expected_version,
+        "idempotencyKey": idempotency_key,
+    }
+
+
+def _check_actor_scan(req, db, warehouse_id=None):
+    actor = _actor(req, db)
+    if actor.get("role") not in SCAN_SOURCE_PALLET_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Scan source pallet denied")
+    if warehouse_id is not None and (
+        warehouse_id != PILOT_WAREHOUSE_ID or not _warehouse_allowed(actor, warehouse_id)
+    ):
+        raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+    return actor
+
+
+def _check_actor_handoff(req, db, warehouse_id=None):
+    actor = _actor(req, db)
+    if actor.get("role") not in CONFIRM_HANDOFF_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Confirm handoff denied")
+    if warehouse_id is not None and (
+        warehouse_id != PILOT_WAREHOUSE_ID or not _warehouse_allowed(actor, warehouse_id)
+    ):
+        raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+    return actor
+
+
+def _operation_result_scan(snapshot, kind, digest):
+    previous = snapshot.to_dict() or {}
+    if previous.get("kind") != kind or previous.get("payloadDigest") != digest:
+        raise https_fn.HttpsError("already-exists", "IDEMPOTENCY_KEY_REUSED")
+    result = previous.get("result")
+    if not isinstance(result, dict):
+        raise _error("Idempotency record is invalid")
+    return result
+
+
+def _operation_result_handoff(snapshot, kind, digest):
+    previous = snapshot.to_dict() or {}
+    if previous.get("kind") != kind or previous.get("payloadDigest") != digest:
+        raise https_fn.HttpsError("already-exists", "IDEMPOTENCY_KEY_REUSED")
+    result = previous.get("result")
+    if not isinstance(result, dict):
+        raise _error("Idempotency record is invalid")
+    return result
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def scanSourcePallet(req: https_fn.CallableRequest):
+    """Scan a source pallet QR and return its details without mutating state."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    payload = _scan_payload(_data(req))
+    db = firestore.client()
+    actor = _check_actor_scan(req, db)
+    root = db.collection("organizations").document(ORG_ID)
+    batch_ref = root.collection("labelingBatches").document(payload["batchId"])
+    operation_ref = root.collection("labelingIdempotency").document(payload["idempotencyKey"])
+    payload_digest = _digest(payload)
+
+    def _make_transaction(operation_ref, payload_digest, batch_ref, root, actor, db):
+        @firestore.transactional
+        def _transaction(transaction):
+            previous = read_document(transaction, operation_ref)
+            if previous is not None and previous.exists:
+                return _operation_result_scan(previous, SCAN_SOURCE_PALLET_KIND, payload_digest), True
+
+            batch_snapshot = read_document(transaction, batch_ref)
+            if batch_snapshot is None or not batch_snapshot.exists:
+                raise https_fn.HttpsError("not-found", "Labeling batch not found")
+            batch = batch_snapshot.to_dict() or {}
+            warehouse_id = batch.get("warehouseId")
+            if (
+                batch.get("organizationId") != ORG_ID
+                or warehouse_id != PILOT_WAREHOUSE_ID
+                or not _warehouse_allowed(actor, warehouse_id)
+            ):
+                raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+            if batch.get("status") not in ("planned", "in_progress"):
+                raise _error("Batch is not planned or in progress")
+
+            # Find the reception pallet with this QR in the pilot warehouse
+            receptions_ref = root.collection("receptions")
+            receptions_query = receptions_ref.where("status", "==", "COMPLETED")
+            receptions_snapshots = read_documents(transaction, receptions_query)
+
+            source_pallet_snap = None
+            pallet_data = None
+            found_in_other_warehouse = False
+            for reception_snap in receptions_snapshots:
+                reception = reception_snap.to_dict() or {}
+                planned_pallets = reception.get("plannedPallets", [])
+                for pallet in planned_pallets:
+                    if pallet.get("qrIdentifier") == payload["qrCode"]:
+                        if reception.get("warehouseId") == PILOT_WAREHOUSE_ID:
+                            source_pallet_snap = reception_snap
+                            pallet_data = pallet
+                            break
+                        else:
+                            found_in_other_warehouse = True
+                if source_pallet_snap:
+                    break
+
+            if not source_pallet_snap:
+                if found_in_other_warehouse:
+                    raise https_fn.HttpsError("permission-denied", "Pallet not in pilot warehouse")
+                raise https_fn.HttpsError("not-found", "Pallet not found")
+
+            # Check if QR is already assigned in any batch assignment
+            assignments_ref = root.collection("labelingBatches").document(payload["batchId"]).collection("assignments")
+            assignments_query = assignments_ref.where("sourceQr", "==", payload["qrCode"]).where("status", "==", "confirmed")
+            assignments_snapshots = read_documents(transaction, assignments_query)
+            if assignments_snapshots:
+                raise https_fn.HttpsError("already-exists", "QR already assigned")
+
+            # Verify the pallet product matches a batch line
+            batch_snapshot = read_document(transaction, batch_ref)
+            batch = batch_snapshot.to_dict() or {}
+            lines_ref = batch_ref.collection("lines")
+            lines_snapshots = read_documents(transaction, lines_ref)
+            line_match = None
+            for line_snap in lines_snapshots:
+                line = line_snap.to_dict() or {}
+                tracking_key = f"{line.get('productId')}|{line.get('lotKey')}|{line.get('expiryKey')}"
+                if tracking_key == f"{pallet_data.get('productId')}|{pallet_data.get('lotKey')}|{pallet_data.get('expiryKey')}":
+                    line_match = line
+                    break
+
+            if not line_match:
+                raise https_fn.HttpsError("not-found", "Pallet product not in batch lines")
+
+            # Build the response
+            result = {
+                "found": True,
+                "palletId": source_pallet_snap.id,
+                "qrCode": payload["qrCode"],
+                "productId": pallet_data.get("productId"),
+                "productName": pallet_data.get("productName"),
+                "lotKey": pallet_data.get("lotKey"),
+                "expiryKey": pallet_data.get("expiryKey"),
+                "quantity": pallet_data.get("quantity"),
+                "unit": pallet_data.get("unit", "cajas"),
+                "cajasPorTarima": pallet_data.get("cajasPorTarima", 0),
+                "status": pallet_data.get("status"),
+                "sourceBoxes": pallet_data.get("quantity"),
+                "eligibleForHandoff": True,
+            }
+
+            # Create idempotency receipt
+            payload_digest = _digest(payload)
+            idempotency_ref = db.collection("organizations").document(ORG_ID).collection("labelingIdempotency").document(payload["idempotencyKey"])
+            transaction.set(idempotency_ref, {
+                "key": payload["idempotencyKey"],
+                "kind": SCAN_SOURCE_PALLET_KIND,
+                "operation": "scanSourcePallet",
+                "payloadDigest": payload_digest,
+                "resourceId": source_pallet_snap.id,
+                "result": result,
+                "actorUserId": req.auth.uid,
+                "createdAt": firestore.SERVER_TIMESTAMP,
+            })
+
+            return result, False
+
+        return _transaction
+
+    _transaction = _make_transaction(operation_ref, payload_digest, batch_ref, root, actor, db)
+    result, idempotent = _transaction(db.transaction())
+    return {**result, "idempotent": idempotent}
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def confirmHandoff(req: https_fn.CallableRequest):
+    """Confirm physical handoff of a source pallet to the labeler, creating an assignment."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    payload = _handoff_payload(_data(req))
+    db = firestore.client()
+    actor = _check_actor_handoff(req, db)
+    root = db.collection("organizations").document(ORG_ID)
+    batch_ref = root.collection("labelingBatches").document(payload["batchId"])
+    operation_ref = root.collection("labelingIdempotency").document(payload["idempotencyKey"])
+    payload_digest = _digest(payload)
+
+    @firestore.transactional
+    def _transaction(transaction):
+        previous = read_document(transaction, operation_ref)
+        if previous is not None and previous.exists:
+            return _operation_result_handoff(previous, CONFIRM_HANDOFF_KIND, payload_digest), True
+
+        batch_snapshot = read_document(transaction, batch_ref)
+        if batch_snapshot is None or not batch_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Labeling batch not found")
+        batch = batch_snapshot.to_dict() or {}
+        warehouse_id = batch.get("warehouseId")
+        if (
+            batch.get("organizationId") != ORG_ID
+            or warehouse_id != PILOT_WAREHOUSE_ID
+            or not _warehouse_allowed(actor, warehouse_id)
+        ):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if batch.get("status") != "planned":
+            raise _error("Batch is not planned")
+        if batch.get("version") != payload["expectedVersion"]:
+            raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")
+
+        # Find the reception pallet with this QR
+        receptions_ref = root.collection("receptions")
+        receptions_query = receptions_ref.where("status", "==", "COMPLETED")
+        receptions_snapshots = read_documents(transaction, receptions_query)
+
+        source_pallet_snap = None
+        pallet_data = None
+        found_in_other_warehouse = False
+        for reception_snap in receptions_snapshots:
+            reception = reception_snap.to_dict() or {}
+            planned_pallets = reception.get("plannedPallets", [])
+            for pallet in planned_pallets:
+                if pallet.get("qrIdentifier") == payload["qrCode"]:
+                    if reception.get("warehouseId") == PILOT_WAREHOUSE_ID:
+                        source_pallet_snap = reception_snap
+                        pallet_data = pallet
+                        break
+                    else:
+                        found_in_other_warehouse = True
+            if source_pallet_snap:
+                break
+
+        if not source_pallet_snap:
+            if found_in_other_warehouse:
+                raise https_fn.HttpsError("permission-denied", "Pallet not in pilot warehouse")
+            raise https_fn.HttpsError("not-found", "Pallet not found")
+
+        # Check if QR is already assigned in any batch assignment
+        assignments_ref = root.collection("labelingBatches").document(payload["batchId"]).collection("assignments")
+        assignments_query = assignments_ref.where("sourceQr", "==", payload["qrCode"]).where("status", "==", "confirmed")
+        assignments_snapshots = read_documents(transaction, assignments_query)
+        if assignments_snapshots:
+            raise https_fn.HttpsError("already-exists", "QR already assigned")
+
+        # Verify the pallet product matches a batch line
+        lines_ref = root.collection("labelingBatches").document(payload["batchId"]).collection("lines")
+        lines_snapshots = read_documents(transaction, lines_ref)
+        line_match = None
+        for line_snap in lines_snapshots:
+            line = line_snap.to_dict() or {}
+            tracking_key = f"{line.get('productId')}|{line.get('lotKey')}|{line.get('expiryKey')}"
+            pallet_tracking_key = f"{pallet_data.get('productId')}|{pallet_data.get('lotKey')}|{pallet_data.get('expiryKey')}"
+            if tracking_key == pallet_tracking_key:
+                line_match = line
+                break
+
+        if not line_match:
+            raise https_fn.HttpsError("not-found", "Pallet product not in batch lines")
+
+        # Validate confirmed boxes
+        source_boxes = pallet_data.get("quantity", 0)
+        confirmed_boxes = payload["confirmedBoxes"]
+        if confirmed_boxes <= 0:
+            raise https_fn.HttpsError("invalid-argument", "confirmedBoxes must be positive")
+        if confirmed_boxes > source_boxes:
+            raise https_fn.HttpsError("invalid-argument", "confirmedBoxes cannot exceed source boxes")
+
+        # Check if QR is already assigned in this batch
+        assignments_ref = root.collection("labelingBatches").document(payload["batchId"]).collection("assignments")
+        assignments_query = assignments_ref.where("sourceQr", "==", payload["qrCode"]).where("status", "==", "confirmed")
+        assignments_snapshots = read_documents(transaction, assignments_query)
+        if assignments_snapshots:
+            raise https_fn.HttpsError("already-exists", "QR already assigned")
+
+        # Create assignment
+        assignment_ref = root.collection("labelingBatches").document(payload["batchId"]).collection("assignments").document()
+        assignment_id = assignment_ref.id
+        audit_ref = root.collection("auditEvents").document()
+        now = firestore.SERVER_TIMESTAMP
+        next_version = payload["expectedVersion"] + 1
+
+        tracking_key = f"{pallet_data.get('productId')}|{pallet_data.get('lotKey')}|{pallet_data.get('expiryKey')}"
+        confirmed_boxes = payload["confirmedBoxes"]
+        source_boxes = pallet_data.get("quantity", 0)
+
+        transaction.set(assignment_ref, {
+            "assignmentId": assignment_id,
+            "organizationId": ORG_ID,
+            "warehouseId": warehouse_id,
+            "batchId": payload["batchId"],
+            "sourcePalletId": source_pallet_snap.id,
+            "sourceQr": payload["qrCode"],
+            "trackingKey": tracking_key,
+            "sourceBoxes": source_boxes,
+            "confirmedBoxes": confirmed_boxes,
+            "status": "confirmed",
+            "actorUserId": req.auth.uid,
+            "actorRole": actor["role"],
+            "correlationId": payload["batchId"],
+            "createdAt": now,
+            "updatedAt": now,
+        })
+
+        # Update batch actual totals
+        actual_totals = batch.get("actualTotals", {"assigned": 0, "returned": 0, "loss": 0, "pending": 0, "output": 0})
+        actual_totals["assigned"] = actual_totals.get("assigned", 0) + confirmed_boxes
+        transaction.update(batch_ref, {
+            "actualTotals": actual_totals,
+            "version": next_version,
+            "status": "in_progress",
+            "updatedAt": now,
+        })
+
+        result = {
+            "batchId": payload["batchId"],
+            "assignmentId": assignment_id,
+            "correlationId": payload["batchId"],
+            "version": next_version,
+            "idempotent": False,
+        }
+
+        # Create ledger event
+        ledger_ref = root.collection("labelingBatches").document(payload["batchId"]).collection("ledger").document()
+        transaction.set(ledger_ref, {
+            "organizationId": ORG_ID,
+            "warehouseId": warehouse_id,
+            "entityType": "labeling_assignment",
+            "entityId": assignment_id,
+            "action": "HANDOFF",
+            "actorUserId": req.auth.uid,
+            "actorRole": actor["role"],
+            "correlationId": payload["batchId"],
+            "idempotencyKey": payload["idempotencyKey"],
+            "quantityDelta": confirmed_boxes,
+            "occurredAt": now,
+            "schemaVersion": 1,
+        })
+        transaction.set(operation_ref, {
+            "key": payload["idempotencyKey"],
+            "kind": CONFIRM_HANDOFF_KIND,
+            "operation": "confirmHandoff",
+            "payloadDigest": _digest(payload),
+            "resourceId": payload["batchId"],
+            "result": result,
+            "actorUserId": req.auth.uid,
+            "createdAt": firestore.SERVER_TIMESTAMP,
+        })
+
+        return result, False
+
+    result, idempotent = _transaction(db.transaction())
+    return {**result, "idempotent": idempotent}
+
+
+def _return_payload(data):
+    assignment_id = data.get("assignmentId")
+    source_qr = data.get("sourceQr")
+    if not assignment_id and not source_qr:
+        raise https_fn.HttpsError("invalid-argument", "assignmentId or sourceQr is required")
+    received_boxes = _nonnegative_int(data.get("receivedBoxes"), "receivedBoxes")
+    shortage_reason = data.get("shortageReason")
+    expected_version = _version(data.get("expectedVersion"))
+    idempotency_key = _idempotency_key(data.get("idempotencyKey"))
+    return {
+        "assignmentId": _document_id(assignment_id, "assignmentId") if assignment_id else None,
+        "sourceQr": _string(source_qr, "sourceQr", 128) if source_qr else None,
+        "receivedBoxes": received_boxes,
+        "shortageReason": shortage_reason,
+        "expectedVersion": expected_version,
+        "idempotencyKey": idempotency_key,
+    }
+
+
+def _check_actor_return(req, db, warehouse_id=None):
+    actor = _actor(req, db)
+    if actor.get("role") not in REGISTER_RETURN_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Register return denied")
+    if warehouse_id is not None and (
+        warehouse_id != PILOT_WAREHOUSE_ID or not _warehouse_allowed(actor, warehouse_id)
+    ):
+        raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+    return actor
+
+
+def _operation_result_return(snapshot, kind, digest):
+    previous = snapshot.to_dict() or {}
+    if previous.get("kind") != kind or previous.get("payloadDigest") != digest:
+        raise https_fn.HttpsError("already-exists", "IDEMPOTENCY_KEY_REUSED")
+    result = previous.get("result")
+    if not isinstance(result, dict):
+        raise _error("Idempotency record is invalid")
+    return result
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def registerReturn(req: https_fn.CallableRequest):
+    """Register physical return of a source pallet from the labeler, creating a return and discrepancy if shortage."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    payload = _return_payload(_data(req))
+    db = firestore.client()
+    actor = _check_actor_return(req, db)
+    root = db.collection("organizations").document(ORG_ID)
+    operation_ref = root.collection("labelingIdempotency").document(payload["idempotencyKey"])
+    payload_digest = _digest(payload)
+
+    @firestore.transactional
+    def _transaction(transaction):
+        previous = read_document(transaction, operation_ref)
+        if previous is not None and previous.exists:
+            return _operation_result_return(previous, REGISTER_RETURN_KIND, payload_digest), True
+
+        # Find assignment by assignmentId or sourceQr - nested under batch
+        # We need to find the batch first or search across all batches
+        assignment_ref = None
+        assignment_snap = None
+        batch_id = None
+        batch_ref = None
+
+        if payload["assignmentId"]:
+            # Collection-group lookup on a DATA field.
+            #
+            # Two runtime constraints force this shape:
+            #   * the Python Admin SDK exposes collection groups on the CLIENT
+            #     (`db.collection_group`), never on a document reference;
+            #   * Firestore rejects a relative `__name__` filter on a collection
+            #     group ("__key__ filter value must be a Key"), so the lookup
+            #     filters the `assignmentId` field instead.
+            # The organization filter keeps the query scoped to this tenant.
+            assignments_query = (
+                db.collection_group("assignments")
+                .where("organizationId", "==", ORG_ID)
+                .where("assignmentId", "==", payload["assignmentId"])
+            )
+            assignments_snaps = read_documents(transaction, assignments_query)
+            if not assignments_snaps:
+                raise https_fn.HttpsError("not-found", "Assignment not found")
+            if len(assignments_snaps) > 1:
+                raise https_fn.HttpsError("invalid-argument", "Multiple assignments found")
+            assignment_snap = assignments_snaps[0]
+            assignment_ref = assignment_snap.reference
+            assignment = assignment_snap.to_dict() or {}
+            batch_id = assignment.get("batchId")
+        else:
+            # Search by sourceQr across the assignments of this organization.
+            assignments_query = (
+                db.collection_group("assignments")
+                .where("organizationId", "==", ORG_ID)
+                .where("sourceQr", "==", payload["sourceQr"])
+                .where("status", "==", "confirmed")
+            )
+            assignments_snaps = read_documents(transaction, assignments_query)
+            if not assignments_snaps:
+                raise https_fn.HttpsError("not-found", "Assignment not found")
+            if len(assignments_snaps) > 1:
+                raise https_fn.HttpsError("invalid-argument", "Multiple assignments found for QR")
+            assignment_snap = assignments_snaps[0]
+            assignment_ref = assignment_snap.reference
+            assignment = assignment_snap.to_dict() or {}
+            batch_id = assignment.get("batchId")
+
+        if assignment_snap is None or not assignment_snap.exists:
+            raise https_fn.HttpsError("not-found", "Assignment not found")
+        assignment = assignment_snap.to_dict() or {}
+
+        if not batch_id:
+            raise https_fn.HttpsError("invalid-argument", "Assignment missing batchId")
+
+        # Verify batch exists and is in in_progress
+        batch_ref = root.collection("labelingBatches").document(batch_id)
+        batch_snapshot = read_document(transaction, batch_ref)
+        if batch_snapshot is None or not batch_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Labeling batch not found")
+        batch = batch_snapshot.to_dict() or {}
+        warehouse_id = batch.get("warehouseId")
+        if (
+            batch.get("organizationId") != ORG_ID
+            or warehouse_id != PILOT_WAREHOUSE_ID
+            or not _warehouse_allowed(actor, warehouse_id)
+        ):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if batch.get("status") != "in_progress":
+            raise _error("Batch is not in progress")
+        if batch.get("version") != payload["expectedVersion"]:
+            raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")
+
+        # Check if this QR already has a return (idempotency at assignment level) - must be before validation
+        # Search returns nested under this batch
+        returns_query = batch_ref.collection("returns").where("sourceQr", "==", assignment.get("sourceQr")).where("status", "==", "completed")
+        returns_snaps = read_documents(transaction, returns_query)
+        if returns_snaps:
+            raise https_fn.HttpsError("already-exists", "Return already registered for this QR")
+
+        # Validate received boxes against assignment confirmed - returned
+        confirmed_boxes = assignment.get("confirmedBoxes", 0)
+        returned_boxes = assignment.get("returnedBoxes", 0)
+        available_boxes = confirmed_boxes - returned_boxes
+        received_boxes = payload["receivedBoxes"]
+        shortage_reason = payload["shortageReason"]
+
+        if received_boxes < 0:
+            raise https_fn.HttpsError("invalid-argument", "receivedBoxes must be non-negative")
+        if received_boxes > available_boxes:
+            raise https_fn.HttpsError("invalid-argument", "receivedBoxes cannot exceed available boxes")
+
+        shortage_boxes = available_boxes - received_boxes
+        if shortage_boxes > 0:
+            if not shortage_reason:
+                raise https_fn.HttpsError("invalid-argument", "shortageReason is required when receivedBoxes < available")
+            if shortage_reason not in VALID_SHORTAGE_REASONS:
+                raise https_fn.HttpsError("invalid-argument", "shortageReason is invalid")
+
+        # Every read must happen before the first write: Firestore rejects a
+        # transaction that reads after it has written ("Attempted read after
+        # write in a transaction").
+        tracking_key = assignment.get("trackingKey")
+        source_qr = assignment.get("sourceQr")
+        lines_ref = batch_ref.collection("lines")
+        lines_query = lines_ref.where("trackingKey", "==", tracking_key)
+        lines_snaps = read_documents(transaction, lines_query)
+
+        # Create return - nested under batch
+        return_ref = batch_ref.collection("returns").document()
+        return_id = return_ref.id
+        now = firestore.SERVER_TIMESTAMP
+
+        return_data = {
+            "returnId": return_id,
+            "organizationId": ORG_ID,
+            "warehouseId": warehouse_id,
+            "batchId": batch_id,
+            "assignmentId": assignment_snap.id,
+            "sourceQr": source_qr,
+            "trackingKey": tracking_key,
+            "receivedBoxes": received_boxes,
+            "shortageBoxes": shortage_boxes,
+            "shortageReason": shortage_reason,
+            "status": "completed",
+            "actorUserId": req.auth.uid,
+            "actorRole": actor["role"],
+            "correlationId": batch_id,
+            "createdAt": now,
+        }
+        transaction.set(return_ref, return_data)
+
+        # Create discrepancy if shortage - nested under batch
+        if shortage_boxes > 0:
+            discrepancy_ref = batch_ref.collection("discrepancies").document()
+            transaction.set(discrepancy_ref, {
+                "discrepancyId": discrepancy_ref.id,
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "batchId": batch_id,
+                "trackingKey": tracking_key,
+                "type": "shortage",
+                "boxes": shortage_boxes,
+                "reason": shortage_reason,
+                "evidenceRefs": [],
+                "reportedBy": req.auth.uid,
+                "approvedBy": None,
+                "resolution": None,
+                "status": "pending",
+                "createdAt": now,
+            })
+
+        # Update assignment returnedBoxes
+        new_returned = returned_boxes + received_boxes
+        transaction.update(assignment_ref, {
+            "returnedBoxes": new_returned,
+            "updatedAt": now,
+        })
+
+        # Update line returnedBoxes
+        for line_snap in lines_snaps:
+            line = line_snap.to_dict() or {}
+            current_returned = line.get("returnedBoxes", 0)
+            transaction.update(line_snap.reference, {
+                "returnedBoxes": current_returned + received_boxes,
+                "updatedAt": now,
+            })
+
+        # Update batch actual totals
+        actual_totals = batch.get("actualTotals", {"assigned": 0, "returned": 0, "loss": 0, "pending": 0, "output": 0})
+        actual_totals["returned"] = actual_totals.get("returned", 0) + received_boxes
+        actual_totals["pending"] = actual_totals.get("pending", 0) - received_boxes
+        if actual_totals["pending"] < 0:
+            actual_totals["pending"] = 0
+        next_version = batch.get("version", 1) + 1
+        transaction.update(batch_ref, {
+            "actualTotals": actual_totals,
+            "version": next_version,
+            "updatedAt": now,
+        })
+
+        result = {
+            "batchId": batch_id,
+            "returnId": return_id,
+            "assignmentId": assignment_snap.id,
+            "receivedBoxes": received_boxes,
+            "shortageBoxes": shortage_boxes,
+            "shortageReason": shortage_reason,
+            "correlationId": batch_id,
+            "version": next_version,
+            "idempotent": False,
+        }
+
+        # Create ledger event
+        ledger_ref = batch_ref.collection("ledger").document()
+        transaction.set(ledger_ref, {
+            "organizationId": ORG_ID,
+            "warehouseId": warehouse_id,
+            "entityType": "labeling_return",
+            "entityId": return_id,
+            "action": "RETURN",
+            "actorUserId": req.auth.uid,
+            "actorRole": actor["role"],
+            "correlationId": batch_id,
+            "idempotencyKey": payload["idempotencyKey"],
+            "quantityDelta": -received_boxes,
+            "occurredAt": now,
+            "schemaVersion": 1,
+        })
+        transaction.set(operation_ref, {
+            "key": payload["idempotencyKey"],
+            "kind": REGISTER_RETURN_KIND,
+            "operation": "registerReturn",
+            "payloadDigest": _digest(payload),
+            "resourceId": return_id,
+            "result": result,
+            "actorUserId": req.auth.uid,
+            "createdAt": firestore.SERVER_TIMESTAMP,
+        })
+
+        return result, False
+
+    result, idempotent = _transaction(db.transaction())
+    return {**result, "idempotent": idempotent}
+
+
+def _output_pallets_payload(data):
+    """Validate the createOutputPallets payload.
+
+    The client proposes the distribution of boxes; the server derives every
+    identity (warehouse, output QR, output pallet id) and the returned balance
+    that backs the pallet.
+    """
+    batch_id = _document_id(data.get("batchId"), "batchId")
+    expected_version = _version(data.get("expectedVersion"))
+    idempotency_key = _idempotency_key(data.get("idempotencyKey"))
+    outputs = data.get("outputs")
+    if not isinstance(outputs, list) or not 1 <= len(outputs) <= MAX_OUTPUT_PALLETS:
+        raise https_fn.HttpsError("invalid-argument", "outputs is invalid")
+
+    normalized_outputs = []
+    total_allocations = 0
+    for output in outputs:
+        if not isinstance(output, dict):
+            raise https_fn.HttpsError("invalid-argument", "output is invalid")
+        tracking_key = _string(output.get("trackingKey"), "trackingKey", 512)
+        boxes = _positive_int(output.get("boxes"), "boxes")
+        allocations = output.get("sourceAllocation")
+        if not isinstance(allocations, list) or not 1 <= len(allocations) <= MAX_SOURCE_ALLOCATIONS:
+            raise https_fn.HttpsError("invalid-argument", "sourceAllocation is invalid")
+        total_allocations += len(allocations)
+        if total_allocations > MAX_TOTAL_SOURCE_ALLOCATIONS:
+            raise https_fn.HttpsError("invalid-argument", "sourceAllocation exceeds the allowed total")
+
+        seen_ref_ids = set()
+        normalized_allocations = []
+        allocated_boxes = 0
+        for allocation in allocations:
+            if not isinstance(allocation, dict):
+                raise https_fn.HttpsError("invalid-argument", "sourceAllocation entry is invalid")
+            # Only a return carries a returned balance. An assignment source was
+            # delivered to the labeler but has not produced any returned box yet.
+            if allocation.get("type") != "return":
+                raise https_fn.HttpsError("invalid-argument", "sourceAllocation type must be return")
+            ref_id = _document_id(allocation.get("refId"), "refId")
+            if ref_id in seen_ref_ids:
+                raise https_fn.HttpsError(
+                    "invalid-argument",
+                    "sourceAllocation refId must be unique within an output",
+                )
+            seen_ref_ids.add(ref_id)
+            allocation_boxes = _positive_int(allocation.get("boxes"), "sourceAllocation boxes")
+            allocated_boxes += allocation_boxes
+            normalized_allocations.append({
+                "type": "return",
+                "refId": ref_id,
+                "boxes": allocation_boxes,
+            })
+        if allocated_boxes != boxes:
+            raise https_fn.HttpsError(
+                "invalid-argument",
+                "sourceAllocation boxes must sum to output boxes",
+            )
+        normalized_outputs.append({
+            "trackingKey": tracking_key,
+            "boxes": boxes,
+            "sourceAllocation": normalized_allocations,
+        })
+
+    return {
+        "batchId": batch_id,
+        "expectedVersion": expected_version,
+        "idempotencyKey": idempotency_key,
+        "outputs": normalized_outputs,
+    }
+
+
+def _check_actor_output_pallets(req, db):
+    actor = _actor(req, db)
+    if actor.get("role") not in CREATE_OUTPUT_PALLETS_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Create output pallets denied")
+    return actor
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def createOutputPallets(req: https_fn.CallableRequest):
+    """Create worked output pallets from returned boxes, atomically."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    payload = _output_pallets_payload(_data(req))
+    db = firestore.client()
+    actor = _check_actor_output_pallets(req, db)
+    root = db.collection("organizations").document(ORG_ID)
+    batch_ref = root.collection("labelingBatches").document(payload["batchId"])
+    operation_ref = root.collection("labelingIdempotency").document(payload["idempotencyKey"])
+    payload_digest = _digest(payload)
+
+    # The atomic budgets are bounded by the payload caps: one receipt, one
+    # batch, one output-pallet query, one line and one projection per tracking
+    # key, one return per source and one assignment query per generated QR.
+    tracking_key_count = len({output["trackingKey"] for output in payload["outputs"]})
+    source_count = len({
+        allocation["refId"]
+        for output in payload["outputs"]
+        for allocation in output["sourceAllocation"]
+    })
+    estimated_reads = 3 + (2 * tracking_key_count) + source_count + len(payload["outputs"])
+    if estimated_reads > MAX_TRANSACTION_READS:
+        raise https_fn.HttpsError(
+            "resource-exhausted",
+            "Output pallet operation exceeds the atomic read limit",
+        )
+    estimated_writes = (2 * len(payload["outputs"])) + source_count + (2 * tracking_key_count) + 2
+    if estimated_writes > MAX_TRANSACTION_WRITES:
+        raise https_fn.HttpsError(
+            "resource-exhausted",
+            "Output pallet operation exceeds the atomic write limit",
+        )
+
+    @firestore.transactional
+    def _transaction(transaction):
+        # The idempotency receipt is the FIRST read of the transaction, so a
+        # replay never re-reads mutable state and never writes.
+        previous = read_document(transaction, operation_ref)
+        if previous is not None and previous.exists:
+            return _operation_result_for(previous, CREATE_OUTPUT_PALLETS_KIND, payload_digest), True
+
+        batch_snapshot = read_document(transaction, batch_ref)
+        if batch_snapshot is None or not batch_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Labeling batch not found")
+        batch = batch_snapshot.to_dict() or {}
+        warehouse_id = batch.get("warehouseId")
+        if (
+            batch.get("organizationId") != ORG_ID
+            or warehouse_id != PILOT_WAREHOUSE_ID
+            or not _warehouse_allowed(actor, warehouse_id)
+        ):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if batch.get("status") != "in_progress":
+            raise _error("Batch is not in progress")
+        if batch.get("version") != payload["expectedVersion"]:
+            raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")
+
+        outputs = payload["outputs"]
+        tracking_keys = []
+        for output in outputs:
+            if output["trackingKey"] not in tracking_keys:
+                tracking_keys.append(output["trackingKey"])
+
+        # ------------------------------------------------------------------
+        # READ PHASE: every read happens before the first write.
+        # ------------------------------------------------------------------
+        existing_output_pallets = read_documents(
+            transaction,
+            batch_ref.collection("outputPallets").where("batchId", "==", payload["batchId"]),
+        )
+        existing_output_qrs = {
+            (snapshot.to_dict() or {}).get("outputQr") for snapshot in existing_output_pallets
+        }
+
+        lines = {}
+        for tracking_key in tracking_keys:
+            line_snaps = read_documents(
+                transaction,
+                batch_ref.collection("lines").where("trackingKey", "==", tracking_key),
+            )
+            if not line_snaps:
+                raise https_fn.HttpsError("not-found", "Labeling line not found")
+            lines[tracking_key] = line_snaps[0]
+
+        sources = {}
+        for output in outputs:
+            for allocation in output["sourceAllocation"]:
+                ref_id = allocation["refId"]
+                if ref_id in sources:
+                    continue
+                return_snapshot = read_document(
+                    transaction, batch_ref.collection("returns").document(ref_id)
+                )
+                if return_snapshot is None or not return_snapshot.exists:
+                    raise https_fn.HttpsError("not-found", "Source return not found")
+                return_data = return_snapshot.to_dict() or {}
+                if return_data.get("batchId") != payload["batchId"]:
+                    raise https_fn.HttpsError(
+                        "invalid-argument",
+                        "Source return does not belong to the batch",
+                    )
+                worked_before = return_data.get("workedBoxes", 0)
+                sources[ref_id] = {
+                    "snapshot": return_snapshot,
+                    "data": return_data,
+                    "workedBefore": worked_before,
+                    "available": return_data.get("receivedBoxes", 0) - worked_before,
+                    "allocated": 0,
+                }
+
+        requested_by_tracking_key = {tracking_key: 0 for tracking_key in tracking_keys}
+        for output in outputs:
+            for allocation in output["sourceAllocation"]:
+                source = sources[allocation["refId"]]
+                if source["data"].get("trackingKey") != output["trackingKey"]:
+                    raise https_fn.HttpsError(
+                        "invalid-argument",
+                        "Source return trackingKey does not match the output",
+                    )
+                source["allocated"] += allocation["boxes"]
+                requested_by_tracking_key[output["trackingKey"]] += allocation["boxes"]
+
+        # The source must hold a returned balance and must not be over-drawn.
+        for source in sources.values():
+            if source["available"] <= 0:
+                raise https_fn.HttpsError(
+                    "failed-precondition",
+                    "Source return has no returned balance",
+                )
+            if source["allocated"] > source["available"]:
+                raise https_fn.HttpsError(
+                    "invalid-argument",
+                    "Source return returned balance exceeded",
+                )
+
+        # Conservation per trackingKey: the line must hold enough returned and
+        # not-yet-output boxes for the requested distribution.
+        for tracking_key in tracking_keys:
+            line = lines[tracking_key].to_dict() or {}
+            available = line.get("returnedBoxes", 0) - line.get("outputBoxes", 0)
+            if requested_by_tracking_key[tracking_key] > available:
+                raise https_fn.HttpsError(
+                    "invalid-argument",
+                    "Conservation violated for trackingKey",
+                )
+
+        # The QR is server-derived from the current pallet count, but it still
+        # has to be free inside the batch and across the organization source QRs.
+        planned = []
+        sequence_base = len(existing_output_pallets)
+        for index, output in enumerate(outputs):
+            sequence = sequence_base + 1 + index
+            output_qr = f"TQR-{payload['batchId']}-{sequence:03d}"
+            if output_qr in existing_output_qrs:
+                raise https_fn.HttpsError("already-exists", "Output QR already exists")
+            assignments_query = (
+                db.collection_group("assignments")
+                .where("organizationId", "==", ORG_ID)
+                .where("sourceQr", "==", output_qr)
+            )
+            if read_documents(transaction, assignments_query):
+                raise https_fn.HttpsError("already-exists", "Output QR already exists")
+            planned.append((output, output_qr))
+
+        projections = {}
+        for tracking_key in tracking_keys:
+            # The batch-nested `projections` collection follows firestore.rules
+            # (rules:746-751); the flat SDD `labelingProjections` collection is
+            # intentionally not used yet because client reads are not authorized.
+            projection_id = f"{warehouse_id}_{tracking_key.replace('|', PROJECTION_ID_SEPARATOR)}"
+            projection_snapshot = read_document(
+                transaction, batch_ref.collection("projections").document(projection_id)
+            )
+            projection = {}
+            if projection_snapshot is not None and projection_snapshot.exists:
+                projection = projection_snapshot.to_dict() or {}
+            projections[tracking_key] = {
+                "id": projection_id,
+                "workedBoxes": projection.get("workedBoxes", 0),
+            }
+
+        # ------------------------------------------------------------------
+        # WRITE PHASE: pallets, returns, lines, ledger, projections, batch,
+        # idempotency receipt.
+        # ------------------------------------------------------------------
+        now = firestore.SERVER_TIMESTAMP
+        next_version = payload["expectedVersion"] + 1
+        total_boxes = sum(output["boxes"] for output in outputs)
+        output_pallets_collection = batch_ref.collection("outputPallets")
+        pallet_refs = []
+        for output, output_qr in planned:
+            pallet_ref = output_pallets_collection.document()
+            pallet_refs.append(pallet_ref)
+            transaction.set(pallet_ref, {
+                "outputPalletId": pallet_ref.id,
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "batchId": payload["batchId"],
+                "outputQr": output_qr,
+                "trackingKey": output["trackingKey"],
+                "boxes": output["boxes"],
+                "sourceAllocation": [
+                    {
+                        "type": "return",
+                        "refId": allocation["refId"],
+                        "boxes": allocation["boxes"],
+                        "trackingKey": output["trackingKey"],
+                    }
+                    for allocation in output["sourceAllocation"]
+                ],
+                "status": "created",
+                "actorUserId": req.auth.uid,
+                "actorRole": actor["role"],
+                "correlationId": payload["batchId"],
+                "idempotencyKey": payload["idempotencyKey"],
+                "createdAt": now,
+                "updatedAt": now,
+            })
+
+        for source in sources.values():
+            transaction.update(source["snapshot"].reference, {
+                "workedBoxes": source["workedBefore"] + source["allocated"],
+                "updatedAt": now,
+            })
+
+        for tracking_key in tracking_keys:
+            line_snapshot = lines[tracking_key]
+            line = line_snapshot.to_dict() or {}
+            transaction.update(line_snapshot.reference, {
+                "outputBoxes": line.get("outputBoxes", 0) + requested_by_tracking_key[tracking_key],
+                "updatedAt": now,
+            })
+
+        ledger_collection = batch_ref.collection("ledger")
+        ledger_cursor_by_tracking_key = {}
+        for (output, output_qr), pallet_ref in zip(planned, pallet_refs):
+            ledger_ref = ledger_collection.document()
+            transaction.set(ledger_ref, {
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "entityType": "labeling_output_pallet",
+                "entityId": pallet_ref.id,
+                "action": "OUTPUT_PALLET",
+                "trackingKey": output["trackingKey"],
+                "actorUserId": req.auth.uid,
+                "actorRole": actor["role"],
+                "correlationId": payload["batchId"],
+                "idempotencyKey": payload["idempotencyKey"],
+                "quantityDelta": -output["boxes"],
+                "occurredAt": now,
+                "schemaVersion": 1,
+            })
+            # The projection cursor points at the LAST ledger event of the key.
+            ledger_cursor_by_tracking_key[output["trackingKey"]] = ledger_ref.id
+
+        for tracking_key in tracking_keys:
+            projection = projections[tracking_key]
+            line = lines[tracking_key].to_dict() or {}
+            received_boxes = line.get("returnedBoxes", 0)
+            in_labeling_boxes = max(
+                0,
+                line.get("assignedBoxes", 0) - received_boxes - line.get("approvedLossBoxes", 0),
+            )
+            transaction.set(batch_ref.collection("projections").document(projection["id"]), {
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "batchId": payload["batchId"],
+                "trackingKey": tracking_key,
+                "projectionId": projection["id"],
+                "receivedBoxes": received_boxes,
+                "inLabelingBoxes": in_labeling_boxes,
+                "workedBoxes": projection["workedBoxes"] + requested_by_tracking_key[tracking_key],
+                "ledgerCursor": ledger_cursor_by_tracking_key.get(tracking_key),
+                "updatedAt": now,
+            })
+
+        actual_totals = dict(batch.get("actualTotals") or {})
+        actual_totals["output"] = actual_totals.get("output", 0) + total_boxes
+        transaction.update(batch_ref, {
+            "actualTotals": actual_totals,
+            "version": next_version,
+            "updatedAt": now,
+        })
+
+        result = {
+            "batchId": payload["batchId"],
+            "correlationId": payload["batchId"],
+            "version": next_version,
+            "outputPallets": [
+                {
+                    "outputPalletId": pallet_ref.id,
+                    "outputQr": output_qr,
+                    "trackingKey": output["trackingKey"],
+                    "boxes": output["boxes"],
+                    "status": "created",
+                    "sourceAllocation": [
+                        {
+                            "type": "return",
+                            "refId": allocation["refId"],
+                            "boxes": allocation["boxes"],
+                            "trackingKey": output["trackingKey"],
+                        }
+                        for allocation in output["sourceAllocation"]
+                    ],
+                }
+                for (output, output_qr), pallet_ref in zip(planned, pallet_refs)
+            ],
+            "idempotent": False,
+        }
+
+        transaction.set(operation_ref, {
+            "key": payload["idempotencyKey"],
+            "kind": CREATE_OUTPUT_PALLETS_KIND,
+            "operation": "createOutputPallets",
+            "payloadDigest": payload_digest,
+            "resourceId": payload["batchId"],
+            "result": result,
+            "actorUserId": req.auth.uid,
+            "createdAt": firestore.SERVER_TIMESTAMP,
+        })
+
         return result, False
 
     result, idempotent = _transaction(db.transaction())

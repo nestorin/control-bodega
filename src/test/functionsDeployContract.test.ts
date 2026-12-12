@@ -33,6 +33,11 @@ describe("Cloud Functions deployment contract", () => {
       "mutate_reception",
       "addBatchLine",
       "createBatch",
+      "planLabelingBatch",
+      "scanSourcePallet",
+      "confirmHandoff",
+      "registerReturn",
+      "createOutputPallets",
       "transition_pallet_lifecycle",
     ]);
   });

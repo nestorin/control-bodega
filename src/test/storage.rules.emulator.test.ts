@@ -14,8 +14,10 @@ const orgId = "org_exepa_001";
 const warehouseId = "wh_tehuacan_1";
 const receptionId = "storage-reception";
 const shipmentId = "storage-shipment";
+const labelingBatchId = "storage-labeling-batch";
 const evidencePath = `organizations/${orgId}/warehouses/${warehouseId}/receptions/${receptionId}/evidence/trailer.jpg`;
 const shipmentEvidencePath = `organizations/${orgId}/warehouses/${warehouseId}/shipments/${shipmentId}/evidence/invoice.jpg`;
+const labelingEvidencePath = `organizations/${orgId}/warehouses/${warehouseId}/labeling/${labelingBatchId}/evidence/product.jpg`;
 const legacyPreviewPath = `receptions/${receptionId}/invoice-preview.jpeg`;
 
 let testEnv: RulesTestEnvironment;
@@ -57,6 +59,12 @@ beforeAll(async () => {
       organizationId: orgId,
       warehouseId,
       status: "IN_PROGRESS",
+    });
+    await setDoc(doc(db, `organizations/${orgId}/labelingBatches/${labelingBatchId}`), {
+      organizationId: orgId,
+      warehouseId,
+      status: "planned",
+      version: 2,
     });
   });
 });
@@ -312,5 +320,52 @@ describe("Storage security rules (emulator)", () => {
       }),
     );
     await assertFails(deleteObject(ref(adminStorage, legacyPreviewPath)));
+  });
+
+  it("scopes labeling evidence to the parent batch warehouse", async () => {
+    const operator = testEnv.authenticatedContext("warehouse-user").storage();
+    const otherWarehouse = testEnv.authenticatedContext("other-warehouse-user").storage();
+
+    await assertSucceeds(
+      uploadBytes(ref(operator, labelingEvidencePath), new Uint8Array([1]), {
+        contentType: "image/jpeg",
+      }),
+    );
+    await assertSucceeds(getBytes(ref(operator, labelingEvidencePath)));
+    await assertFails(getBytes(ref(otherWarehouse, labelingEvidencePath)));
+    await assertFails(
+      uploadBytes(
+        ref(otherWarehouse, labelingEvidencePath.replace(warehouseId, "wh_tehuacan_2")),
+        new Uint8Array([1]),
+        { contentType: "image/jpeg" },
+      ),
+    );
+    await assertFails(
+      uploadBytes(
+        ref(operator, labelingEvidencePath.replace(labelingBatchId, "missing-batch")),
+        new Uint8Array([1]),
+        { contentType: "image/jpeg" },
+      ),
+    );
+  });
+
+  it("rejects invalid labeling evidence and restricts deletion to scoped admins", async () => {
+    const operator = testEnv.authenticatedContext("warehouse-user").storage();
+    const admin = testEnv.authenticatedContext("admin-user").storage();
+
+    await assertFails(
+      uploadBytes(
+        ref(operator, labelingEvidencePath.replace("product.jpg", "arbitrary.jpg")),
+        new Uint8Array([1]),
+        { contentType: "image/jpeg" },
+      ),
+    );
+    await assertFails(
+      uploadBytes(ref(operator, labelingEvidencePath), new Uint8Array([1]), {
+        contentType: "application/pdf",
+      }),
+    );
+    await assertFails(deleteObject(ref(operator, labelingEvidencePath)));
+    await assertSucceeds(deleteObject(ref(admin, labelingEvidencePath)));
   });
 });

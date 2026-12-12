@@ -6,7 +6,7 @@
 **Estado:** Controlado  
 **Última revisión:** `AAAA-MM-DD`  
 **Responsable:** `equipo/persona`  
-**Bodega piloto autorizada:** `PILOTO_001` — reemplazar únicamente con el ID confirmado antes de ejecutar.
+**Bodega piloto autorizada:** `piloto-1` — confirmado por humano (2026-12-04).
 
 ---
 
@@ -17,7 +17,7 @@ La integración solo se considera terminada cuando:
 1. El módulo aparece únicamente para la bodega piloto autorizada.
 2. Las cinco rutas cargan con autenticación, autorización y App Check válidos.
 3. El flujo completo respeta la máquina de estados: borrador → validado → preparado → entregado → en retorno → en conciliación → cerrado.
-4. Las 10 callables responden `2xx` desde una sesión autenticada y con App Check válido.
+4. Las cinco callables implementadas del corte piloto responden `2xx` desde una sesión autenticada y con App Check válido; las operaciones restantes quedan explícitamente fuera de este corte.
 5. La evidencia de esta guía está completa y asociada a una revisión desplegada.
 
 Si falta cualquiera de estos puntos, el estado correcto es **NO APROBADO**.
@@ -116,29 +116,58 @@ Las rutas y el sidebar deben usar el mismo guard del flag:
 
 El acceso directo a una ruta debe rechazar usuarios no autorizados; ocultar el enlace del sidebar no es una medida de seguridad.
 
-### Máquina de estados del lote
+### Máquina de estados del lote — Contrato canónico 1:1 (Guía ↔ Backend ↔ SDD)
 
 El lote es la unidad principal del proceso. Las pantallas ejecutan transiciones; no inventan estados propios.
 
-| Estado            | Significado                                     | Siguiente estado permitido |
-| ----------------- | ----------------------------------------------- | -------------------------- |
-| `BORRADOR`        | Lote creado, todavía editable                   | `VALIDADO`                 |
-| `VALIDADO`        | CSV, productos y cantidades verificados         | `PREPARADO`                |
-| `PREPARADO`       | Productos asignados a una o más tarimas         | `ENTREGADO`                |
-| `ENTREGADO`       | Entrega registrada y comprobante generado       | `EN_RETORNO`               |
-| `EN_RETORNO`      | Se está registrando el retorno total o parcial  | `EN_CONCILIACION`          |
-| `EN_CONCILIACION` | Se comparan cantidades y diferencias            | `CERRADO`                  |
-| `CERRADO`         | Operación finalizada y bloqueada contra cambios | Ninguno                    |
+**Estados canónicos (1:1 Guía ↔ Backend ↔ SDD):**
 
-Reglas de transición:
+| #   | Guía (español)          | Backend / SDD (código)              | Tipo       | Significado                                                     |
+| --- | ----------------------- | ----------------------------------- | ---------- | --------------------------------------------------------------- |
+| 1   | `BORRADOR`              | `draft`                             | base       | Lote creado, editable, sin movimientos                          |
+| 2   | `VALIDADO`              | `planned`                           | base       | CSV, productos y cantidades verificados; listo para entrega     |
+| 3   | `PREPARADO`             | `in_progress` (sin entregas)        | base       | Productos asignados a tarimas; sin entregas confirmadas         |
+| 4   | `ENTREGADO`             | `in_progress` + `deliveryCount > 0` | sub-estado | Al menos una entrega confirmada; hay tarimas en etiquetadora    |
+| 5   | `EN_RETORNO`            | `in_progress` + `returnCount > 0`   | sub-estado | Hay retornos pendientes de conciliar                            |
+| 6   | `EN_CONCILIACION`       | `reconciling`                       | base       | Todas las entregas tienen retorno/baja pendiente de resolver    |
+| 7   | `CERRADO_CONCILIADO`    | `closed_reconciled`                 | terminal   | Diferencia cero; salidas publicadas como `worked/labeled`       |
+| 8   | `CERRADO_DISCREPANCIA`  | `closed_with_discrepancy`           | terminal   | Diferencia aprobada/documentada; saldo resuelto                 |
+| 9   | `CANCELADO`             | `cancelled`                         | terminal   | Sin movimientos efectivos                                       |
+| 10  | `CANCELADO_CON_REVERSO` | `cancelled_with_reversal`           | terminal   | Movimientos revertidos por eventos compensatorios (no borrados) |
 
-- `BORRADOR → VALIDADO`: requiere CSV válido, productos existentes, cantidades positivas y ausencia de duplicados no permitidos.
-- `VALIDADO → PREPARADO`: requiere asignación completa a tarimas identificadas.
-- `PREPARADO → ENTREGADO`: requiere usuario responsable, fecha, destinatario y confirmación de entrega.
-- `ENTREGADO → EN_RETORNO`: se habilita cuando comienza la recepción de la tarima.
-- `EN_RETORNO → EN_CONCILIACION`: requiere registrar todo lo recibido, incluidos faltantes, sobrantes o dañados.
-- `EN_CONCILIACION → CERRADO`: solo se permite con diferencia cero o con una diferencia justificada y aprobada por el rol correspondiente.
-- `CERRADO` es inmutable. Una corrección posterior debe abrir un proceso nuevo, no editar silenciosamente el lote cerrado.
+**Nota:** Los estados 4 y 5 (`ENTREGADO`, `EN_RETORNO`) son **sub-estados computados** dentro de `in_progress` (backend/SDD). La Guía los expone como estados propios para UI/transiciones; el backend/SDD los derivan de contadores (`deliveryCount`, `returnCount`) sobre `in_progress`. Esto resuelve la discrepancia 7 vs 8: la Guía expone 7 estados visibles; el SDD/Backend tienen 8 estados de persistencia + 2 sub-estados computados = 10 estados efectivos para UI/tests.
+
+**Estados de inventario (separados, SDD §9):**
+
+- `received`: existencia disponible antes de asignación
+- `in_labeling`: cajas confirmadas en asignación, no retornadas
+- `worked/labeled`: cajas publicadas solo al cerrar conciliación válida
+
+Reglas de transición (canónicas, 1:1):
+
+| Origen → Destino                            | Permitida | Condición / Comentario                                                 |
+| ------------------------------------------- | --------- | ---------------------------------------------------------------------- |
+| `BORRADO` → `VALIDADO`                      | ✅        | CSV válido, productos existentes, cantidades positivas, sin duplicados |
+| `VALIDADO` → `PREPARADO`                    | ✅        | Asignación completa a tarimas identificadas                            |
+| `PREPARADO` → `ENTREGADO`                   | ✅        | Usuario responsable, fecha, destinatario, confirmación de entrega      |
+| `PREPARADO` → `VALIDADO`                    | ✅        | Revertir plan (sin entregas)                                           |
+| `ENTREGADO` → `EN_RETORNO`                  | ✅        | Primer retorno registrado                                              |
+| `ENTREGADO` → `EN_CONCILIACION`             | ✅        | Si todo retornado (sin parciales)                                      |
+| `EN_RETORNO` → `EN_CONCILIACION`            | ✅        | Todo retornado (total o con faltantes documentados)                    |
+| `EN_CONCILIACION` → `CERRADO_CONCILIADO`    | ✅        | Diferencia = 0                                                         |
+| `EN_CONCILIACION` → `CERRADO_DISCREPANCIA`  | ✅        | Diferencia aprobada/documentada; saldo resuelto                        |
+| `CUALQUIER_NO_TERMINAL` → `CANCELADO`       | ✅        | Sin movimientos efectivos                                              |
+| `CON_MOVIMIENTOS` → `CANCELADO_CON_REVERSO` | ✅        | Con reverso por eventos compensatorios                                 |
+| `TERMINAL` → _cualquiera_                   | ❌        | Inmutable; corrección = nuevo proceso                                  |
+
+Reglas de excepción (actualizadas):
+
+- Un retorno parcial permanece en `EN_RETORNO` hasta completar o declarar diferencia formal.
+- Producto dañado/faltante/sobrante → incidencia registrada (nunca ajuste manual de cantidades).
+- CSV inválido → no crea lote operativo.
+- Reintento misma operación → no duplica lote/entrega/retorno/PDF (idempotencia por `idempotencyKey`).
+- Diferencias pendientes bloquean cierre; requieren responsable y acción documentada.
+- `CERRADO_*` y `CANCELADO*` son inmutables; corrección = nuevo proceso (nuevo lote).
 
 ### Reglas de excepción
 
@@ -200,33 +229,75 @@ Validar desde la aplicación autenticada, no solo con una solicitud manual:
 
 ```text
 createBatch
-deliverPallet
-receiveReturn
-reconcileClose
-importCSV
-getInventory
-getBatches
-getPallets
-generatePDF
-getProductAutocomplete
+addBatchLine
+planLabelingBatch
+scanSourcePallet
+confirmHandoff
+registerReturn
 ```
 
 Para cada callable registrar:
 
-| Callable                 | Resultado HTTP | Auth | App Check | Payload seguro | Evidencia |
-| ------------------------ | -------------: | ---- | --------- | -------------- | --------- |
-| `createBatch`            |                |      |           |                |           |
-| `deliverPallet`          |                |      |           |                |           |
-| `receiveReturn`          |                |      |           |                |           |
-| `reconcileClose`         |                |      |           |                |           |
-| `importCSV`              |                |      |           |                |           |
-| `getInventory`           |                |      |           |                |           |
-| `getBatches`             |                |      |           |                |           |
-| `getPallets`             |                |      |           |                |           |
-| `generatePDF`            |                |      |           |                |           |
-| `getProductAutocomplete` |                |      |           |                |           |
+| Callable              | Resultado HTTP | Auth | App Check | Payload seguro                                                                                                                  | Evidencia                                                                                                           |
+| --------------------- | -------------: | ---- | --------- | ------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `createBatch`         |                |      |           |                                                                                                                                 |                                                                                                                     |
+| `addBatchLine`        |                |      |           |                                                                                                                                 |                                                                                                                     |
+| `planLabelingBatch`   |                |      |           |                                                                                                                                 |                                                                                                                     |
+| `scanSourcePallet`    |                |      |           |                                                                                                                                 |                                                                                                                     |
+| `confirmHandoff`      |                |      |           |                                                                                                                                 |                                                                                                                     |
+| `registerReturn`      |          `200` | ✅   | ✅        | `assignmentId` \| `sourceQr`, `receivedBoxes`, `shortageReason`, `expectedVersion`, `idempotencyKey`                            | `pnpm run test:integration:labeling` → 8/8 (Functions + Firestore + Auth emulators, `demo-exepa-dev`)               |
+| `createOutputPallets` |          `200` | ✅   | ✅        | `batchId`, `expectedVersion`, `idempotencyKey`, `outputs[]` (`trackingKey`, `boxes`, `sourceAllocation[]` con `type: "return"`) | `pnpm run test:integration:labeling` → 18/18 (Functions + Firestore + Auth + App Check emulators, `demo-exepa-dev`) |
 
 No registrar tokens, cookies, secretos ni payloads que contengan datos personales.
+
+### 7.1 Evidencia de `registerReturn` contra emuladores reales (CORTE 3)
+
+> ⚠️ **CORTE 3 NO APROBADO.** Esta evidencia cubre `registerReturn` (8/8 casos).
+> La evidencia de `createOutputPallets` está en §7.2. El corte permanece **NO
+> APROBADO** hasta que el responsable lo apruebe explícitamente (ver
+> `docs/labeling/PHASE_1_PLAN.md`).
+
+| Aspecto       | Evidencia reproducible                                                                                                                                                                                                         |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Pipeline      | `pnpm run test:integration:labeling` (Auth + Firestore + Storage + Functions, `demo-exepa-dev`, script `scripts/labeling-integration-emulator.mjs`)                                                                            |
+| Autenticación | Cuenta real creada en el Auth Emulator; ID token emitido por el emulador y verificado por `firebase-admin` en modo emulado (`req.auth` nunca anónimo)                                                                          |
+| App Check     | Token RS256 verificado por `firebase-admin` contra el JWKS local del lab de atestación (`scripts/labeling-appcheck-lab.mjs`); `enforce_app_check=True` se mantiene sin relajar                                                 |
+| Aislamiento   | Cada caso borra y resiembra la organización (`recursiveDelete`), lote/línea/asignación con `version: 1`; sin fuga de estado entre casos                                                                                        |
+| Cobertura     | Lookup por `assignmentId` y por `sourceQr`; escrituras anidadas (`returns`, `discrepancies`, `ledger`); actualización de asignación/línea/lote; idempotencia; `VERSION_CONFLICT`; aislamiento cross-warehouse; duplicado de QR |
+
+**Decisión de portabilidad (2026-12-08):** la resolución de la asignación usa
+`db.collection_group("assignments")` con filtros de campo de datos
+(`organizationId` + `assignmentId` / `sourceQr` + `status`). No se usa `__name__`
+con ruta relativa: Firestore responde `400 __key__ filter value must be a Key`, y
+el SDK de Python expone los collection groups en el cliente, nunca en un
+`DocumentReference`.
+
+**Requisitos del entorno para reproducir la evidencia:** el proceso necesita poder
+abrir listeners TCP en loopback (el lab de atestación y los emuladores 4400,
+8082, 9100, 9199 y 5001). Diagnóstico previo:
+`node scripts/labeling-bind-diagnose.mjs` → exit `0` si todo está permitido, exit `1`
+con el detalle del bloqueo. Si el entorno deniega `bind()`, la suite de integración
+no puede ejecutarse en absoluto (tampoco los emuladores); el detalle está en
+`docs/labeling/phase-0-contract.md` §0.3.
+
+### 7.2 Evidencia de `createOutputPallets` contra emuladores reales (CORTE 3)
+
+> ⚠️ **CORTE 3 NO APROBADO.** La implementación y la evidencia de este callable están
+> completas; la aprobación formal del corte es una decisión del responsable.
+
+| Aspecto                           | Evidencia reproducible                                                                                                                                                                                                                                                                                                                                                          |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Pipeline                          | `pnpm run test:integration:labeling` (Auth + lab de atestación App Check + Firestore + Storage + Functions, `demo-exepa-dev`, script `scripts/labeling-integration-emulator.mjs`)                                                                                                                                                                                               |
+| Comando oficial de pruebas Python | `pnpm test:functions` → `scripts/functions-pytest.sh`: aprovisiona `functions/venv` desde `functions/requirements.txt` (fuente de verdad del pin), **revalida `google-cloud-firestore` con `importlib.metadata` en cada ejecución** y falla si deriva del pin. Es el mismo runner que usa el CI. El `python3` global de la máquina queda bloqueado por PEP 668 y no se modifica |
+| Identidad server-authoritative    | El cliente propone solo la distribución de cajas; el servidor deriva `organizationId`, `warehouseId`, `outputPalletId` y `outputQr` (`TQR-{batchId}-{seq:03d}`)                                                                                                                                                                                                                 |
+| Unicidad de QR                    | Verificación **dentro de la transacción** contra los `outputPallets` del lote y contra el `sourceQr` de las asignaciones de la organización; colisión → `already-exists` / `Output QR already exists` con **cero escrituras** (fail-closed, sin saltar la secuencia)                                                                                                            |
+| Atomicidad                        | Una sola transacción con **todas las lecturas antes de la primera escritura**; un output válido seguido de uno inválido no deja estado parcial (0 tarimas, 0 eventos de ledger, proyección inexistente, `version` y `actualTotals.output` intactos)                                                                                                                             |
+| Conservación                      | Tres niveles por `trackingKey`: `sum(sourceAllocation[].boxes) == output.boxes`; saldo del retorno (`receivedBoxes - workedBoxes`); `line.outputBoxes + nuevo <= line.returnedBoxes`                                                                                                                                                                                            |
+| Fuentes de origen                 | Solo `returns` con saldo retornado; `type: "assignment"` rechazado (`invalid-argument` / `sourceAllocation type must be return`); retorno de otro lote o con otro `trackingKey` rechazado                                                                                                                                                                                       |
+| Idempotencia y concurrencia       | Replay con la misma `idempotencyKey` sin escrituras nuevas (`idempotent: true`); reutilización con payload distinto → `already-exists` / `IDEMPOTENCY_KEY_REUSED`; `expectedVersion` obsoleto → `aborted` / `VERSION_CONFLICT`                                                                                                                                                  |
+| Aislamiento y autorización        | Membership no `ACTIVE` → `failed-precondition`; rol fuera del set autorizado → `permission-denied`; lote de otra bodega → `permission-denied`; `enforce_app_check=True` intacto, sin relajar reglas                                                                                                                                                                             |
+| Cobertura                         | 18 casos contra emulador real: publicación, división (split) y fusión (merge), replay, key reutilizada, `VERSION_CONFLICT`, membership inválida, lote de otra bodega, fallo parcial sin escrituras, QR duplicado (2 vectores), retorno de otro lote, `trackingKey` distinto, conservación y fuentes inválidas                                                                   |
+| Cobertura unitaria                | `python3 -m pytest functions/test_labeling.py` → 82/82 (47 de `registerReturn` + 35 de `createOutputPallets`)                                                                                                                                                                                                                                                                   |
 
 ## 8. Criterios de aceptación
 
@@ -292,10 +363,13 @@ Esta guía es inmutable dentro de una ejecución. Para cambiarla:
 
 ### Registro de versiones
 
-| Versión | Fecha        | Cambio                                                                     | Responsable      | Aprobación  |
-| ------- | ------------ | -------------------------------------------------------------------------- | ---------------- | ----------- |
-| 1.0     | `AAAA-MM-DD` | Reescritura normativa y checklist E2E                                      | `equipo/persona` | `pendiente` |
-| 1.1     | `AAAA-MM-DD` | Incorporación de máquina de estados, excepciones, auditoría e idempotencia | `equipo/persona` | `pendiente` |
+| Versión | Fecha        | Cambio                                                                                                                                                                                                                                      | Responsable      | Aprobación  |
+| ------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------- |
+| 1.0     | `AAAA-MM-DD` | Reescritura normativa y checklist E2E                                                                                                                                                                                                       | `equipo/persona` | `pendiente` |
+| 1.1     | `AAAA-MM-DD` | Incorporación de máquina de estados, excepciones, auditoría e idempotencia                                                                                                                                                                  | `equipo/persona` | `pendiente` |
+| 1.2     | `2026-12-08` | Evidencia real de `registerReturn` contra emuladores (CORTE 3) y decisión de portabilidad del lookup por collection group                                                                                                                   | `equipo/persona` | `pendiente` |
+| 1.3     | `2026-12-09` | Bloqueo de entorno/dependencia del SDK de Firestore documentado con reproducción; CORTE 3 explícitamente NO aprobado hasta `createOutputPallets`                                                                                            | `equipo/persona` | `pendiente` |
+| 1.4     | `2026-12-09` | Evidencia real de `createOutputPallets` contra emuladores (CORTE 3): unicidad de QR fail-closed, atomicidad, conservación por `trackingKey`, idempotencia y `VERSION_CONFLICT`; CORTE 3 con evidencia completa y explícitamente NO aprobado | `equipo/persona` | `pendiente` |
 
 ## 12. Declaración final
 
