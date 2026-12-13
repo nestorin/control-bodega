@@ -85,8 +85,21 @@ def deployable_targets() -> list[str]:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--format", choices=("plain", "firebase"), default="plain")
+    parser.add_argument(
+        "--format",
+        choices=("plain", "firebase", "firebase-batches"),
+        default="plain",
+        help="Output one target per line, one Firebase selector, or batched selectors.",
+    )
+    parser.add_argument(
+        "--batch-size",
+        type=int,
+        default=1,
+        help="Number of functions per line for --format firebase-batches.",
+    )
     args = parser.parse_args()
+    if args.batch_size < 1:
+        parser.error("--batch-size must be at least 1")
     try:
         targets = deployable_targets()
     except (OSError, SyntaxError, ValueError) as error:
@@ -95,6 +108,10 @@ def main() -> int:
 
     if args.format == "firebase":
         print(",".join(f"functions:{target}" for target in targets))
+    elif args.format == "firebase-batches":
+        firebase_targets = [f"functions:{target}" for target in targets]
+        for offset in range(0, len(firebase_targets), args.batch_size):
+            print(",".join(firebase_targets[offset : offset + args.batch_size]))
     else:
         print("\n".join(targets))
     return 0

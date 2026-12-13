@@ -735,8 +735,22 @@ jobs:
         env:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-sa/sa.json
         run: |
-          FUNCTION_TARGETS="$(python3 scripts/functions_deploy_targets.py --format firebase)"
-          firebase deploy --only "$FUNCTION_TARGETS" --project ${{ env.FIREBASE_PROJECT }}
+          # Gen2 deployments are submitted in parallel by the Firebase CLI. Keep
+          # the validated target list, but deploy small sequential batches so one
+          # production run stays below the project's regional CPU quota.
+          mapfile -t FUNCTION_BATCHES < <(
+            python3 scripts/functions_deploy_targets.py \
+              --format firebase-batches \
+              --batch-size 3
+          )
+          if [ "${#FUNCTION_BATCHES[@]}" -eq 0 ]; then
+            echo "::error::Function target validation produced no deployment batches"
+            exit 1
+          fi
+          for function_batch in "${FUNCTION_BATCHES[@]}"; do
+            echo "Deploying function batch: ${function_batch}"
+            firebase deploy --only "$function_batch" --project ${{ env.FIREBASE_PROJECT }}
+          done
 
       - name: Deploy to Firebase Hosting
         uses: FirebaseExtended/action-hosting-deploy@v0
