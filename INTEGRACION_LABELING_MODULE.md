@@ -304,10 +304,10 @@ no puede ejecutarse en absoluto (tampoco los emuladores); el detalle está en
 
 ### 7.3 Registro explícito de aprobación documental
 
-| Corte | Fecha | Estado | Criterio/evidencia |
-| --- | --- | --- | --- |
-| CORTE 3 — `registerReturn` + `createOutputPallets` | 2026-12-12 | **APROBADO DOCUMENTALMENTE** | Commit `05622cc`; 26/26 integración y 82/82 unitarios en los snapshots referenciados. |
-| CORTE 4 — `reconcileLabelingBatch` + `closeLabelingBatch` | 2026-12-12 | **APROBADO DOCUMENTALMENTE** | Commit `b66a872`; 236 Python, 42 integración, 581 frontend y 87 rules según evidencia registrada. |
+| Corte                                                         | Fecha      | Estado                                         | Criterio/evidencia                                                                                                                                    |
+| ------------------------------------------------------------- | ---------- | ---------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| CORTE 3 — `registerReturn` + `createOutputPallets`            | 2026-12-12 | **APROBADO DOCUMENTALMENTE**                   | Commit `05622cc`; 26/26 integración y 82/82 unitarios en los snapshots referenciados.                                                                 |
+| CORTE 4 — `reconcileLabelingBatch` + `closeLabelingBatch`     | 2026-12-12 | **APROBADO DOCUMENTALMENTE**                   | Commit `b66a872`; 236 Python, 42 integración, 581 frontend y 87 rules según evidencia registrada.                                                     |
 | CORTE 5 — `cancelLabelingBatch` + `getLabelingBatchDashboard` | 2026-12-12 | **APROBADO TÉCNICAMENTE / EVIDENCIA COMPLETA** | 284 tests Python, integración real 70/70, frontend 581 passed/67 skipped, rules 87 passed, build y diff-check correctos. Sin commit/push/deploy/flag. |
 
 La aprobación no activa `VITE_ENABLE_LABELING_UI`, no implica deploy y no atribuye a esta
@@ -380,13 +380,13 @@ Esta guía es inmutable dentro de una ejecución. Para cambiarla:
 
 ### Registro de versiones
 
-| Versión | Fecha        | Cambio                                                                                                                                                                                                                                      | Responsable      | Aprobación  |
-| ------- | ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------- |
-| 1.0     | `AAAA-MM-DD` | Reescritura normativa y checklist E2E                                                                                                                                                                                                       | `equipo/persona` | `pendiente` |
-| 1.1     | `AAAA-MM-DD` | Incorporación de máquina de estados, excepciones, auditoría e idempotencia                                                                                                                                                                  | `equipo/persona` | `pendiente` |
-| 1.2     | `2026-12-08` | Evidencia real de `registerReturn` contra emuladores (CORTE 3) y decisión de portabilidad del lookup por collection group                                                                                                                   | `equipo/persona` | `pendiente` |
-| 1.3     | `2026-12-09` | Bloqueo de entorno/dependencia del SDK de Firestore documentado con reproducción; CORTE 3 explícitamente NO aprobado hasta `createOutputPallets`                                                                                            | `equipo/persona` | `pendiente` |
-| 1.4     | `2026-12-09` | Evidencia real de `createOutputPallets` contra emuladores (CORTE 3): unicidad de QR fail-closed, atomicidad, conservación por `trackingKey`, idempotencia y `VERSION_CONFLICT`; snapshot histórico previo a aprobación | `equipo/persona` | `pendiente` |
+| Versión | Fecha        | Cambio                                                                                                                                                                                                                     | Responsable      | Aprobación                          |
+| ------- | ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------- | ----------------------------------- |
+| 1.0     | `AAAA-MM-DD` | Reescritura normativa y checklist E2E                                                                                                                                                                                      | `equipo/persona` | `pendiente`                         |
+| 1.1     | `AAAA-MM-DD` | Incorporación de máquina de estados, excepciones, auditoría e idempotencia                                                                                                                                                 | `equipo/persona` | `pendiente`                         |
+| 1.2     | `2026-12-08` | Evidencia real de `registerReturn` contra emuladores (CORTE 3) y decisión de portabilidad del lookup por collection group                                                                                                  | `equipo/persona` | `pendiente`                         |
+| 1.3     | `2026-12-09` | Bloqueo de entorno/dependencia del SDK de Firestore documentado con reproducción; CORTE 3 explícitamente NO aprobado hasta `createOutputPallets`                                                                           | `equipo/persona` | `pendiente`                         |
+| 1.4     | `2026-12-09` | Evidencia real de `createOutputPallets` contra emuladores (CORTE 3): unicidad de QR fail-closed, atomicidad, conservación por `trackingKey`, idempotencia y `VERSION_CONFLICT`; snapshot histórico previo a aprobación     | `equipo/persona` | `pendiente`                         |
 | 1.6     | `2026-12-12` | CORTE 5 aprobado técnicamente: 284 Python, 70/70 integración real fuera del sandbox, 581/67 frontend, 87 rules, build y diff-check; sin commit/push/deploy/flag. Ticket/PR firmado y autorización piloto siguen pendientes | `equipo/persona` | `aprobado técnicamente con alcance` |
 
 ## 12. Declaración final

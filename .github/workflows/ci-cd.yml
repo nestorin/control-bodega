@@ -177,9 +177,10 @@ jobs:
         run: python3 scripts/generate_openapi.py > openapi.json
 
       - name: Install schemathesis
-        # Pinned: schemathesis 4 renamed --base-url to --url and --max-examples
-        # to --hypothesis-max-examples, so an unpinned install breaks this gate.
-        run: pip install "schemathesis[hypothesis]==3.39.16"
+        # Keep the Schemathesis 3 CLI stable and pin Hypothesis separately: the
+        # latest Hypothesis releases removed the internal `many` helper that
+        # Schemathesis 3.39.16 imports during contract-test startup.
+        run: pip install "schemathesis==3.39.16" "hypothesis==6.171.0"
 
       - name: Set up Java for Firebase emulators
         uses: actions/setup-java@v4

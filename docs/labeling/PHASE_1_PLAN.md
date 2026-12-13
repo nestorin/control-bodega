@@ -158,7 +158,7 @@ desplegar ni cerrar la fase completa.
 | `git diff --check`                                       | sin salida                                                                          | `0`              |
 
 **Registro de aprobación (2026-12-12):** el responsable autoriza el cierre documental
- de CORTE 4 con base exclusivamente en esta evidencia existente y en el commit
+de CORTE 4 con base exclusivamente en esta evidencia existente y en el commit
 `b66a872` (`feat(labeling): harden corte 4 transaction safeguards`). No se ejecutan ni
 se inventan pruebas adicionales en esta conciliación.
 
@@ -196,24 +196,24 @@ completa; los 13 fallos unitarios previos quedaron corregidos al completar el mo
 y al alinear expectativas al contrato SDD. La integración real ejecutada fuera del sandbox
 cerró 70/70. Esto no constituye aprobación comercial ni habilita flag, commit, push o deploy.
 
-| Comando                                                  | Salida literal resumida                                                             | Código de salida |
-| -------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------- |
-| `pnpm test:functions`                                    | `284 passed, 1 warning in 0.80s`                                                     | `0`              |
-| `pnpm run test:integration:labeling`                     | `70/70 passed`                                                                       | `0`              |
-| `pnpm test:run`                                          | `Test Files 109 passed \| 1 skipped (110)` — `Tests 581 passed \| 67 skipped (648)` | `0`              |
-| `pnpm run test:rules`                                    | `Test Files 4 passed (4)` — `Tests 87 passed (87)`                                  | `0`              |
-| `pnpm build`                                             | `✓ built in 386ms`                                                                  | `0`              |
-| `pnpm exec oxfmt --check src/test/labeling.corte5.integration.test.ts` | `All matched files use the correct format`                               | `0`              |
-| `git diff --check`                                       | sin salida                                                                          | `0`              |
+| Comando                                                                | Salida literal resumida                                                             | Código de salida |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------- | ---------------- |
+| `pnpm test:functions`                                                  | `284 passed, 1 warning in 0.80s`                                                    | `0`              |
+| `pnpm run test:integration:labeling`                                   | `70/70 passed`                                                                      | `0`              |
+| `pnpm test:run`                                                        | `Test Files 109 passed \| 1 skipped (110)` — `Tests 581 passed \| 67 skipped (648)` | `0`              |
+| `pnpm run test:rules`                                                  | `Test Files 4 passed (4)` — `Tests 87 passed (87)`                                  | `0`              |
+| `pnpm build`                                                           | `✓ built in 386ms`                                                                  | `0`              |
+| `pnpm exec oxfmt --check src/test/labeling.corte5.integration.test.ts` | `All matched files use the correct format`                                          | `0`              |
+| `git diff --check`                                                     | sin salida                                                                          | `0`              |
 
 **Corrección registrada:** los 13 fallos unitarios iniciales se reprodujeron y corrigieron
 en el mock Firestore (`order_by`, `start_after`, `limit`, cursores e idempotencia) y en
 expectativas incompatibles con el contrato SDD. La integración real posterior cerró 70/70.
 
-| Entregable                           | Archivos previstos                 | Pruebas                                                                                    | Criterio de salida                                              |
-| ------------------------------------ | ---------------------------------- | ------------------------------------------------------------------------------------------ | --------------------------------------------------------------- |
+| Entregable                           | Archivos previstos                 | Pruebas                                                                                                                          | Criterio de salida                                              |
+| ------------------------------------ | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
 | `cancelLabelingBatch` callable       | `functions/labeling.py` (nueva fn) | Unit: sin movimientos→cancelled; con movimientos→cancelled_with_reversal + eventos reverso; idempotencia; VERSION_CONFLICT; RBAC | Estado terminal correcto; reverso si aplica                     |
-| `getLabelingBatchDashboard` callable | `functions/labeling.py` (nueva fn) | Unit: paginación; filtros almacén/estado/fecha; aislamiento por almacén; read-only         | Paginación correcta; filtros funcionan; aislamiento por almacén |
+| `getLabelingBatchDashboard` callable | `functions/labeling.py` (nueva fn) | Unit: paginación; filtros almacén/estado/fecha; aislamiento por almacén; read-only                                               | Paginación correcta; filtros funcionan; aislamiento por almacén |
 
 **Archivos a tocar:**
 
