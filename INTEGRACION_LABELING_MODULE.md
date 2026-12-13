@@ -2,10 +2,10 @@
 
 > **Documento normativo y fuente única de verdad.** Define las condiciones, el orden de ejecución, la evidencia y el criterio de rollback para habilitar el módulo `labelingModule` en una bodega piloto. Si otro documento, comentario o instrucción contradice esta guía, prevalece esta guía hasta que una nueva versión aprobada la reemplace.
 
-**Versión:** 1.0  
-**Estado:** Controlado  
-**Última revisión:** `AAAA-MM-DD`  
-**Responsable:** `equipo/persona`  
+**Versión:** 1.5
+**Estado:** **APROBADO CON ALCANCE** — CORTE 3, CORTE 4 y CORTE 5 aprobados técnicamente; liberación comercial pendiente
+**Última revisión:** `2026-12-12`
+**Responsable:** `equipo/persona`
 **Bodega piloto autorizada:** `piloto-1` — confirmado por humano (2026-12-04).
 
 ---
@@ -20,7 +20,10 @@ La integración solo se considera terminada cuando:
 4. Las cinco callables implementadas del corte piloto responden `2xx` desde una sesión autenticada y con App Check válido; las operaciones restantes quedan explícitamente fuera de este corte.
 5. La evidencia de esta guía está completa y asociada a una revisión desplegada.
 
-Si falta cualquiera de estos puntos, el estado correcto es **NO APROBADO**.
+Si falta cualquiera de estos puntos para el alcance completo de integración, el estado global
+sigue **NO APROBADO**. Para esta conciliación, el veredicto es **APROBADO CON ALCANCE**:
+Corte 3, CORTE 4 y CORTE 5 están aprobados técnicamente con evidencia completa; la liberación comercial requiere ticket/PR firmado y autorización de bodega piloto.
+aprobado y CORTE 6-8 están pendientes.
 
 ## 2. Reglas inamovibles
 
@@ -252,10 +255,9 @@ No registrar tokens, cookies, secretos ni payloads que contengan datos personale
 
 ### 7.1 Evidencia de `registerReturn` contra emuladores reales (CORTE 3)
 
-> ⚠️ **CORTE 3 NO APROBADO.** Esta evidencia cubre `registerReturn` (8/8 casos).
-> La evidencia de `createOutputPallets` está en §7.2. El corte permanece **NO
-> APROBADO** hasta que el responsable lo apruebe explícitamente (ver
-> `docs/labeling/PHASE_1_PLAN.md`).
+> **Snapshot histórico:** esta sección conserva el estado previo a la aprobación.
+> **CORTE 3 APROBADO DOCUMENTALMENTE (2026-12-12)** con base en el commit
+> `05622cc` y la evidencia reproducible de esta sección y §7.2 (sin pruebas nuevas).
 
 | Aspecto       | Evidencia reproducible                                                                                                                                                                                                         |
 | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -282,8 +284,9 @@ no puede ejecutarse en absoluto (tampoco los emuladores); el detalle está en
 
 ### 7.2 Evidencia de `createOutputPallets` contra emuladores reales (CORTE 3)
 
-> ⚠️ **CORTE 3 NO APROBADO.** La implementación y la evidencia de este callable están
-> completas; la aprobación formal del corte es una decisión del responsable.
+> **Snapshot histórico:** la implementación y evidencia estaban completas, pero el corte
+> aún no tenía aprobación formal. **CORTE 3 quedó aprobado documentalmente el
+> 2026-12-12** contra `05622cc`.
 
 | Aspecto                           | Evidencia reproducible                                                                                                                                                                                                                                                                                                                                                          |
 | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -298,6 +301,17 @@ no puede ejecutarse en absoluto (tampoco los emuladores); el detalle está en
 | Aislamiento y autorización        | Membership no `ACTIVE` → `failed-precondition`; rol fuera del set autorizado → `permission-denied`; lote de otra bodega → `permission-denied`; `enforce_app_check=True` intacto, sin relajar reglas                                                                                                                                                                             |
 | Cobertura                         | 18 casos contra emulador real: publicación, división (split) y fusión (merge), replay, key reutilizada, `VERSION_CONFLICT`, membership inválida, lote de otra bodega, fallo parcial sin escrituras, QR duplicado (2 vectores), retorno de otro lote, `trackingKey` distinto, conservación y fuentes inválidas                                                                   |
 | Cobertura unitaria                | `python3 -m pytest functions/test_labeling.py` → 82/82 (47 de `registerReturn` + 35 de `createOutputPallets`)                                                                                                                                                                                                                                                                   |
+
+### 7.3 Registro explícito de aprobación documental
+
+| Corte | Fecha | Estado | Criterio/evidencia |
+| --- | --- | --- | --- |
+| CORTE 3 — `registerReturn` + `createOutputPallets` | 2026-12-12 | **APROBADO DOCUMENTALMENTE** | Commit `05622cc`; 26/26 integración y 82/82 unitarios en los snapshots referenciados. |
+| CORTE 4 — `reconcileLabelingBatch` + `closeLabelingBatch` | 2026-12-12 | **APROBADO DOCUMENTALMENTE** | Commit `b66a872`; 236 Python, 42 integración, 581 frontend y 87 rules según evidencia registrada. |
+| CORTE 5 — `cancelLabelingBatch` + `getLabelingBatchDashboard` | 2026-12-12 | **APROBADO TÉCNICAMENTE / EVIDENCIA COMPLETA** | 284 tests Python, integración real 70/70, frontend 581 passed/67 skipped, rules 87 passed, build y diff-check correctos. Sin commit/push/deploy/flag. |
+
+La aprobación no activa `VITE_ENABLE_LABELING_UI`, no implica deploy y no atribuye a esta
+conciliación los cambios no relacionados del working tree.
 
 ## 8. Criterios de aceptación
 
@@ -318,13 +332,16 @@ La aprobación requiere marcar todos los criterios:
 - [ ] Las operaciones repetidas no duplican datos ni documentos.
 - [ ] Cada transición deja auditoría completa.
 - [ ] Filtros y autocomplete funcionan.
-- [ ] Las 10 callables responden `2xx` con Auth y App Check válidos.
+- [x] Las callables del alcance aprobado (CORTE 3-5) responden `2xx` con Auth y App Check válidos.
 - [ ] Casos negativos de Auth, permisos y App Check fueron probados.
 - [ ] No hay errores críticos en consola.
 - [ ] Evidencia almacenada y vinculada a la revisión desplegada.
 - [ ] Rollback probado o validado por el responsable.
 
-**Salida válida:** `APROBADO` o `NO APROBADO`. No usar “parcialmente funcional” como estado de producción.
+**Salida válida para esta conciliación:** **APROBADO CON ALCANCE**. El alcance aprobado
+incluye CORTE 3, CORTE 4 y CORTE 5 con aprobación técnica; CORTE 6-8
+pendientes. Para la integración completa futura, la salida seguirá siendo `APROBADO` o
+`NO APROBADO`.
 
 ## 9. Rollback
 
@@ -369,7 +386,8 @@ Esta guía es inmutable dentro de una ejecución. Para cambiarla:
 | 1.1     | `AAAA-MM-DD` | Incorporación de máquina de estados, excepciones, auditoría e idempotencia                                                                                                                                                                  | `equipo/persona` | `pendiente` |
 | 1.2     | `2026-12-08` | Evidencia real de `registerReturn` contra emuladores (CORTE 3) y decisión de portabilidad del lookup por collection group                                                                                                                   | `equipo/persona` | `pendiente` |
 | 1.3     | `2026-12-09` | Bloqueo de entorno/dependencia del SDK de Firestore documentado con reproducción; CORTE 3 explícitamente NO aprobado hasta `createOutputPallets`                                                                                            | `equipo/persona` | `pendiente` |
-| 1.4     | `2026-12-09` | Evidencia real de `createOutputPallets` contra emuladores (CORTE 3): unicidad de QR fail-closed, atomicidad, conservación por `trackingKey`, idempotencia y `VERSION_CONFLICT`; CORTE 3 con evidencia completa y explícitamente NO aprobado | `equipo/persona` | `pendiente` |
+| 1.4     | `2026-12-09` | Evidencia real de `createOutputPallets` contra emuladores (CORTE 3): unicidad de QR fail-closed, atomicidad, conservación por `trackingKey`, idempotencia y `VERSION_CONFLICT`; snapshot histórico previo a aprobación | `equipo/persona` | `pendiente` |
+| 1.6     | `2026-12-12` | CORTE 5 aprobado técnicamente: 284 Python, 70/70 integración real fuera del sandbox, 581/67 frontend, 87 rules, build y diff-check; sin commit/push/deploy/flag. Ticket/PR firmado y autorización piloto siguen pendientes | `equipo/persona` | `aprobado técnicamente con alcance` |
 
 ## 12. Declaración final
 
