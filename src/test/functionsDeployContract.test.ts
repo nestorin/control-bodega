@@ -49,8 +49,10 @@ describe("Cloud Functions deployment contract", () => {
   it("uses generated targets in the production workflow", () => {
     const workflow = repoFile(".github/workflows/ci-cd.yml");
 
-    expect(workflow).toContain("python3 scripts/functions_deploy_targets.py --format firebase");
-    expect(workflow).toContain('firebase deploy --only "$FUNCTION_TARGETS"');
+    expect(workflow).toContain("python3 scripts/functions_deploy_targets.py");
+    expect(workflow).toContain("--format firebase-batches");
+    expect(workflow).toContain("--batch-size 3");
+    expect(workflow).toContain('firebase deploy --only "$function_batch"');
   });
 
   it("uses mock-auth-only Storage rules for the mock-auth E2E emulator", () => {
