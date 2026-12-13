@@ -853,6 +853,101 @@ def register_reception_pallet(req: https_fn.CallableRequest):
     return txn(db.transaction())
 
 
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def correct_reception_pallet_quantity(req: https_fn.CallableRequest):
+    """Correct a captured pallet before receipt confirmation; reconcile stock by delta."""
+    data = _data(req)
+    operation_id = _validate_operation_id(data.get("operationId"))
+    reception_id = _string(data.get("receptionId"), "receptionId", 160)
+    warehouse_id = _canonical_warehouse_id(_string(data.get("warehouseId"), "warehouseId", 128))
+    qr = _string(data.get("qrIdentifier"), "qrIdentifier", 256)
+    quantity = data.get("quantity")
+    if isinstance(quantity, bool) or not isinstance(quantity, int) or quantity < 1 or quantity > 100000:
+        raise https_fn.HttpsError("invalid-argument", "Invalid pallet quantity")
+    db = firestore.client()
+    actor = _check_actor(req, db, warehouse_id)
+    payload = {"receptionId": reception_id, "warehouseId": warehouse_id,
+               "qrIdentifier": qr, "quantity": quantity}
+    digest = _digest(payload)
+    operation_ref, root = _refs(db, operation_id)
+    reception_ref = root.collection("receptions").document(reception_id)
+    adjustment_ref = root.collection("inventory_movements").document(f"correction-{operation_id}")
+
+    @firestore.transactional
+    def txn(transaction):
+        previous = _transaction_snapshot(transaction, operation_ref)
+        if previous is not None and previous.exists:
+            return _operation_result(previous, "correct_reception_pallet_quantity", digest)
+        reception_snapshot = _transaction_snapshot(transaction, reception_ref)
+        if reception_snapshot is None or not reception_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Reception not found")
+        reception = reception_snapshot.to_dict() or {}
+        if reception.get("organizationId") != ORG_ID or reception.get("warehouseId") != warehouse_id:
+            raise https_fn.HttpsError("permission-denied", "Reception warehouse mismatch")
+        if reception.get("status") != "IN_PROGRESS":
+            raise _error("Only an in-progress reception can be corrected")
+        expected = _version(data.get("expectedVersion"))
+        current_version = reception.get("version", 0)
+        if expected is not None and current_version != expected:
+            raise _error("Reception version precondition failed")
+        planned = reception.get("plannedPallets")
+        pallet = next((item for item in planned or [] if item.get("qrIdentifier") == qr), None)
+        if not pallet or pallet.get("status") not in {"ACTIVE", "RECEIVED"} or not pallet.get("palletId"):
+            raise _error("Only a captured pallet can be corrected")
+        pallet_id = pallet["palletId"]
+        pallet_ref = reception_ref.collection("pallets").document(pallet_id)
+        pallet_snapshot = _transaction_snapshot(transaction, pallet_ref)
+        if pallet_snapshot is None or not pallet_snapshot.exists:
+            raise _error("Captured pallet record is missing")
+        pallet_doc = pallet_snapshot.to_dict() or {}
+        previous_quantity = pallet_doc.get("quantity")
+        if isinstance(previous_quantity, bool) or not isinstance(previous_quantity, int) or previous_quantity < 1:
+            raise _error("Captured pallet quantity is invalid")
+        # Corrections record the physical count, including overages. Confirmation
+        # already requires an explicit variance acknowledgement before closing.
+        delta = quantity - previous_quantity
+        lot = pallet_doc.get("lot")
+        expiry = pallet_doc.get("expiryDate")
+        expiry_date = expiry.date().isoformat() if isinstance(expiry, datetime) else _iso_expiry(expiry)
+        lot_projection_id = _lot_projection_id(warehouse_id, pallet_doc["productId"], lot, expiry_date)
+        lot_ref = root.collection("lotes_caducidades").document(lot_projection_id)
+        lot_snapshot = _transaction_snapshot(transaction, lot_ref)
+        lot_doc = lot_snapshot.to_dict() if lot_snapshot is not None and lot_snapshot.exists else None
+        if lot_doc is None or not isinstance(lot_doc.get("cajas"), int) or lot_doc["cajas"] < previous_quantity:
+            raise _error("Lot projection is missing or inconsistent")
+        now = firestore.SERVER_TIMESTAMP
+        transaction.update(pallet_ref, {"quantity": quantity, "updatedAt": now})
+        updated_planned = [
+            {**item, "receivedQuantity": quantity, "quantityCorrectedAt": datetime.now(timezone.utc)}
+            if item.get("qrIdentifier") == qr else item for item in planned
+        ]
+        transaction.update(reception_ref, {"plannedPallets": updated_planned,
+            "version": current_version + 1, "updatedAt": now})
+        if delta:
+            transaction.set(adjustment_ref, {"organizationId": ORG_ID, "warehouseId": warehouse_id,
+                "palletId": pallet_id, "productId": pallet_doc["productId"],
+                "movementType": "ADJUSTMENT", "direction": "IN" if delta > 0 else "OUT",
+                "quantity": abs(delta), "unit": pallet_doc.get("unit", "cajas"),
+                "lot": lot, "expiryDate": expiry, "operationId": operation_id,
+                "actorUserId": actor["userId"], "occurredAt": now,
+                "createdAt": now, "updatedAt": now})
+            transaction.update(lot_ref, {"cajas": lot_doc["cajas"] + delta, "updatedAt": now})
+        audit_ref = root.collection("audit_events").document()
+        transaction.set(audit_ref, {"organizationId": ORG_ID, "warehouseId": warehouse_id,
+            "entityType": "pallet", "entityId": pallet_id, "action": "QUANTITY_CORRECTED",
+            "beforeQuantity": previous_quantity, "afterQuantity": quantity,
+            "actorUserId": actor["userId"], "operationId": operation_id,
+            "occurredAt": now, "schemaVersion": 1})
+        result = {"palletId": pallet_id, "previousQuantity": previous_quantity,
+                  "quantity": quantity, "delta": delta, "idempotent": False}
+        transaction.set(operation_ref, {"kind": "correct_reception_pallet_quantity",
+            "payloadDigest": digest, "result": result, "actorUserId": actor["userId"],
+            "createdAt": now})
+        return result
+
+    return txn(db.transaction())
+
+
 def _update_reception(req, action):
     data = _data(req)
     operation_id = _validate_operation_id(data.get("operationId"))

@@ -446,6 +446,18 @@ export class ReceptionService extends BaseService<ReceptionDoc> {
     return;
   }
 
+  async correctPalletQuantity(
+    receptionId: string,
+    warehouseId: string,
+    qrIdentifier: string,
+    quantity: number,
+    operationId: string,
+    expectedVersion?: number,
+  ): Promise<void> {
+    const correct = httpsCallable(getFunctions(), "correct_reception_pallet_quantity");
+    await correct({ receptionId, warehouseId, qrIdentifier, quantity, operationId, expectedVersion });
+  }
+
   async advanceToInProgress(
     receptionId: string,
     actorUserId: string,

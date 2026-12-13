@@ -12,6 +12,7 @@ from receptions import (
     create_reception,
     edit_reception,
     register_reception_pallet,
+    correct_reception_pallet_quantity,
     save_evidence,
     save_reception_pallet_capture,
     validate_reception_pallet_scan,

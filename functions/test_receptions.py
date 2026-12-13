@@ -26,6 +26,57 @@ from receptions import (
 
 
 class ReceptionVariablePalletTests(unittest.TestCase):
+    def test_quantity_correction_reconciles_pallet_lot_and_inventory_once(self):
+        class Ref:
+            def __init__(self, path): self.path, self.id = path, path.rsplit("/", 1)[-1]
+            def collection(self, name): return Coll(f"{self.path}/{name}")
+            def document(self, name=None): return Ref(f"{self.path}/{name or 'generated'}")
+        class Coll:
+            def __init__(self, path): self.path = path
+            def document(self, name=None): return Ref(f"{self.path}/{name or 'generated'}")
+        class Snap:
+            def __init__(self, value): self.exists, self.value = value is not None, value
+            def to_dict(self): return self.value
+        class Tx:
+            def __init__(self): self.sets, self.updates = [], []
+            def set(self, ref, value): self.sets.append((ref, value))
+            def update(self, ref, value): self.updates.append((ref, value))
+        class Db:
+            def __init__(self, tx): self.tx = tx
+            def collection(self, name): return Coll(name)
+            def transaction(self): return self.tx
+
+        reception_id, qr = "r-correction", "TQR-r-correction-001"
+        root = f"organizations/{receptions.ORG_ID}"
+        lot_id = _lot_projection_id("wh_tehuacan_1", "product-1", "L-1", "2027-03-15")
+        values = {
+            f"{root}/receptions/{reception_id}": {"organizationId": receptions.ORG_ID,
+                "warehouseId": "wh_tehuacan_1", "status": "IN_PROGRESS", "version": 2,
+                "plannedPallets": [{"palletId": "pallet-1", "palletNumber": 1,
+                    "productId": "product-1", "productName": "Agua", "quantity": 10,
+                    "receivedQuantity": 8, "unit": "cajas", "qrIdentifier": qr, "status": "ACTIVE"}]},
+            f"{root}/receptions/{reception_id}/pallets/pallet-1": {"productId": "product-1",
+                "quantity": 8, "unit": "cajas", "lot": "L-1", "expiryDate": datetime(2027, 3, 15, tzinfo=timezone.utc)},
+            f"{root}/lotes_caducidades/{lot_id}": {"cajas": 8},
+        }
+        tx = Tx()
+        request = SimpleNamespace(data={"operationId": "correct-r-1", "receptionId": reception_id,
+            "warehouseId": "wh_tehuacan_1", "qrIdentifier": qr, "quantity": 12, "expectedVersion": 2})
+        def snapshot(_tx, ref): return Snap(values.get(ref.path))
+        with (patch.object(receptions.firestore, "client", return_value=Db(tx)),
+              patch.object(receptions.firestore, "transactional", side_effect=lambda callback: callback),
+              patch.object(receptions, "_check_actor", return_value={"userId": "op"}),
+              patch.object(receptions, "_transaction_snapshot", side_effect=snapshot)):
+            result = inspect.unwrap(receptions.correct_reception_pallet_quantity)(request)
+        self.assertEqual(result["delta"], 4)
+        self.assertEqual(len([1 for ref, _ in tx.sets if "/inventory_movements/" in ref.path]), 1)
+        movement = next(value for ref, value in tx.sets if "/inventory_movements/" in ref.path)
+        self.assertEqual((movement["movementType"], movement["direction"], movement["quantity"]), ("ADJUSTMENT", "IN", 4))
+        self.assertTrue(any(ref.path.endswith("/pallet-1") and value.get("quantity") == 12 for ref, value in tx.updates))
+        self.assertTrue(any(ref.path.endswith("/" + lot_id) and value.get("cajas") == 12 for ref, value in tx.updates))
+        reception_update = next(value for ref, value in tx.updates if ref.path.endswith("/receptions/" + reception_id))
+        self.assertEqual(reception_update["plannedPallets"][0]["receivedQuantity"], 12)
+
     def test_variable_pallet_counts_must_preserve_the_product_box_total(self):
         planned = [
             {

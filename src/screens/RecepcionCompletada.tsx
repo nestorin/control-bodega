@@ -83,6 +83,8 @@ export default function RecepcionCompletada() {
   const [pendingVariance, setPendingVariance] = useState<QuantityVariance | null>(null);
   const [confirmError, setConfirmError] = useState<string | null>(null);
   const [confirming, setConfirming] = useState(false);
+  const [quantityEdits, setQuantityEdits] = useState<Record<string, number>>({});
+  const [savingCorrection, setSavingCorrection] = useState(false);
 
   // Initialize Firestore services
   useEffect(() => {
@@ -212,6 +214,38 @@ export default function RecepcionCompletada() {
       }
     } finally {
       setConfirming(false);
+    }
+  }
+
+  async function handleSaveCorrections() {
+    if (!fsServices || !receptionId || !receptionDoc || savingCorrection) return;
+    const changed = (receptionDoc.plannedPallets ?? []).filter((pallet: any) =>
+      Object.prototype.hasOwnProperty.call(quantityEdits, pallet.qrIdentifier),
+    );
+    if (!changed.length) return;
+    try {
+      setSavingCorrection(true);
+      setConfirmError(null);
+      let expectedVersion = receptionDoc.version;
+      for (const pallet of changed) {
+        await fsServices.receptions.correctPalletQuantity(
+          receptionId,
+          receptionDoc.warehouseId,
+          pallet.qrIdentifier,
+          quantityEdits[pallet.qrIdentifier],
+          `correction-${receptionId}-${crypto.randomUUID()}`,
+          expectedVersion,
+        );
+        expectedVersion += 1;
+      }
+      setQuantityEdits({});
+      setPendingVariance(null);
+      await refreshReception();
+    } catch (e) {
+      console.error("Could not correct reception pallet quantity:", e);
+      setConfirmError("No se pudieron guardar las correcciones. Actualizá la recepción e intentá de nuevo.");
+    } finally {
+      setSavingCorrection(false);
     }
   }
 
@@ -478,6 +512,24 @@ export default function RecepcionCompletada() {
                 Verificado: <strong>{pendingVariance.verifiedBoxes} cajas</strong>
               </p>
             </div>
+            <h3 className="mb-2 text-sm font-semibold text-[#172126]">Tarimas capturadas</h3>
+            <div className="mb-4 max-h-56 space-y-2 overflow-auto">
+              {(receptionDoc?.plannedPallets ?? []).map((pallet: any) => {
+                const captured = ["ACTIVE", "RECEIVED"].includes(pallet.status) && Number.isFinite(pallet.receivedQuantity);
+                const value = quantityEdits[pallet.qrIdentifier] ?? pallet.receivedQuantity ?? "";
+                return (
+                  <label key={pallet.qrIdentifier} className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
+                    <span className="min-w-0"><strong>Tarima #{pallet.palletNumber}</strong><span className="block truncate text-xs text-slate-600">{pallet.productName} · {pallet.qrIdentifier}</span></span>
+                    <span className="flex shrink-0 items-center gap-2"><input aria-label={`Cajas tarima ${pallet.palletNumber}`} type="number" min="1" step="1" disabled={!captured || savingCorrection || confirming} value={value} onChange={(event) => setQuantityEdits((current) => ({ ...current, [pallet.qrIdentifier]: Number(event.target.value) }))} className="w-20 rounded border px-2 py-1"/><span>cajas</span></span>
+                  </label>
+                );
+              })}
+            </div>
+            {Object.keys(quantityEdits).length > 0 && (
+              <button type="button" disabled={savingCorrection || confirming || !Object.values(quantityEdits).every((value) => Number.isInteger(value) && value > 0)} onClick={() => void handleSaveCorrections()} className="mb-4 w-full rounded-lg border border-[#16343f] px-4 py-2 text-sm font-semibold text-[#16343f] disabled:opacity-60">
+                {savingCorrection ? "Guardando correcciones…" : "Guardar correcciones"}
+              </button>
+            )}
             <ul className="mb-5 max-h-48 space-y-2 overflow-auto text-sm">
               {pendingVariance.products
                 .filter((product) => product.difference !== 0)
@@ -488,18 +540,19 @@ export default function RecepcionCompletada() {
                   </li>
                 ))}
             </ul>
+            {confirmError && <p role="alert" className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{confirmError}</p>}
             <div className="flex justify-end gap-3">
               <button
                 type="button"
-                disabled={confirming}
-                onClick={() => setPendingVariance(null)}
+                disabled={confirming || savingCorrection}
+                onClick={() => { setPendingVariance(null); setQuantityEdits({}); setConfirmError(null); }}
                 className="rounded-lg border px-4 py-2 text-sm"
               >
                 Cancelar
               </button>
               <button
                 type="button"
-                disabled={confirming}
+                disabled={confirming || savingCorrection || Object.keys(quantityEdits).length > 0}
                 onClick={() => void handleConfirm()}
                 className="rounded-lg bg-[#16343f] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
               >

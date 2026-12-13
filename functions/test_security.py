@@ -24,6 +24,7 @@ class SecurityAndOcrTests(unittest.TestCase):
                 "create_reception",
                 "edit_reception",
                 "register_reception_pallet",
+                "correct_reception_pallet_quantity",
                 "save_evidence",
                 "confirm_reception",
                 "mutate_reception",
