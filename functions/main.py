@@ -31,5 +31,7 @@ from labeling import (
     createOutputPallets,
     reconcileLabelingBatch,
     closeLabelingBatch,
+    cancelLabelingBatch,
+    getLabelingBatchDashboard,
 )
 from pallet_lifecycle import transition_pallet_lifecycle

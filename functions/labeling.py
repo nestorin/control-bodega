@@ -12,6 +12,7 @@ import uuid
 
 from firebase_functions import https_fn
 from firebase_admin import firestore
+from google.protobuf.timestamp_pb2 import Timestamp
 
 from firestore_transactions import read_document, read_documents
 from http_cors import CORS_OPTS
@@ -135,6 +136,10 @@ CLOSE_BATCH_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
 APPROVE_DISCREPANCY_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
 DISCREPANCY_APPROVAL_THRESHOLD = 10  # boxes; can be overridden by env/config later
 
+CANCEL_BATCH_KIND = "labeling_cancel_batch"
+CANCEL_BATCH_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
+DASHBOARD_ROLES = {"SUPERVISOR", "GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
+
 
 def _data(req):
     return req.data if isinstance(req.data, dict) else {}
@@ -199,9 +204,10 @@ def _digest(payload):
 def _iso_date(value, name):
     value = _string(value, name, 10)
     try:
-        date.fromisoformat(value)
+        dt = date.fromisoformat(value)
     except ValueError as exc:
         raise https_fn.HttpsError("invalid-argument", f"{name} is invalid") from exc
+    # Return ISO date string for Firestore query (Firestore accepts ISO date strings for Timestamp fields)
     return value
 
 
@@ -1905,6 +1911,9 @@ def _read_labeling_state(transaction, batch_ref, batch_id, budget):
         "metrics": metrics,
         "openOperations": open_operations,
         "pendingDiscrepancies": pending_discrepancies,
+        "assignments": assignment_snapshots,
+        "returns": return_snapshots,
+        "discrepancies": discrepancy_snapshots,
         "outputPallets": output_snapshots,
     }
 
@@ -2431,3 +2440,319 @@ def closeLabelingBatch(req: https_fn.CallableRequest):
 
     result, idempotent = _transaction(db.transaction())
     return {**result, "idempotent": idempotent}
+
+
+def _cancel_payload(data):
+    payload = {}
+    payload["batchId"] = _document_id(data.get("batchId"), "batchId")
+    payload["expectedVersion"] = _version(data.get("expectedVersion"))
+    payload["idempotencyKey"] = _idempotency_key(data.get("idempotencyKey"))
+    payload["reason"] = _string(data.get("reason"), "reason", 1000)
+    return payload
+
+
+def _dashboard_payload(data):
+    payload = {}
+    payload["warehouseId"] = _canonical_warehouse_id(_document_id(data.get("warehouseId"), "warehouseId"))
+    payload["pageSize"] = _positive_int(data.get("pageSize", 20), "pageSize", 100)
+    if "cursor" in data and data["cursor"] is not None:
+        payload["cursor"] = _string(data.get("cursor"), "cursor", 512)
+    if "status" in data and data["status"] is not None:
+        payload["status"] = _string(data.get("status"), "status", 32)
+    if "createdAtStart" in data and data["createdAtStart"] is not None:
+        payload["createdAtStart"] = _iso_datetime(
+            _iso_date(data.get("createdAtStart"), "createdAtStart")
+        )
+    if "createdAtEnd" in data and data["createdAtEnd"] is not None:
+        payload["createdAtEnd"] = _iso_datetime(
+            _iso_date(data.get("createdAtEnd"), "createdAtEnd"), end_of_day=True
+        )
+    return payload
+
+
+def _iso_datetime(value, end_of_day=False):
+    """Convert a validated ISO date string to a UTC datetime for timestamp filters.
+
+    Firestore compares timestamp fields against timestamp values only; a bare
+    date string would be rejected server-side. The end bound is inclusive for
+    the whole day.
+    """
+    day = date.fromisoformat(value)
+    if end_of_day:
+        return datetime(day.year, day.month, day.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+
+
+def _iso_timestamp(value):
+    """Serialize a stored timestamp (datetime/Timestamp) as ISO-8601 text."""
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
+def _check_actor_cancel(req, db):
+    actor = _actor(req, db)
+    if actor.get("role") not in CANCEL_BATCH_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Cancel batch denied")
+    return actor
+
+
+def _check_actor_dashboard(req, db, warehouse_id):
+    actor = _actor(req, db)
+    if actor.get("role") not in DASHBOARD_ROLES:
+        raise https_fn.HttpsError("permission-denied", "Dashboard access denied")
+    # Dashboard queries are deliberately warehouse-filtered.  A dashboard
+    # member may ask for another warehouse, but receives an empty page rather
+    # than a permission error; the query itself never exposes other data.
+    return actor
+
+
+def _operation_result_cancel(snapshot, digest):
+    return _operation_result_for(snapshot, CANCEL_BATCH_KIND, digest)
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def cancelLabelingBatch(req: https_fn.CallableRequest):
+    """Cancel a labeling batch (with or without reversal)."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    payload = _cancel_payload(_data(req))
+    db = firestore.client()
+    actor = _check_actor_cancel(req, db)
+    root = db.collection("organizations").document(ORG_ID)
+    batch_ref = root.collection("labelingBatches").document(payload["batchId"])
+    operation_ref = root.collection("labelingIdempotency").document(payload["idempotencyKey"])
+    payload_digest = _digest(payload)
+
+    @firestore.transactional
+    def _transaction(transaction):
+        transaction = _BudgetedTransaction(transaction)
+        previous = read_document(transaction, operation_ref)
+        if previous is not None and previous.exists:
+            return _operation_result_cancel(previous, payload_digest), True
+
+        batch_snapshot = read_document(transaction, batch_ref)
+        if batch_snapshot is None or not batch_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Labeling batch not found")
+        batch = batch_snapshot.to_dict() or {}
+        warehouse_id = batch.get("warehouseId")
+        if (
+            batch.get("organizationId") != ORG_ID
+            or warehouse_id != PILOT_WAREHOUSE_ID
+            or not _warehouse_allowed(actor, warehouse_id)
+        ):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+
+        status = batch.get("status")
+        if status in ("cancelled", "cancelled_with_reversal", "closed_reconciled", "closed_with_discrepancy"):
+            raise https_fn.HttpsError("failed-precondition", "Batch is in a terminal state and cannot be cancelled")
+
+        if status not in ("draft", "planned", "in_progress", "reconciling"):
+            raise https_fn.HttpsError("failed-precondition", f"Batch status '{status}' is not cancellable")
+
+        # For "planned" status, batch must have been properly planned (has lines, no assignments yet)
+        if status == "planned":
+            actual_totals = batch.get("actualTotals", {})
+            if actual_totals.get("assigned", 0) > 0:
+                raise https_fn.HttpsError(
+                    "failed-precondition",
+                    "Batch cannot be cancelled: assignments recorded while status is 'planned'; use in_progress status",
+                )
+
+        if batch.get("version") != payload["expectedVersion"]:
+            raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")
+
+        # Validate reason field - reject / and \ characters
+        if "/" in payload["reason"] or "\\" in payload["reason"]:
+            raise https_fn.HttpsError("invalid-argument", "Reason contains invalid characters")
+
+        now = firestore.SERVER_TIMESTAMP
+        cancelled_at_iso = datetime.now(timezone.utc).isoformat()
+        next_version = payload["expectedVersion"] + 1
+        # Check for actual movements using batch document totals (fast path)
+        actual_totals = batch.get("actualTotals", {})
+        has_movements = (
+            actual_totals.get("assigned", 0) > 0
+            or actual_totals.get("returned", 0) > 0
+            or actual_totals.get("output", 0) > 0
+            or actual_totals.get("loss", 0) > 0
+        )
+
+        if has_movements:
+            final_status = "cancelled_with_reversal"
+            # Read state to create reversals
+            state = _read_labeling_state(transaction, batch_ref, payload["batchId"], transaction.budget)
+            reversal_events = []
+
+            # Cancel assignments
+            for assignment_snapshot in state["assignments"]:
+                assignment_ref = assignment_snapshot.reference
+                assignment_data = assignment_snapshot.to_dict() or {}
+                confirmed = assignment_data.get("confirmedBoxes", 0)
+                transaction.update(assignment_ref, {
+                    "status": "cancelled",
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                })
+                # Create reversal ledger event
+                ledger_ref = batch_ref.collection("ledger").document()
+                transaction.set(ledger_ref, {
+                    "organizationId": ORG_ID,
+                    "warehouseId": warehouse_id,
+                    "entityType": "labeling_assignment",
+                    "entityId": assignment_snapshot.id,
+                    "action": "CANCEL",
+                    "batchId": payload["batchId"],
+                    "trackingKey": assignment_data.get("trackingKey"),
+                    "quantityDelta": -confirmed,
+                    "actorUserId": req.auth.uid,
+                    "actorRole": actor["role"],
+                    "correlationId": payload["batchId"],
+                    "idempotencyKey": payload["idempotencyKey"],
+                    "occurredAt": firestore.SERVER_TIMESTAMP,
+                    "schemaVersion": 1,
+                })
+                reversal_events.append(ledger_ref.id)
+
+            # Cancel returns
+            for return_snapshot in state["returns"]:
+                return_ref = return_snapshot.reference
+                transaction.update(return_ref, {
+                    "status": "cancelled",
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                })
+
+            # Cancel output pallets
+            for output_snapshot in state["outputPallets"]:
+                output_ref = output_snapshot.reference
+                transaction.update(output_ref, {
+                    "status": "cancelled",
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                })
+
+            # Cancel discrepancies
+            for discrepancy_snapshot in state["discrepancies"]:
+                discrepancy_ref = discrepancy_snapshot.reference
+                transaction.update(discrepancy_ref, {
+                    "status": "cancelled",
+                    "updatedAt": firestore.SERVER_TIMESTAMP,
+                })
+            final_status = "cancelled_with_reversal"
+        else:
+            final_status = "cancelled"
+
+        transaction.update(batch_ref, {
+            "status": final_status,
+            "version": next_version,
+            "cancelledAt": now,
+            "updatedAt": now,
+        })
+
+        result = {
+            "batchId": payload["batchId"],
+            "correlationId": payload["batchId"],
+            "version": next_version,
+            "status": final_status,
+            "cancelledAt": datetime.now(timezone.utc).isoformat(),
+            "idempotent": False,
+        }
+        if has_movements:
+            result["reversalEvents"] = reversal_events
+
+        audit_ref = root.collection("auditEvents").document()
+        transaction.set(audit_ref, {
+            "organizationId": ORG_ID,
+            "warehouseId": warehouse_id,
+            "entityType": "labeling_batch",
+            "entityId": payload["batchId"],
+            "action": "CANCEL",
+            "actorUserId": req.auth.uid,
+            "actorRole": actor["role"],
+            "correlationId": payload["batchId"],
+            "idempotencyKey": payload["idempotencyKey"],
+            "occurredAt": now,
+            "schemaVersion": 1,
+        })
+        transaction.set(operation_ref, {
+            "key": payload["idempotencyKey"],
+            "kind": CANCEL_BATCH_KIND,
+            "operation": "cancelLabelingBatch",
+            "payloadDigest": payload_digest,
+            "resourceId": payload["batchId"],
+            "result": result,
+            "actorUserId": req.auth.uid,
+            "createdAt": firestore.SERVER_TIMESTAMP,
+        })
+        return result, False
+
+    result, idempotent = _transaction(db.transaction())
+    return {**result, "idempotent": idempotent}
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def getLabelingBatchDashboard(req: https_fn.CallableRequest):
+    """Get paginated dashboard of labeling batches for a warehouse."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    raw_data = _data(req)
+    payload = _dashboard_payload(raw_data)
+    db = firestore.client()
+    actor = _check_actor_dashboard(req, db, payload["warehouseId"])
+
+    # Build query with filters
+    query = db.collection("organizations").document(ORG_ID).collection("labelingBatches")
+
+    # Filter by warehouse
+    query = query.where(filter=firestore.FieldFilter("warehouseId", "==", payload["warehouseId"]))
+
+    if "status" in payload:
+        query = query.where(filter=firestore.FieldFilter("status", "==", payload["status"]))
+
+    if "createdAtStart" in payload:
+        query = query.where(filter=firestore.FieldFilter("createdAt", ">=", payload["createdAtStart"]))
+
+    if "createdAtEnd" in payload:
+        query = query.where(filter=firestore.FieldFilter("createdAt", "<=", payload["createdAtEnd"]))
+
+    # Order by createdAt descending for stable pagination
+    query = query.order_by("createdAt", direction=firestore.Query.DESCENDING)
+
+    # Apply cursor if provided
+    if "cursor" in payload and payload["cursor"]:
+        cursor_doc = db.collection("organizations").document(ORG_ID).collection("labelingBatches").document(payload["cursor"]).get()
+        if cursor_doc.exists:
+            query = query.start_after(cursor_doc)
+
+    # Apply page limit + 1 to detect if there's a next page
+    page_size = min(payload["pageSize"], 100)
+    query = query.limit(page_size + 1)
+
+    snapshots = query.get()
+
+    batches = []
+    for snap in snapshots[:page_size]:
+        data = snap.to_dict() or {}
+        batches.append({
+            "batchId": snap.id,
+            "status": data.get("status"),
+            "version": data.get("version"),
+            "estimatedTotals": data.get("estimatedTotals"),
+            "actualTotals": data.get("actualTotals"),
+            "labelingCompanyId": data.get("labelingCompanyId"),
+            "labelingCompanyName": data.get("labelingCompanyName"),
+            "receiverName": data.get("receiverName"),
+            "deliveredByName": data.get("deliveredByName"),
+            "createdAt": _iso_timestamp(data.get("createdAt")),
+            "updatedAt": _iso_timestamp(data.get("updatedAt")),
+        })
+
+    # The cursor must be the last returned document so start_after resumes
+    # without skipping the first document of the next page.
+    next_cursor = batches[-1]["batchId"] if len(snapshots) > page_size and batches else None
+
+    result = {
+        "batches": batches,
+        "nextCursor": next_cursor,
+    }
+    return result

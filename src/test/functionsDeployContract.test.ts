@@ -40,6 +40,8 @@ describe("Cloud Functions deployment contract", () => {
       "createOutputPallets",
       "reconcileLabelingBatch",
       "closeLabelingBatch",
+      "cancelLabelingBatch",
+      "getLabelingBatchDashboard",
       "transition_pallet_lifecycle",
     ]);
   });
