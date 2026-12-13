@@ -51,8 +51,66 @@ describe("Cloud Functions deployment contract", () => {
 
     expect(workflow).toContain("python3 scripts/functions_deploy_targets.py");
     expect(workflow).toContain("--format firebase-batches");
-    expect(workflow).toContain("--batch-size 3");
+    expect(workflow).toContain("--batch-size 1");
+    expect(workflow).toContain("--only");
+    expect(workflow).toContain("createBatch addBatchLine planLabelingBatch scanSourcePallet");
+    expect(workflow).toContain("reconcileLabelingBatch closeLabelingBatch");
+    expect(workflow).toContain("cancelLabelingBatch getLabelingBatchDashboard");
+    expect(workflow).toContain("timeout --signal=TERM --kill-after=60s 20m");
+    expect(workflow).toContain('tee "$batch_log"');
+    expect(workflow).toContain('tail -n 200 "$batch_log"');
     expect(workflow).toContain('firebase deploy --only "$function_batch"');
+  });
+
+  it("limits an explicit deploy request to validated labeling callables", () => {
+    const targets = execFileSync(
+      "python3",
+      [
+        "scripts/functions_deploy_targets.py",
+        "--format",
+        "firebase-batches",
+        "--batch-size",
+        "1",
+        "--only",
+        "cancelLabelingBatch",
+        "getLabelingBatchDashboard",
+      ],
+      {
+        cwd: process.cwd(),
+        encoding: "utf8",
+      },
+    )
+      .trim()
+      .split("\n");
+
+    expect(targets).toEqual([
+      "functions:cancelLabelingBatch",
+      "functions:getLabelingBatchDashboard",
+    ]);
+  });
+
+  it("defaults to every validated export when no explicit targets are requested", () => {
+    const targets = execFileSync(
+      "python3",
+      ["scripts/functions_deploy_targets.py", "--format", "firebase"],
+      { cwd: process.cwd(), encoding: "utf8" },
+    )
+      .trim()
+      .split(",");
+
+    expect(targets).toContain("functions:health");
+    expect(targets).toContain("functions:cancelLabelingBatch");
+    expect(targets).toContain("functions:getLabelingBatchDashboard");
+  });
+
+  it("rejects deploy targets that are not validated HTTP exports", () => {
+    expect(() =>
+      execFileSync(
+        "python3",
+        ["scripts/functions_deploy_targets.py", "--only", "cancelLabelingBatch,invalid"],
+        { cwd: process.cwd(), encoding: "utf8", stdio: "pipe" },
+      ),
+    ).toThrow(/Function deploy target validation failed/);
   });
 
   it("uses mock-auth-only Storage rules for the mock-auth E2E emulator", () => {

@@ -736,20 +736,43 @@ jobs:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-sa/sa.json
         run: |
           # Gen2 deployments are submitted in parallel by the Firebase CLI. Keep
-          # the validated target list, but deploy small sequential batches so one
-          # production run stays below the project's regional CPU quota.
+          # this labeling release scoped to its changed callables. The target
+          # script still defaults to all validated exports for future releases
+          # that do not pass --only.
           mapfile -t FUNCTION_BATCHES < <(
             python3 scripts/functions_deploy_targets.py \
               --format firebase-batches \
-              --batch-size 3
+              --batch-size 1 \
+              --only \
+                createBatch addBatchLine planLabelingBatch scanSourcePallet \
+                confirmHandoff registerReturn createOutputPallets \
+                reconcileLabelingBatch closeLabelingBatch \
+                cancelLabelingBatch getLabelingBatchDashboard
           )
           if [ "${#FUNCTION_BATCHES[@]}" -eq 0 ]; then
             echo "::error::Function target validation produced no deployment batches"
             exit 1
           fi
-          for function_batch in "${FUNCTION_BATCHES[@]}"; do
+          for batch_index in "${!FUNCTION_BATCHES[@]}"; do
+            function_batch="${FUNCTION_BATCHES[$batch_index]}"
+            batch_log="$RUNNER_TEMP/firebase-functions-batch-$((batch_index + 1)).log"
             echo "Deploying function batch: ${function_batch}"
-            firebase deploy --only "$function_batch" --project ${{ env.FIREBASE_PROJECT }}
+            set +e
+            timeout --signal=TERM --kill-after=60s 20m \
+              firebase deploy --only "$function_batch" --project ${{ env.FIREBASE_PROJECT }} \
+              2>&1 | tee "$batch_log"
+            deploy_status=${PIPESTATUS[0]}
+            set -e
+            if [ "$deploy_status" -ne 0 ]; then
+              if [ "$deploy_status" -eq 124 ] || [ "$deploy_status" -eq 137 ]; then
+                echo "::error title=Functions deploy batch timed out::${function_batch} exceeded its 20 minute limit"
+              else
+                echo "::error title=Functions deploy batch failed::${function_batch} exited with status ${deploy_status}"
+              fi
+              echo "Last 200 lines of Firebase deploy output for ${function_batch}:"
+              tail -n 200 "$batch_log" || true
+              exit "$deploy_status"
+            fi
           done
 
       - name: Deploy to Firebase Hosting

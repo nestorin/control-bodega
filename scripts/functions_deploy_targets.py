@@ -83,6 +83,28 @@ def deployable_targets() -> list[str]:
     return targets
 
 
+def selected_targets(targets: list[str], requested_targets: list[str] | None) -> list[str]:
+    """Return requested deploy targets after validating them against main.py exports."""
+    if requested_targets is None:
+        return targets
+
+    if len(requested_targets) != len(set(requested_targets)):
+        raise ValueError("Requested deploy targets must not contain duplicates")
+
+    known_targets = set(targets)
+    unknown_targets = [target for target in requested_targets if target not in known_targets]
+    if unknown_targets:
+        raise ValueError(
+            "Requested deploy targets are not HTTP callable exports: "
+            + ", ".join(unknown_targets)
+        )
+
+    # Preserve the entrypoint order rather than accepting user-controlled selector
+    # ordering. This keeps batches deterministic and only emits AST-validated names.
+    requested = set(requested_targets)
+    return [target for target in targets if target in requested]
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -97,11 +119,17 @@ def main() -> int:
         default=1,
         help="Number of functions per line for --format firebase-batches.",
     )
+    parser.add_argument(
+        "--only",
+        nargs="+",
+        metavar="FUNCTION",
+        help="Deploy only named HTTP callable exports; defaults to every validated export.",
+    )
     args = parser.parse_args()
     if args.batch_size < 1:
         parser.error("--batch-size must be at least 1")
     try:
-        targets = deployable_targets()
+        targets = selected_targets(deployable_targets(), args.only)
     except (OSError, SyntaxError, ValueError) as error:
         print(f"Function deploy target validation failed: {error}", file=sys.stderr)
         return 1
