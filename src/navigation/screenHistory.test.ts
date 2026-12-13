@@ -26,8 +26,6 @@ describe("top-level screen history", () => {
   });
 
   it("treats returning to home as an explicit exit instead of retaining abandoned screens", () => {
-    expect(pushScreenHistory(["home", "escanear-qr", "tarima-detalle"], "home")).toEqual([
-      "home",
-    ]);
+    expect(pushScreenHistory(["home", "escanear-qr", "tarima-detalle"], "home")).toEqual(["home"]);
   });
 });
