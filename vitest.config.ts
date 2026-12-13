@@ -21,6 +21,7 @@ export default defineConfig({
       "src/test/labeling.createOutputPallets.integration.test.ts",
       "src/test/labeling.corte4.integration.test.ts",
       "src/test/labeling.corte5.integration.test.ts",
+      "src/test/shipments.confirmShipment.integration.test.ts",
     ],
     coverage: {
       provider: "v8",
