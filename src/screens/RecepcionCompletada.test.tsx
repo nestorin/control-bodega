@@ -49,7 +49,11 @@ vi.mock("@/hooks/useAuthorization", () => ({
 }));
 vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
-    receptions: { confirmReception: firestoreHarness.confirm, correctPalletQuantity: firestoreHarness.correctPalletQuantity, getById: firestoreHarness.getById },
+    receptions: {
+      confirmReception: firestoreHarness.confirm,
+      correctPalletQuantity: firestoreHarness.correctPalletQuantity,
+      getById: firestoreHarness.getById,
+    },
   }),
 }));
 vi.mock("@/services/evidencePdf", () => ({
@@ -148,10 +152,28 @@ describe("RecepcionCompletada without Firestore observation", () => {
     firestoreHarness.correctPalletQuantity.mockResolvedValue(undefined);
     firestoreHarness.refreshReception.mockResolvedValue(undefined);
     firestoreHarness.reception = {
-      status: "IN_PROGRESS", version: 3, warehouseId: "wh-1",
+      status: "IN_PROGRESS",
+      version: 3,
+      warehouseId: "wh-1",
       plannedPallets: [
-        { palletNumber: 1, qrIdentifier: "QR-1", productId: "p1", productName: "Agua", quantity: 10, receivedQuantity: 8, status: "ACTIVE" },
-        { palletNumber: 2, qrIdentifier: "QR-2", productId: "p1", productName: "Agua", quantity: 10, receivedQuantity: 8, status: "ACTIVE" },
+        {
+          palletNumber: 1,
+          qrIdentifier: "QR-1",
+          productId: "p1",
+          productName: "Agua",
+          quantity: 10,
+          receivedQuantity: 8,
+          status: "ACTIVE",
+        },
+        {
+          palletNumber: 2,
+          qrIdentifier: "QR-2",
+          productId: "p1",
+          productName: "Agua",
+          quantity: 10,
+          receivedQuantity: 8,
+          status: "ACTIVE",
+        },
       ],
     };
     const user = userEvent.setup();
@@ -164,10 +186,20 @@ describe("RecepcionCompletada without Firestore observation", () => {
     await user.click(screen.getByRole("button", { name: "Guardar correcciones" }));
     await waitFor(() => expect(firestoreHarness.correctPalletQuantity).toHaveBeenCalledTimes(2));
     expect(firestoreHarness.correctPalletQuantity.mock.calls[0]).toEqual([
-      "reception-op-1", "wh-1", "QR-1", 10, expect.any(String), 3,
+      "reception-op-1",
+      "wh-1",
+      "QR-1",
+      10,
+      expect.any(String),
+      3,
     ]);
     expect(firestoreHarness.correctPalletQuantity.mock.calls[1]).toEqual([
-      "reception-op-1", "wh-1", "QR-2", 6, expect.any(String), 4,
+      "reception-op-1",
+      "wh-1",
+      "QR-2",
+      6,
+      expect.any(String),
+      4,
     ]);
     expect(firestoreHarness.confirm).not.toHaveBeenCalled();
     expect(firestoreHarness.refreshReception).toHaveBeenCalled();
