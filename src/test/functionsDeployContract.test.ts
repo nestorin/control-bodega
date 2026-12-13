@@ -53,10 +53,7 @@ describe("Cloud Functions deployment contract", () => {
     expect(workflow).toContain("python3 scripts/functions_deploy_targets.py");
     expect(workflow).toContain("--format firebase-batches");
     expect(workflow).toContain("--batch-size 1");
-    expect(workflow).toContain("--only");
-    expect(workflow).toContain("createBatch addBatchLine planLabelingBatch scanSourcePallet");
-    expect(workflow).toContain("reconcileLabelingBatch closeLabelingBatch");
-    expect(workflow).toContain("cancelLabelingBatch getLabelingBatchDashboard");
+    expect(workflow).toContain("--only cancelLabelingBatch getLabelingBatchDashboard");
     expect(workflow).toContain("timeout --signal=TERM --kill-after=60s 20m");
     expect(workflow).toContain('tee "$batch_log"');
     expect(workflow).toContain('tail -n 200 "$batch_log"');

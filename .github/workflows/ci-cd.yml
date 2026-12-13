@@ -736,18 +736,14 @@ jobs:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/firebase-sa/sa.json
         run: |
           # Gen2 deployments are submitted in parallel by the Firebase CLI. Keep
-          # this labeling release scoped to its changed callables. The target
+          # this labeling release scoped to its two new callables. The target
           # script still defaults to all validated exports for future releases
           # that do not pass --only.
           mapfile -t FUNCTION_BATCHES < <(
             python3 scripts/functions_deploy_targets.py \
               --format firebase-batches \
               --batch-size 1 \
-              --only \
-                createBatch addBatchLine planLabelingBatch scanSourcePallet \
-                confirmHandoff registerReturn createOutputPallets \
-                reconcileLabelingBatch closeLabelingBatch \
-                cancelLabelingBatch getLabelingBatchDashboard
+              --only cancelLabelingBatch getLabelingBatchDashboard
           )
           if [ "${#FUNCTION_BATCHES[@]}" -eq 0 ]; then
             echo "::error::Function target validation produced no deployment batches"
