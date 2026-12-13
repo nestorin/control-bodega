@@ -55,10 +55,13 @@ interface Producto {
   piezasPorCaja: string;
   cajasPorTarima: string;
   tarimasDeclaradas: number;
+  /** The canonical requested box quantity for this line. */
+  requestedBoxes?: number;
 }
 
 interface TarimaEscaneada {
   id: string;
+  productoId?: string;
   productoNombre: string;
   timestamp: string;
   cajas?: number;
@@ -282,8 +285,20 @@ function fromFirestoreShipment(
       piezasPorCaja: "",
       cajasPorTarima: "",
       tarimasDeclaradas: declaredCount,
+      // Legacy documents may not have requestedBoxes; if missing, it stays undefined
+      // and the backend will reject completion with a recoverable error.
+      requestedBoxes: typeof line.requestedBoxes === "number" ? line.requestedBoxes : undefined,
     };
   });
+  const scannedProductIds = new Map(
+    fs.lines.flatMap((line) =>
+      line.palletsScanned.map((palletId) => [palletId, line.productId] as const),
+    ),
+  );
+  const tarimasEscaneadas = fs.tarimasEscaneadas.map((pallet) => ({
+    ...pallet,
+    productoId: pallet.productoId ?? scannedProductIds.get(pallet.id),
+  }));
 
   const statusMap: Record<ShipmentDoc["status"], EmbarqueStatus> = {
     PROGRAMMED: "programado",
@@ -307,7 +322,7 @@ function fromFirestoreShipment(
     bodega: catalogWarehouse?.nombre ?? fs.bodega,
     warehouseId,
     productos,
-    tarimasEscaneadas: fs.tarimasEscaneadas,
+    tarimasEscaneadas,
     // Compat: documents written before `evidencePhotos` carried `evidencia`.
     evidencePhotos: fs.evidencePhotos ?? fs.evidencia ?? {},
     status: statusMap[fs.status] || "programado",
@@ -350,6 +365,45 @@ function calcTarimasAuto(p: Producto, conversiones: EmbarqueConversion[]): numbe
 
 function totalTarimas(productos: Producto[]) {
   return productos.reduce((s, p) => s + p.tarimasDeclaradas, 0);
+}
+
+function allocateScannedPalletIds(productos: Producto[], pallets: TarimaEscaneada[]): string[][] {
+  const assigned = productos.map(() => [] as string[]);
+  for (const pallet of pallets) {
+    if (!pallet.productoId) continue;
+    const lineIndex = productos.findIndex(
+      (product, index) =>
+        (product.productId ?? product.id) === pallet.productoId &&
+        assigned[index].length < product.tarimasDeclaradas,
+    );
+    if (lineIndex >= 0) assigned[lineIndex].push(pallet.id);
+  }
+  return assigned;
+}
+
+function nextAvailableProductLine(
+  productos: Producto[],
+  pallets: TarimaEscaneada[],
+  productId: string,
+): Producto | undefined {
+  const allocated = allocateScannedPalletIds(productos, pallets);
+  const index = productos.findIndex(
+    (product, lineIndex) =>
+      (product.productId ?? product.id) === productId &&
+      allocated[lineIndex].length < product.tarimasDeclaradas,
+  );
+  return index < 0 ? undefined : productos[index];
+}
+
+function firstAvailableProductLine(
+  productos: Producto[],
+  pallets: TarimaEscaneada[],
+): Producto | undefined {
+  const allocated = allocateScannedPalletIds(productos, pallets);
+  const index = productos.findIndex(
+    (product, lineIndex) => allocated[lineIndex].length < product.tarimasDeclaradas,
+  );
+  return index < 0 ? undefined : productos[index];
 }
 
 function statusLabel(s: EmbarqueStatus) {
@@ -779,7 +833,7 @@ export function Paso1({
     onChange({ ...embarque, [field]: val });
   }
 
-  function updateProducto(idx: number, field: keyof Producto, val: string | number) {
+  function updateProducto(idx: number, field: keyof Producto, val: string | number | undefined) {
     const ps = embarque.productos.map((p, i) => {
       if (i !== idx) return p;
       const updated = { ...p, [field]: val };
@@ -1120,6 +1174,17 @@ export function Paso1({
                     </select>
                   </div>
                   <div>
+                    <Label>Cajas solicitadas</Label>
+                    <Input
+                      value={p.requestedBoxes ?? ""}
+                      onChange={(v) =>
+                        updateProducto(idx, "requestedBoxes", v === "" ? undefined : Number(v))
+                      }
+                      type="number"
+                      placeholder="Cantidad exacta en cajas"
+                    />
+                  </div>
+                  <div>
                     <Label>Precio unitario ($)</Label>
                     <Input
                       value={p.precioUnitario || ""}
@@ -1418,7 +1483,11 @@ function Paso2({
       scannedPalletQuantity = Number(pallet.quantity);
       canonicalId = pallet.qrIdentifier;
       // The product comes from the pallet, matched against the shipment lines.
-      const match = embarque.productos.find((p) => (p.productId ?? p.id) === pallet.productId);
+      const match = nextAvailableProductLine(
+        embarque.productos,
+        embarque.tarimasEscaneadas,
+        pallet.productId,
+      );
       if (!match) {
         setError(`La tarima ${rawId} no corresponde a ningún producto de este embarque`);
         setQrInput("");
@@ -1430,10 +1499,7 @@ function Paso2({
       // Local-only mode: there is no pallet registry to read, so the product
       // is resolved from the declared capacity.
       const scanned = embarque.tarimasEscaneadas;
-      const match = embarque.productos.find((p) => {
-        const used = scanned.filter((t) => t.productoNombre === p.nombre).length;
-        return used < p.tarimasDeclaradas;
-      });
+      const match = firstAvailableProductLine(embarque.productos, scanned);
       if (!match) {
         setError("No hay capacidad declarada para más tarimas en este embarque.");
         setQrInput("");
@@ -1459,6 +1525,7 @@ function Paso2({
         // Refresh will happen via updateActive, just update local state for immediate feedback
         const nueva: TarimaEscaneada = {
           id: canonicalId,
+          productoId: lineProductId,
           productoNombre: producto.nombre,
           cajas: scannedPalletQuantity,
           timestamp: new Date().toLocaleTimeString("es-MX", {
@@ -1486,6 +1553,7 @@ function Paso2({
     // Local-only logic
     const nueva: TarimaEscaneada = {
       id: canonicalId,
+      productoId: lineProductId,
       productoNombre: producto.nombre,
       timestamp: new Date().toLocaleTimeString("es-MX", {
         hour: "2-digit",
@@ -1509,14 +1577,55 @@ function Paso2({
     if (e.key === "Enter") handleScan();
   }
 
-  // per-product progress
-  const productoProgress = embarque.productos.map((p) => ({
-    ...p,
-    scanned: embarque.tarimasEscaneadas.filter((t) => t.productoNombre === p.nombre).length,
-    scannedBoxes: embarque.tarimasEscaneadas
-      .filter((t) => t.productoNombre === p.nombre)
-      .reduce((total, pallet) => total + (Number(pallet.cajas) || 0), 0),
-  }));
+  // Aggregate repeated lines by canonical product id before comparing boxes.
+  const productoProgress = Array.from(
+    embarque.productos
+      .reduce((byProduct, line) => {
+        const productId = line.productId ?? line.id;
+        const current = byProduct.get(productId) ?? {
+          ...line,
+          productId,
+          requestedBoxes: 0,
+          hasMissingRequestedBoxes: false,
+          tarimasDeclaradas: 0,
+        };
+        current.requestedBoxes = (current.requestedBoxes ?? 0) + (line.requestedBoxes ?? 0);
+        current.hasMissingRequestedBoxes ||= line.requestedBoxes == null;
+        current.tarimasDeclaradas += line.tarimasDeclaradas;
+        byProduct.set(productId, current);
+        return byProduct;
+      }, new Map<string, Producto & { hasMissingRequestedBoxes: boolean }>())
+      .values(),
+  ).map((product) => {
+    const scannedPallets = embarque.tarimasEscaneadas.filter((pallet) => {
+      if (pallet.productoId) return pallet.productoId === product.productId;
+      // Legacy scan rows may lack productId; resolve once to the canonical line id.
+      const matchingLine = embarque.productos.find((line) => line.nombre === pallet.productoNombre);
+      return (
+        matchingLine != null && (matchingLine.productId ?? matchingLine.id) === product.productId
+      );
+    });
+    return {
+      ...product,
+      scanned: scannedPallets.length,
+      scannedBoxes: scannedPallets.reduce(
+        (total, pallet) => total + (Number(pallet.cajas) || 0),
+        0,
+      ),
+      hasMismatch:
+        !product.hasMissingRequestedBoxes &&
+        product.requestedBoxes !==
+          scannedPallets.reduce((total, pallet) => total + (Number(pallet.cajas) || 0), 0),
+    };
+  });
+
+  // Check for any mismatches that would block completion
+  const mismatchLines = productoProgress.filter(
+    (p) => p.requestedBoxes != null && p.scannedBoxes !== p.requestedBoxes,
+  );
+  const hasAnyMismatch = mismatchLines.length > 0;
+  const missingRequestedBoxes = productoProgress.filter((p) => p.hasMissingRequestedBoxes);
+  const hasMissingRequestedBoxes = missingRequestedBoxes.length > 0;
 
   return (
     <div className="flex flex-col gap-5">
@@ -1674,17 +1783,22 @@ function Paso2({
         </p>
         <div className="flex flex-col gap-3">
           {productoProgress.map((p) => {
-            const pct = p.tarimasDeclaradas
-              ? Math.min(100, (p.scanned / p.tarimasDeclaradas) * 100)
-              : 0;
+            const missingBoxes = p.hasMissingRequestedBoxes;
+            const requestedBoxes = missingBoxes ? undefined : p.requestedBoxes;
+            const boxesPct =
+              requestedBoxes != null && requestedBoxes > 0
+                ? Math.min(100, (p.scannedBoxes / requestedBoxes) * 100)
+                : 0;
+            const showMismatch = requestedBoxes != null && p.scannedBoxes !== requestedBoxes;
             return (
-              <div key={p.id}>
+              <div key={p.productId ?? p.id}>
                 <div className="flex justify-between mb-1">
                   <p
                     className="text-[13px] text-[#172126]"
                     style={{ fontFamily: "'Inter', sans-serif" }}
                   >
-                    {p.nombre}
+                    {p.nombre}{" "}
+                    <span className="text-[11px] text-[#607078]">({p.productId ?? p.id})</span>
                   </p>
                   <p
                     className="text-[12px] font-bold text-[#607078]"
@@ -1694,14 +1808,33 @@ function Paso2({
                   </p>
                 </div>
                 <p className="mb-1 text-xs text-[#607078]">
-                  Pedido: {p.cantidad} cajas · Verificadas: {p.scannedBoxes} cajas
+                  Solicitadas: {requestedBoxes != null ? requestedBoxes : "—"} cajas · Verificadas:{" "}
+                  {p.scannedBoxes} cajas
                 </p>
+                {showMismatch && (
+                  <p className="mb-1 text-xs text-red-600 font-medium">
+                    ⚠ Diferencia: {p.scannedBoxes - requestedBoxes! > 0 ? "+" : ""}
+                    {p.scannedBoxes - requestedBoxes!} cajas (no se puede cerrar)
+                  </p>
+                )}
+                {missingBoxes && (
+                  <p className="mb-1 text-xs text-amber-600 font-medium">
+                    ⚠ Cantidad solicitada no definida (no se puede cerrar)
+                  </p>
+                )}
                 <div className="bg-[#dce4e7] h-[6px] rounded-full overflow-hidden">
                   <div
                     className="h-full rounded-full transition-all"
                     style={{
-                      width: `${pct}%`,
-                      background: pct >= 100 ? "#16845b" : "#f2b84b",
+                      width: `${p.requestedBoxes != null ? boxesPct : 0}%`,
+                      background:
+                        showMismatch || missingBoxes
+                          ? "#c0392b"
+                          : requestedBoxes != null
+                            ? boxesPct >= 100
+                              ? "#16845b"
+                              : "#f2b84b"
+                            : "#c0392b",
                     }}
                   />
                 </div>
@@ -1716,7 +1849,7 @@ function Paso2({
             <strong className="text-[#172126]">{embarque.tarimasEscaneadas.length}</strong> /{" "}
             {tarimasTotales} tarimas
           </p>
-          {showCerrar && (
+          {showCerrar && !hasAnyMismatch && !hasMissingRequestedBoxes && (
             <Btn onClick={onNext}>
               Cerrar carga del embarque
               <svg
@@ -1731,6 +1864,12 @@ function Paso2({
               >
                 <polyline points="9 18 15 12 9 6" />
               </svg>
+            </Btn>
+          )}
+          {(hasAnyMismatch || hasMissingRequestedBoxes) && (
+            <Btn variant="secondary" disabled>
+              Cerrar carga del embarque —{" "}
+              {hasAnyMismatch ? "cajas no coinciden" : "faltan cantidades"}
             </Btn>
           )}
         </div>
@@ -2769,13 +2908,9 @@ export default function Embarques({
       // from the state that is being persisted, never from the previous state:
       // a pallet that was just scanned must not be dropped from the document
       // the moment the client writes it back.
+      const palletsByLine = allocateScannedPalletIds(updated.productos, updated.tarimasEscaneadas);
       lines.forEach((line, i) => {
-        const product = updated.productos[i];
-        if (!product) return;
-        const scanned = updated.tarimasEscaneadas.filter(
-          (t) => t.productoNombre === product.nombre,
-        );
-        line.palletsScanned = scanned.map((t) => t.id);
+        line.palletsScanned = palletsByLine[i] ?? [];
       });
 
       const shipmentUpdate: Record<string, unknown> = {
@@ -2952,6 +3087,70 @@ export default function Embarques({
     if (linesWithoutDeclaredCount(activeEmbarque.productos).length > 0) {
       setErrorFs(
         "No se puede cerrar el embarque: declara la cantidad de tarimas de cada línea del embarque.",
+      );
+      return;
+    }
+
+    // Compare one aggregate per canonical product id, matching Paso 2 progress.
+    const requestedByProduct = new Map<
+      string,
+      { product: Producto; boxes: number; missing: boolean }
+    >();
+    for (const line of activeEmbarque.productos) {
+      const productId = line.productId ?? line.id;
+      const aggregate = requestedByProduct.get(productId) ?? {
+        product: line,
+        boxes: 0,
+        missing: false,
+      };
+      if (line.requestedBoxes == null) aggregate.missing = true;
+      else aggregate.boxes += line.requestedBoxes;
+      requestedByProduct.set(productId, aggregate);
+    }
+    const scannedByProduct = new Map<string, number>();
+    for (const pallet of activeEmbarque.tarimasEscaneadas) {
+      const matchingLine = activeEmbarque.productos.find((line) =>
+        pallet.productoId
+          ? (line.productId ?? line.id) === pallet.productoId
+          : line.nombre === pallet.productoNombre,
+      );
+      if (!matchingLine) continue;
+      const productId = matchingLine.productId ?? matchingLine.id;
+      scannedByProduct.set(
+        productId,
+        (scannedByProduct.get(productId) ?? 0) + (Number(pallet.cajas) || 0),
+      );
+    }
+    const mismatchProducts = [...requestedByProduct.entries()]
+      .filter(
+        ([productId, requested]) =>
+          !requested.missing && requested.boxes !== (scannedByProduct.get(productId) ?? 0),
+      )
+      .map(([productId, requested]) => ({
+        product: requested.product,
+        requestedBoxes: requested.boxes,
+        scannedBoxes: scannedByProduct.get(productId) ?? 0,
+      }));
+
+    if (mismatchProducts.length > 0) {
+      const details = mismatchProducts
+        .map(
+          ({ product, requestedBoxes, scannedBoxes }) =>
+            `${product.nombre} (${product.productId ?? product.id}): solicitadas ${requestedBoxes} cajas, escaneadas ${scannedBoxes} cajas (diferencia ${scannedBoxes - requestedBoxes > 0 ? "+" : ""}${scannedBoxes - requestedBoxes})`,
+        )
+        .join("; ");
+      setErrorFs(
+        `No se puede cerrar el embarque: las cajas escaneadas no coinciden con las solicitadas. ${details}`,
+      );
+      return;
+    }
+
+    // Check for missing requestedBoxes (legacy records)
+    const missingRequestedBoxes = activeEmbarque.productos.filter((p) => p.requestedBoxes == null);
+    if (missingRequestedBoxes.length > 0) {
+      const names = missingRequestedBoxes.map((p) => p.nombre).join(", ");
+      setErrorFs(
+        `No se puede cerrar el embarque: las siguientes líneas no tienen cantidad de cajas solicitada definida: ${names}. Actualizá el embarque para declarar las cajas solicitadas.`,
       );
       return;
     }

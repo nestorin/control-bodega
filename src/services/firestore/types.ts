@@ -273,6 +273,13 @@ export interface ShipmentLine {
    * `quantity`.
    */
   precioUnitario?: number;
+  /**
+   * The canonical requested box quantity for this line.
+   * This is the authoritative value that scanned pallet boxes are compared against.
+   * It is separate from `quantity` (pallet count) and `cantidad` (commercial quantity in `unit`).
+   * If missing or ambiguous (legacy records), completion is rejected with a recoverable error.
+   */
+  requestedBoxes?: number;
 }
 
 export interface AuditEventDoc extends BaseDoc {

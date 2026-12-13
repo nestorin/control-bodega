@@ -743,7 +743,7 @@ jobs:
             python3 scripts/functions_deploy_targets.py \
               --format firebase-batches \
               --batch-size 1 \
-              --only cancelLabelingBatch getLabelingBatchDashboard
+              --only cancelLabelingBatch getLabelingBatchDashboard confirm_shipment
           )
           if [ "${#FUNCTION_BATCHES[@]}" -eq 0 ]; then
             echo "::error::Function target validation produced no deployment batches"

@@ -118,7 +118,9 @@ const shipmentDoc = (overrides: Record<string, unknown> = {}) => ({
   cliente: "Cliente QA",
   bodega: "Tehuacan-2",
   warehouseId: SHIPMENT_WAREHOUSE_ID,
-  lines: [{ productId: "CB0401", quantity: "1", unit: "cajas", palletsScanned: [] }],
+  lines: [
+    { productId: "CB0401", quantity: "1", unit: "cajas", palletsScanned: [], requestedBoxes: 10 },
+  ],
   tarimasEscaneadas: [],
   evidencePhotos: {},
   status: "IN_PROGRESS",
@@ -190,7 +192,7 @@ describe("Embarques shipment line quantity", () => {
     await user.click(screen.getByRole("button", { name: "Validar" }));
 
     expect(await screen.findByText(/CB0401 · 10 cajas/)).toBeInTheDocument();
-    expect(screen.getByText(/Pedido: 1 cajas · Verificadas: 10 cajas/)).toBeInTheDocument();
+    expect(screen.getByText(/Solicitadas: 10 cajas · Verificadas: 10 cajas/)).toBeInTheDocument();
 
     await waitFor(() => expect(mocks.update).toHaveBeenCalled());
     const payload = mocks.update.mock.calls.at(-1)?.[1] as {
@@ -212,6 +214,7 @@ describe("Embarques shipment line quantity", () => {
           quantity: 1,
           unit: "cajas",
           palletsScanned: [CANONICAL_QR],
+          requestedBoxes: 10,
         },
       ],
       tarimasEscaneadas: [
@@ -219,6 +222,7 @@ describe("Embarques shipment line quantity", () => {
           id: CANONICAL_QR,
           productoNombre: "CB0401",
           timestamp: "10:00",
+          cajas: 10,
         },
       ],
     });
@@ -244,7 +248,19 @@ describe("Embarques shipment line quantity", () => {
 
   it("keeps a numeric string quantity completable", async () => {
     const user = userEvent.setup();
-    seedShipment({ paso: 3, evidencePhotos: COMPLETE_EVIDENCE });
+    seedShipment({
+      paso: 3,
+      evidencePhotos: COMPLETE_EVIDENCE,
+      lines: [
+        {
+          productId: "CB0401",
+          quantity: "1",
+          unit: "cajas",
+          palletsScanned: [],
+          requestedBoxes: 1,
+        },
+      ],
+    });
     renderScreen();
 
     await user.click(await screen.findByRole("button", { name: /Continuar/ }));
@@ -258,7 +274,15 @@ describe("Embarques shipment line quantity", () => {
     seedShipment({
       paso: 3,
       evidencePhotos: COMPLETE_EVIDENCE,
-      lines: [{ productId: "CB0401", quantity: "no legible", unit: "cajas", palletsScanned: [] }],
+      lines: [
+        {
+          productId: "CB0401",
+          quantity: "no legible",
+          unit: "cajas",
+          palletsScanned: [],
+          requestedBoxes: 1,
+        },
+      ],
     });
     renderScreen();
 
@@ -269,12 +293,125 @@ describe("Embarques shipment line quantity", () => {
     expect(screen.getByText(/no declaran una cantidad de tarimas válida/)).toBeInTheDocument();
   });
 
+  it("shows missing requested boxes instead of substituting the commercial quantity", async () => {
+    const user = userEvent.setup();
+    seedShipment({
+      lines: [
+        {
+          productId: "CB0401",
+          quantity: 1,
+          unit: "piezas",
+          cantidad: 120,
+          palletsScanned: [],
+          requestedBoxes: undefined,
+        },
+      ],
+    });
+    renderScreen();
+
+    await user.click(await screen.findByRole("button", { name: /Continuar/ }));
+
+    expect(await screen.findByText(/Solicitadas: — cajas/)).toBeInTheDocument();
+    expect(screen.getByText(/Cantidad solicitada no definida/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /faltan cantidades/ })).toBeDisabled();
+  });
+
+  it("aggregates duplicate product lines into one requested-versus-scanned total", async () => {
+    const user = userEvent.setup();
+    seedShipment({
+      lines: [
+        { productId: "CB0401", quantity: 1, unit: "cajas", palletsScanned: [], requestedBoxes: 20 },
+        { productId: "CB0401", quantity: 1, unit: "cajas", palletsScanned: [], requestedBoxes: 30 },
+      ],
+      tarimasEscaneadas: [
+        {
+          id: "pallet-a",
+          productoId: "CB0401",
+          productoNombre: "CB0401",
+          timestamp: "10:00",
+          cajas: 20,
+        },
+        {
+          id: "pallet-b",
+          productoId: "CB0401",
+          productoNombre: "CB0401",
+          timestamp: "10:01",
+          cajas: 30,
+        },
+      ],
+    });
+    renderScreen();
+
+    await user.click(await screen.findByRole("button", { name: /Continuar/ }));
+
+    expect(await screen.findByText(/Solicitadas: 50 cajas/)).toBeInTheDocument();
+    expect(screen.getByText(/Verificadas: 50 cajas/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cerrar carga del embarque" })).toBeEnabled();
+  });
+
+  it("assigns repeated-product scans once each within declared line capacity", async () => {
+    const user = userEvent.setup();
+    const secondQr = "TQR-second-001";
+    const thirdQr = "TQR-third-001";
+    seedShipment({
+      lines: [
+        { productId: "CB0401", quantity: 1, unit: "cajas", palletsScanned: [], requestedBoxes: 10 },
+        { productId: "CB0401", quantity: 2, unit: "cajas", palletsScanned: [], requestedBoxes: 30 },
+      ],
+      tarimasEscaneadas: [],
+    });
+    mocks.getPalletByQR.mockImplementation((qr: string, warehouseIds: string[]) =>
+      Promise.resolve(
+        warehouseIds.includes(SHIPMENT_WAREHOUSE_ID) &&
+          [CANONICAL_QR, secondQr, thirdQr].includes(qr)
+          ? { ...palletDoc, qrIdentifier: qr, quantity: qr === secondQr ? 20 : 10 }
+          : null,
+      ),
+    );
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: /Continuar/ }));
+
+    const input = screen.getByPlaceholderText("Escanear QR o ingresar ID de tarima…");
+    for (const [index, qr] of [CANONICAL_QR, secondQr, thirdQr].entries()) {
+      await user.type(input, qr);
+      await user.click(screen.getByRole("button", { name: "Validar" }));
+      await waitFor(() => expect(mocks.scanPallet).toHaveBeenCalledTimes(index + 1));
+      await waitFor(() => expect(mocks.update).toHaveBeenCalled());
+      await user.clear(input);
+    }
+
+    const persisted = mocks.update.mock.calls.at(-1)?.[1] as {
+      lines: Array<{
+        productId: string;
+        quantity: number;
+        requestedBoxes: number;
+        palletsScanned: string[];
+      }>;
+    };
+    expect(persisted.lines.map((line) => line.palletsScanned)).toEqual([
+      [CANONICAL_QR],
+      [secondQr, thirdQr],
+    ]);
+    expect(persisted.lines.reduce((sum, line) => sum + line.palletsScanned.length, 0)).toBe(3);
+    expect(await screen.findByText(/Solicitadas: 40 cajas/)).toBeInTheDocument();
+    expect(screen.getByText(/Verificadas: 40 cajas/)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Cerrar carga del embarque" })).toBeEnabled();
+  });
+
   it("lets the operator declare the missing count and then close the shipment", async () => {
     const user = userEvent.setup();
     seedShipment({
       paso: 3,
       evidencePhotos: COMPLETE_EVIDENCE,
-      lines: [{ productId: "CB0401", quantity: "no legible", unit: "cajas", palletsScanned: [] }],
+      lines: [
+        {
+          productId: "CB0401",
+          quantity: "no legible",
+          unit: "cajas",
+          palletsScanned: [],
+          requestedBoxes: 1,
+        },
+      ],
     });
     renderScreen();
 

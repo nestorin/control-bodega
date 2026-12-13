@@ -60,6 +60,24 @@ def _error(message: str) -> https_fn.HttpsError:
     return https_fn.HttpsError("failed-precondition", message)
 
 
+def _validate_requested_box_totals(requested_by_product: dict, scanned_by_product: dict, missing_products: set) -> None:
+    """Require requested and physically scanned box totals to match per product."""
+    for product_id, requested in requested_by_product.items():
+        scanned = scanned_by_product.get(product_id, 0)
+        if product_id in missing_products:
+            raise _error(
+                f"Product {product_id}: cantidad de cajas solicitada no definida. "
+                "Actualizá el embarque para declarar las cajas solicitadas."
+            )
+        if requested != scanned:
+            diff = scanned - requested
+            raise _error(
+                f"Product {product_id}: solicitadas {requested} cajas, "
+                f"escaneadas {scanned} cajas (diferencia {diff:+d}). "
+                "Corregí el plan o escaneá las tarimas correctas antes de cerrar."
+            )
+
+
 def _shipment_evidence_prefix(warehouse_id: str, shipment_id: str) -> str:
     return f"organizations/{ORG_ID}/warehouses/{warehouse_id}/shipments/{shipment_id}/evidence/"
 
@@ -224,7 +242,9 @@ def confirm_shipment(req: https_fn.CallableRequest):
         lines = shipment.get("lines")
         if not isinstance(lines, list) or not lines or len(lines) > 30:
             raise _error("Shipment lines are invalid")
-        requested = {}
+        requested_pallets = {}
+        requested_boxes = {}
+        missing_requested_boxes = set()
         pallet_ids = []
         for line in lines:
             if not isinstance(line, dict):
@@ -232,6 +252,7 @@ def confirm_shipment(req: https_fn.CallableRequest):
             product_id = line.get("productId")
             quantity = line.get("quantity")
             scanned = line.get("palletsScanned")
+            requested_boxes_val = line.get("requestedBoxes")
             if (
                 not isinstance(product_id, str)
                 or not product_id
@@ -247,7 +268,15 @@ def confirm_shipment(req: https_fn.CallableRequest):
                 raise _error("Shipment line has invalid types or limits")
             if len(scanned) != quantity:
                 raise _error(f"Product {product_id}: scanned pallets mismatch")
-            requested[product_id] = requested.get(product_id, 0) + quantity
+            requested_pallets[product_id] = requested_pallets.get(product_id, 0) + quantity
+            # Validate requestedBoxes if present
+            if requested_boxes_val is not None:
+                if isinstance(requested_boxes_val, bool) or not isinstance(requested_boxes_val, int) or requested_boxes_val < 0:
+                    raise _error(f"Product {product_id}: requestedBoxes must be a non-negative integer")
+            if requested_boxes_val is None:
+                missing_requested_boxes.add(product_id)
+            else:
+                requested_boxes[product_id] = requested_boxes.get(product_id, 0) + requested_boxes_val
             pallet_ids.extend(scanned)
         if len(pallet_ids) != len(set(pallet_ids)):
             raise _error("Duplicate pallet scan")
@@ -255,7 +284,7 @@ def confirm_shipment(req: https_fn.CallableRequest):
         if len(pallet_ids) > 30:
             raise _error("Shipment exceeds the Firestore pallet validation limit")
 
-        product_ids = sorted(requested)
+        product_ids = sorted(requested_pallets)
         lock_refs = [
             db.document(
                 f"organizations/{ORG_ID}/inventory_locks/{warehouse_id}_{product_id}"
@@ -345,17 +374,22 @@ def confirm_shipment(req: https_fn.CallableRequest):
             unit = pallet.get("unit")
             pallet_units[pallet_id] = unit if isinstance(unit, str) and unit else None
 
-        # The requested stock is the BOXES the scanned pallets carry. `requested`
-        # keeps the declared PALLET counts, which only drive the lock refs.
-        requested_boxes = {}
+        # The actual boxes the scanned pallets carry.
+        actual_scanned_boxes = {}
         for line in lines:
             product_id = line["productId"]
             boxes = sum(pallet_boxes[pallet_id] for pallet_id in line["palletsScanned"])
-            requested_boxes[product_id] = requested_boxes.get(product_id, 0) + boxes
+            actual_scanned_boxes[product_id] = actual_scanned_boxes.get(product_id, 0) + boxes
+
+        # Compare product totals consistently: duplicate lines for one product
+        # aggregate on both requested and physically scanned boxes.
+        _validate_requested_box_totals(
+            requested_boxes, actual_scanned_boxes, missing_requested_boxes
+        )
 
         # Firestore Python transactions support query reads; stock and pallets
         # are therefore re-read before any writes in the same transaction.
-        for product_id, required_boxes in requested_boxes.items():
+        for product_id, required_boxes in actual_scanned_boxes.items():
             movement_query = (
                 db.collection(f"organizations/{ORG_ID}/inventory_movements")
                 .where("warehouseId", "==", warehouse_id)

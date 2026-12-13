@@ -14,6 +14,7 @@ function product(overrides: Partial<ShipmentLineProductLike> = {}): ShipmentLine
     cantidad: 24,
     precioUnitario: 10,
     tarimasDeclaradas: 2,
+    requestedBoxes: 48,
     ...overrides,
   };
 }
@@ -45,6 +46,7 @@ describe("toShipmentLines", () => {
         palletsScanned: [],
         cantidad: 24,
         precioUnitario: 10,
+        requestedBoxes: 48,
       },
     ]);
   });
@@ -69,6 +71,26 @@ describe("toShipmentLines", () => {
     const [line] = toShipmentLines([product({ tarimasDeclaradas: Number.NaN })]);
 
     expect(line.quantity).toBe(0);
+  });
+
+  it("persists the canonical requested box quantity", () => {
+    const [line] = toShipmentLines([product({ requestedBoxes: 50 })]);
+
+    expect(line.requestedBoxes).toBe(50);
+  });
+
+  it("does not infer requested boxes from a commercial quantity in another unit", () => {
+    const [line] = toShipmentLines([
+      product({ unidad: "piezas", cantidad: 120, requestedBoxes: undefined }),
+    ]);
+    expect(line.cantidad).toBe(120);
+    expect(line.requestedBoxes).toBeUndefined();
+  });
+
+  it("normalizes a non-finite requested box quantity to undefined", () => {
+    const [line] = toShipmentLines([product({ requestedBoxes: Number.NaN })]);
+
+    expect(line.requestedBoxes).toBeUndefined();
   });
 
   it("falls back to the row id when the product has no catalog id", () => {

@@ -21,6 +21,8 @@ export interface ShipmentLineProductLike {
   precioUnitario: number;
   /** The number of pallets the operator declares for this line. */
   tarimasDeclaradas: number;
+  /** The canonical requested box quantity for this line. */
+  requestedBoxes?: number;
 }
 
 /**
@@ -76,6 +78,9 @@ function toFiniteNumber(value: unknown): number {
  * `precioUnitario` are the commercial values the operator entered. The
  * backend ignores the commercial fields; they exist so the shipment keeps
  * what the operator sees.
+ *
+ * `requestedBoxes` is the canonical requested box quantity - this is what
+ * the scanned pallet boxes will be compared against for completion validation.
  */
 export function toShipmentLines(productos: ShipmentLineProductLike[]): ShipmentLine[] {
   return productos.map((product) => ({
@@ -86,5 +91,9 @@ export function toShipmentLines(productos: ShipmentLineProductLike[]): ShipmentL
     palletsScanned: [],
     cantidad: toFiniteNumber(product.cantidad),
     precioUnitario: toFiniteNumber(product.precioUnitario),
+    requestedBoxes:
+      product.requestedBoxes != null && Number.isFinite(product.requestedBoxes)
+        ? Math.max(0, Math.trunc(product.requestedBoxes))
+        : undefined,
   }));
 }

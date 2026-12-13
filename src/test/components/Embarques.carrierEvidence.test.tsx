@@ -144,9 +144,17 @@ const shipmentDoc = (overrides: Record<string, unknown> = {}) => ({
   bodega: "Tehuacan-2",
   warehouseId: SHIPMENT_WAREHOUSE_ID,
   lines: [
-    { productId: "CB0401", quantity: 1, unit: "cajas", palletsScanned: ["TQR-zwecewem-001"] },
+    {
+      productId: "CB0401",
+      quantity: 1,
+      unit: "cajas",
+      palletsScanned: ["TQR-zwecewem-001"],
+      requestedBoxes: 1,
+    },
   ],
-  tarimasEscaneadas: [{ id: "TQR-zwecewem-001", productoNombre: "CB0401", timestamp: "10:00" }],
+  tarimasEscaneadas: [
+    { id: "TQR-zwecewem-001", productoNombre: "CB0401", timestamp: "10:00", cajas: 1 },
+  ],
   evidencePhotos: EVIDENCE_WITHOUT_CARRIER,
   status: "IN_PROGRESS",
   paso: 3,

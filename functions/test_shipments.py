@@ -266,6 +266,7 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
                     "quantity": 1,
                     "unit": "pallet",
                     "palletsScanned": [pallet_id],
+                    "requestedBoxes": 1,
                 }],
             }),
             lot_path: lot_snapshot,
@@ -354,6 +355,7 @@ class ShipmentMovementTimestampTests(unittest.TestCase):
                     "quantity": 1,
                     "unit": "pallet",
                     "palletsScanned": [pallet_id],
+                    "requestedBoxes": 1,
                 }],
             }),
             lot_path: lot_snapshot,
@@ -399,7 +401,7 @@ class ShipmentLedgerBoxTests(unittest.TestCase):
     """
 
     def _confirm_shipment_with_boxes(
-        self, *, pallet_boxes=6, pallet_unit="cajas", line_unit="", stock=6
+        self, *, pallet_boxes=6, requested_boxes=None, pallet_unit="cajas", line_unit="", stock=6
     ):
         org_id = shipments.ORG_ID
         shipment_id = "shipment-ledger-1"
@@ -427,6 +429,7 @@ class ShipmentLedgerBoxTests(unittest.TestCase):
                     "quantity": 1,
                     "unit": line_unit,
                     "palletsScanned": [pallet_id],
+                    "requestedBoxes": pallet_boxes if requested_boxes is None else requested_boxes,
                 }],
             }),
             lot_path: lot_snapshot,
@@ -447,6 +450,7 @@ class ShipmentLedgerBoxTests(unittest.TestCase):
             ],
         }
         transaction = _Transaction(documents, queries)
+        self.last_transaction = transaction
         request = SimpleNamespace(
             auth=SimpleNamespace(uid="operator-1"),
             data={"shipmentId": shipment_id, "operationId": "shipment-ledger-operation-1"},
@@ -458,6 +462,64 @@ class ShipmentLedgerBoxTests(unittest.TestCase):
         ):
             result = inspect.unwrap(shipments.confirm_shipment)(request)
 
+        return result, transaction, org_id
+
+    def _confirm_shipment_fixture(self, lines, pallet_boxes_by_id):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-ledger-multi"
+        warehouse_id = "wh_tehuacan_1"
+        lot_documents = {}
+        pallet_snapshots = []
+        for pallet_id, (product_id, boxes) in pallet_boxes_by_id.items():
+            lot_path, lot_snapshot = _lot_projection_document(
+                org_id, warehouse_id, product_id, boxes=100
+            )
+            lot_documents[lot_path] = lot_snapshot
+            pallet_snapshots.append(
+                _pallet_snapshot(
+                    org_id, warehouse_id, pallet_id, product_id, boxes=boxes
+                )
+            )
+        documents = {
+            f"organizations/{org_id}/users/operator-1": _Snapshot({
+                "userId": "operator-1",
+                "organizationId": org_id,
+                "status": "ACTIVE",
+                "role": "OPERATOR",
+                "warehouseId": warehouse_id,
+            }),
+            f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
+                "organizationId": org_id,
+                "warehouseId": warehouse_id,
+                "status": "IN_PROGRESS",
+                "evidencePhotos": _shipment_evidence(org_id, warehouse_id, shipment_id),
+                "lines": lines,
+            }),
+            **lot_documents,
+        }
+        queries = {
+            f"organizations/{org_id}/inventory_movements": [
+                _Snapshot({
+                    "warehouseId": warehouse_id,
+                    "productId": product_id,
+                    "direction": "IN",
+                    "quantity": 100,
+                })
+                for product_id in {product_id for product_id, _ in pallet_boxes_by_id.values()}
+            ],
+            "pallets": pallet_snapshots,
+        }
+        transaction = _Transaction(documents, queries)
+        self.last_transaction = transaction
+        request = SimpleNamespace(
+            auth=SimpleNamespace(uid="operator-1"),
+            data={"shipmentId": shipment_id, "operationId": "shipment-ledger-multi-operation"},
+        )
+        with (
+            patch.object(shipments.firestore, "client", return_value=_Database(transaction)),
+            patch.object(shipments.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            result = inspect.unwrap(shipments.confirm_shipment)(request)
         return result, transaction, org_id
 
     def _out_movement(self, transaction, org_id):
@@ -504,6 +566,102 @@ class ShipmentLedgerBoxTests(unittest.TestCase):
         movement = self._out_movement(transaction, org_id)
         self.assertEqual(movement["quantity"], 6)
 
+    def test_requested_50_scanned_48_rejects_before_any_transaction_write(self):
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._confirm_shipment_with_boxes(pallet_boxes=48, requested_boxes=50, stock=100)
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(self.last_transaction.sets, [])
+        self.assertEqual(self.last_transaction.updates, [])
+
+    def test_requested_box_totals_aggregate_repeated_lines_for_same_product(self):
+        shipments._validate_requested_box_totals(
+            {"product-1": 50}, {"product-1": 50}, set()
+        )
+
+    def test_requested_box_totals_do_not_offset_mismatch_between_products(self):
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            shipments._validate_requested_box_totals(
+                {"product-1": 50, "product-2": 20},
+                {"product-1": 48, "product-2": 22},
+                set(),
+            )
+        self.assertIn("product-1", raised.exception.message)
+
+    def test_requested_box_totals_accept_exact_48_and_50_box_sums(self):
+        shipments._validate_requested_box_totals({"product-1": 48}, {"product-1": 48}, set())
+        shipments._validate_requested_box_totals({"product-1": 50}, {"product-1": 50}, set())
+
+    def test_exact_48_and_50_box_shipments_write_physical_quantity_and_lot_delta(self):
+        for boxes in (48, 50):
+            with self.subTest(boxes=boxes):
+                result, transaction, org_id = self._confirm_shipment_with_boxes(
+                    pallet_boxes=boxes, stock=100
+                )
+                self.assertEqual(result["status"], "COMPLETED")
+                self.assertEqual(self._out_movement(transaction, org_id)["quantity"], boxes)
+                lot_updates = [
+                    payload for ref, payload in transaction.updates
+                    if "/lotes_caducidades/" in ref.path
+                ]
+                self.assertEqual(len(lot_updates), 1)
+                self.assertEqual(lot_updates[0]["cajas"], 100 - boxes)
+
+    def test_multiple_scanned_pallets_sum_boxes_and_decrement_lot_projection(self):
+        result, transaction, org_id = self._confirm_shipment_fixture(
+            lines=[{
+                "productId": "product-1",
+                "quantity": 2,
+                "unit": "cajas",
+                "palletsScanned": ["pallet-a", "pallet-b"],
+                "requestedBoxes": 48,
+            }],
+            pallet_boxes_by_id={
+                "pallet-a": ("product-1", 18),
+                "pallet-b": ("product-1", 30),
+            },
+        )
+
+        self.assertEqual(result["status"], "COMPLETED")
+        movement = self._out_movement(transaction, org_id)
+        self.assertEqual(movement["quantity"], 48)
+        lot_updates = [
+            payload for reference, payload in transaction.updates
+            if "/lotes_caducidades/" in reference.path
+        ]
+        self.assertEqual(len(lot_updates), 1)
+        self.assertEqual(lot_updates[0]["cajas"], 52)
+
+    def test_multi_product_surplus_cannot_offset_shortage_and_rejects_before_writes(self):
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self._confirm_shipment_fixture(
+                lines=[
+                    {
+                        "productId": "product-1",
+                        "quantity": 1,
+                        "unit": "cajas",
+                        "palletsScanned": ["pallet-a"],
+                        "requestedBoxes": 50,
+                    },
+                    {
+                        "productId": "product-2",
+                        "quantity": 1,
+                        "unit": "cajas",
+                        "palletsScanned": ["pallet-b"],
+                        "requestedBoxes": 20,
+                    },
+                ],
+                pallet_boxes_by_id={
+                    "pallet-a": ("product-1", 48),
+                    "pallet-b": ("product-2", 22),
+                },
+            )
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertIn("product-1", raised.exception.message)
+        self.assertEqual(self.last_transaction.sets, [])
+        self.assertEqual(self.last_transaction.updates, [])
+
 
 class ShipmentSuperAdminMembershipTests(unittest.TestCase):
     """Regression coverage for SUPER_ADMIN as a real Firestore membership role."""
@@ -531,6 +689,7 @@ class ShipmentSuperAdminMembershipTests(unittest.TestCase):
                     "quantity": 1,
                     "unit": "pallet",
                     "palletsScanned": [pallet_id],
+                    "requestedBoxes": 1,
                 }],
             }),
             lot_path: lot_snapshot,
@@ -889,6 +1048,7 @@ class ShipmentCompletionEvidenceTests(unittest.TestCase):
                     "quantity": 1,
                     "unit": "pallet",
                     "palletsScanned": [pallet_id],
+                    "requestedBoxes": 1,
                 }],
             }),
             lot_path: lot_snapshot,
@@ -988,6 +1148,7 @@ class ShipmentPalletResolutionIndexTests(unittest.TestCase):
                     "quantity": 1,
                     "unit": "cajas",
                     "palletsScanned": scanned_ids,
+                    "requestedBoxes": 6,
                 }],
             }),
             lot_path: lot_snapshot,

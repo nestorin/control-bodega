@@ -1128,9 +1128,13 @@ export class ShipmentService extends BaseService<ShipmentDoc> {
     }
 
     // Find the line for this product
-    const lineIndex = shipment.lines.findIndex((l) => l.productId === productId);
+    const lineIndex = shipment.lines.findIndex(
+      (line) => line.productId === productId && line.palletsScanned.length < line.quantity,
+    );
     if (lineIndex === -1) {
-      throw new Error("El producto de esta tarima no está en el embarque");
+      throw new Error(
+        "El producto de esta tarima no tiene capacidad declarada disponible en el embarque",
+      );
     }
 
     const updatedLines = [...shipment.lines];
