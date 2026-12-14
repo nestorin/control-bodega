@@ -315,6 +315,38 @@ service cloud.firestore {
         allow delete: if isOrgAdmin(orgId);
       }
 
+      // ===== CONVERSIONES (Etiquetado) =====
+      // Immutable history pattern: only CREATE allowed (new version = new document).
+      // Updates are forbidden to preserve immutable history. New versions = new documents with incremented version.
+      match /conversiones/{conversionId} {
+        // Lectura: roles con acceso a Etiquetado
+        allow read: if isMemberOf(orgId) &&
+          getUserMembership(orgId).data.role in ['SUPERVISOR', 'GERENTE_ALMACEN', 'ADMIN', 'SUPER_ADMIN'];
+        
+        // Escritura: solo CREATE (nueva versión = nuevo documento).
+        // NO se permite UPDATE para preservar historial inmutable.
+        // Nueva versión = nuevo documento con version incrementada y effectiveFrom = now.
+        allow create: if isMemberOf(orgId) &&
+          getUserMembership(orgId).data.role in ['GERENTE_ALMACEN', 'ADMIN', 'SUPER_ADMIN'] &&
+          request.resource.data.keys().hasAll([
+            'productId', 'warehouseId', 'boxesPerPalletIn', 'boxesPerPalletOut',
+            'unit', 'approvedBy', 'approvedAt', 'effectiveFrom', 'version'
+          ])
+          && request.resource.data.boxesPerPalletIn is int && request.resource.data.boxesPerPalletIn > 0
+          && request.resource.data.boxesPerPalletOut is int && request.resource.data.boxesPerPalletOut > 0
+          && request.resource.data.unit == 'cajas'
+          && request.resource.data.version is int && request.resource.data.version >= 1
+          && request.resource.data.effectiveFrom is timestamp
+          && (request.resource.data.effectiveTo == null || request.resource.data.effectiveTo is timestamp);
+        
+        // Update PROHIBIDO - usar CREATE con versión incrementada
+        // allow update: if false;
+        
+        // Delete: solo SUPER_ADMIN (auditoría histórica)
+        allow delete: if isMemberOf(orgId) &&
+          getUserMembership(orgId).data.role == 'SUPER_ADMIN';
+      }
+
       // ===== PURCHASE ORDERS =====
       match /purchase_orders/{poId} {
         allow read: if isMemberOf(orgId) && canAccessWarehouse(orgId, resource.data.warehouseId);

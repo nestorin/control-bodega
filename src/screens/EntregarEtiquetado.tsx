@@ -14,13 +14,13 @@ import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
 import { QRScanner } from "@/components/labeling/QRScanner";
 import { EvidencePreview } from "@/components/labeling/EvidencePreview";
-import type { LabelingAssignment } from "@/types/labeling";
+import type { LabelingAssignment, LabelingAvailablePallet } from "@/types/labeling";
 
 export function EntregarEtiquetado() {
   const { currentBatch, status, lines, assignments, isLoading, confirmHandoff, setError } =
     useLabelingBatch();
 
-  const { eligibleProducts, catalogosLoading } = useLabelingCatalog();
+  const { availablePallets, catalogosLoading } = useLabelingCatalog();
 
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [scannedAssignment, setScannedAssignment] = useState<LabelingAssignment | null>(null);
@@ -38,43 +38,50 @@ export function EntregarEtiquetado() {
 
   const handleQRScan = useCallback(
     (qrCode: string) => {
-      // Buscar línea por QR
-      const line = Array.from(lines.values()).find((l: any) => {
-        const product = eligibleProducts.find((p) => p.id === l.productId);
-        return product && qrCode.includes(product.id);
-      });
+      // Buscar en availablePallets.sourcePallets por qrIdentifier
+      let foundPallet: LabelingAvailablePallet | null = null;
+      let foundSource: { palletId: string; qrIdentifier: string; boxes: number } | null = null;
 
-      if (line) {
-        const line = Array.from(lines.values()).find((l: any) => {
-          const product = eligibleProducts.find(
-            (p: any) => qrCode.includes(p.id) || qrCode.includes(p.sku),
-          );
-          return product && l.productId === product.id;
-        });
+      for (const pallet of availablePallets) {
+        const source = pallet.sourcePallets.find((s) => qrCode.includes(s.qrIdentifier));
+        if (source) {
+          foundPallet = pallet;
+          foundSource = source;
+          break;
+        }
+      }
+
+      if (foundPallet && foundSource) {
+        // lines is Map<string, LabelingLine> - cast values to access trackingKey
+        const line = Array.from(lines.values()).find(
+          (l) => (l as any).trackingKey === foundPallet!.trackingKey,
+        );
 
         if (line) {
           const assignment: LabelingAssignment = {
             assignmentId: `assign-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
             batchId: currentBatch?.batchId || "",
-            sourcePalletId: qrCode,
-            sourceQr: qrCode,
+            sourcePalletId: foundSource!.palletId,
+            sourceQr: foundSource!.qrIdentifier,
             trackingKey: (line as any).trackingKey,
-            sourceBoxes: (line as any).estimatedBoxes,
-            confirmedBoxes: (line as any).estimatedBoxes,
+            sourceBoxes: foundSource!.boxes,
+            confirmedBoxes: foundSource!.boxes,
             status: "active",
             actor: "current_user",
             createdAt: new Date().toISOString(),
             idempotencyKey: `idem-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
           };
           setScannedAssignment(assignment);
-          setConfirmedBoxes((line as any).estimatedBoxes);
+          setConfirmedBoxes(foundSource!.boxes);
           setShowQRScanner(false);
+        } else {
+          setError(`No se encontró línea en el lote para el producto escaneado`);
         }
       } else {
-        setError(`No se encontró línea asociada al QR: ${qrCode}`);
+        setError(`No se encontró tarima en IN_LABELING para QR: ${qrCode}`);
       }
     },
-    [lines, eligibleProducts, currentBatch, setError],
+    [lines, availablePallets, currentBatch, setError],
   );
 
   const handleConfirmHandoff = useCallback(async () => {
@@ -211,12 +218,9 @@ export function EntregarEtiquetado() {
                     <div>
                       <p className="text-gray-500">Producto</p>
                       <p className="font-medium text-gray-900">
-                        {eligibleProducts.find((p: any) => {
-                          const line = Array.from(lines.values()).find(
-                            (l: any) => l.trackingKey === scannedAssignment.trackingKey,
-                          );
-                          return line && p.id === (line as any).productId;
-                        })?.name || "—"}
+                        {availablePallets.find(
+                          (p: any) => p.trackingKey === scannedAssignment.trackingKey,
+                        )?.productName || "—"}
                       </p>
                     </div>
                     <div>

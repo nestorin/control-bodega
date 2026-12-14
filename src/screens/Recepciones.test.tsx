@@ -6,6 +6,30 @@ import { mergePalletStatuses } from "@/domains/reception/receptionResume";
 import type { PalletDoc } from "@/services/firestore/types";
 import type { PlannedReceptionPallet } from "@/services/firestore/types";
 
+// Helper to create complete PalletDoc for tests
+function createTestPalletDoc(overrides: Partial<PalletDoc> = {}): PalletDoc {
+  return {
+    id: "pallet-test",
+    qrIdentifier: "TQR-TEST-001",
+    receptionId: "rec-test",
+    warehouseId: "wh_tehuacan_1",
+    productId: "prod-test",
+    quantity: 10,
+    unit: "cajas",
+    status: "CREATED",
+    palletNumber: 1,
+    organizationId: "org-1",
+    createdAt: {} as any,
+    updatedAt: {} as any,
+    // New required fields
+    palletKind: "STANDARD",
+    createdFrom: "RECEPTION",
+    sourcePalletIds: [],
+    originProcessId: "rec-test",
+    ...overrides,
+  };
+}
+
 const firestoreScenario = vi.hoisted(() => ({
   enabled: false,
   receptions: [] as any[],
@@ -202,7 +226,7 @@ describe("mergePalletStatuses", () => {
     ];
 
     const realPallets: PalletDoc[] = [
-      {
+      createTestPalletDoc({
         id: "pallet-1",
         qrIdentifier: "TQR-1-001",
         receptionId: "rec-1",
@@ -213,10 +237,8 @@ describe("mergePalletStatuses", () => {
         status: "RECEIVED",
         palletNumber: 1,
         organizationId: "org-1",
-        createdAt: {} as any,
-        updatedAt: {} as any,
-      },
-      {
+      }),
+      createTestPalletDoc({
         id: "pallet-2",
         qrIdentifier: "TQR-1-002",
         receptionId: "rec-1",
@@ -227,9 +249,7 @@ describe("mergePalletStatuses", () => {
         status: "CREATED",
         palletNumber: 2,
         organizationId: "org-1",
-        createdAt: {} as any,
-        updatedAt: {} as any,
-      },
+      }),
     ];
 
     const merged = mergePalletStatuses(planned, realPallets);
@@ -256,7 +276,7 @@ describe("mergePalletStatuses", () => {
     ];
 
     const realPallets: PalletDoc[] = [
-      {
+      createTestPalletDoc({
         id: "pallet-2",
         qrIdentifier: "TQR-1-002",
         receptionId: "rec-1",
@@ -267,9 +287,7 @@ describe("mergePalletStatuses", () => {
         status: "RECEIVED",
         palletNumber: 2,
         organizationId: "org-1",
-        createdAt: {} as any,
-        updatedAt: {} as any,
-      },
+      }),
     ];
 
     const merged = mergePalletStatuses(planned, realPallets);
@@ -292,7 +310,7 @@ describe("mergePalletStatuses", () => {
     ];
 
     const realPallets: PalletDoc[] = [
-      {
+      createTestPalletDoc({
         id: "pallet-1",
         qrIdentifier: "TQR-1-001",
         receptionId: "rec-1",
@@ -303,9 +321,7 @@ describe("mergePalletStatuses", () => {
         status: "STORED",
         palletNumber: 1,
         organizationId: "org-1",
-        createdAt: {} as any,
-        updatedAt: {} as any,
-      },
+      }),
     ];
 
     const merged = mergePalletStatuses(planned, realPallets);
@@ -328,7 +344,7 @@ describe("mergePalletStatuses", () => {
     ];
 
     const realPallets: PalletDoc[] = [
-      {
+      createTestPalletDoc({
         id: "pallet-1",
         qrIdentifier: "TQR-1-001",
         receptionId: "rec-1",
@@ -339,9 +355,7 @@ describe("mergePalletStatuses", () => {
         status: "BLOCKED",
         palletNumber: 1,
         organizationId: "org-1",
-        createdAt: {} as any,
-        updatedAt: {} as any,
-      },
+      }),
     ];
 
     const merged = mergePalletStatuses(planned, realPallets);

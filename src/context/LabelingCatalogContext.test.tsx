@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LabelingCatalogProvider, useLabelingCatalogContext } from "./LabelingCatalogContext";
 
 const harness = vi.hoisted(() => ({
-  productsGetAll: vi.fn(),
+  palletsGetByWarehouse: vi.fn(),
 }));
 
 vi.mock("@/lib/firebase", () => ({ db: {} }));
@@ -12,7 +12,7 @@ vi.mock("@/config/featureFlags", () => ({
 }));
 vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
-    products: { getAll: harness.productsGetAll },
+    pallets: { getByWarehouse: harness.palletsGetByWarehouse },
   }),
 }));
 
@@ -29,14 +29,14 @@ function Probe() {
 
 describe("LabelingCatalogProvider", () => {
   beforeEach(() => {
-    harness.productsGetAll.mockReset();
+    harness.palletsGetByWarehouse.mockReset();
   });
 
   it("deduplicates a child-triggered request while the provider load is pending", async () => {
-    let resolveProducts!: (value: { data: never[] }) => void;
-    harness.productsGetAll.mockReturnValue(
+    let resolvePallets!: (value: never[]) => void;
+    harness.palletsGetByWarehouse.mockReturnValue(
       new Promise((resolve) => {
-        resolveProducts = resolve;
+        resolvePallets = resolve;
       }),
     );
 
@@ -46,19 +46,19 @@ describe("LabelingCatalogProvider", () => {
       </LabelingCatalogProvider>,
     );
 
-    await waitFor(() => expect(harness.productsGetAll).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(harness.palletsGetByWarehouse).toHaveBeenCalledTimes(1));
     await act(async () => {
       screen.getByRole("button", { name: "reload" }).click();
-      resolveProducts({ data: [] });
+      resolvePallets([]);
     });
 
     expect(screen.getByTestId("loading")).toHaveTextContent("false");
-    expect(harness.productsGetAll).toHaveBeenCalledTimes(1);
+    expect(harness.palletsGetByWarehouse).toHaveBeenCalledTimes(1);
   });
 
   it("settles loading and records the timeout error without retrying", async () => {
     vi.useFakeTimers();
-    harness.productsGetAll.mockReturnValue(new Promise(() => {}));
+    harness.palletsGetByWarehouse.mockReturnValue(new Promise(() => {}));
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
 
     try {
@@ -73,10 +73,9 @@ describe("LabelingCatalogProvider", () => {
       });
 
       expect(screen.getByTestId("loading")).toHaveTextContent("false");
-      expect(screen.getByTestId("error")).toHaveTextContent("Timeout loading eligible products");
-      expect(harness.productsGetAll).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId("error")).toHaveTextContent("Timeout loading available pallets");
+      expect(harness.palletsGetByWarehouse).toHaveBeenCalledTimes(1);
     } finally {
-      errorSpy.mockRestore();
       vi.useRealTimers();
     }
   });

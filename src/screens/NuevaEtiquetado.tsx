@@ -13,7 +13,7 @@ import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
 import { BatchForm } from "@/components/labeling/BatchForm";
 import { QRScanner } from "@/components/labeling/QRScanner";
 import { EvidencePreview } from "@/components/labeling/EvidencePreview";
-import type { LabelingLine } from "@/types/labeling";
+import type { LabelingLine, LabelingAvailablePallet } from "@/types/labeling";
 
 export function NuevaEtiquetado() {
   const {
@@ -29,15 +29,19 @@ export function NuevaEtiquetado() {
     setError,
   } = useLabelingBatch();
 
-  const { labelingCompanies, eligibleProducts, catalogosLoading } = useLabelingCatalog();
+  const { labelingCompanies, availablePallets, catalogosLoading } = useLabelingCatalog();
 
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [scannedProduct, setScannedProduct] = useState<{
     productId: string;
+    trackingKey: string;
     lot: string;
     expiry: string;
     estimatedBoxes: number;
     estimatedPallets: number;
+    sourcePalletId: string; // Real pallet ID from IN_LABELING
+    sourceQr: string; // QR identifier
+    availableBoxes: number; // Available boxes on that pallet
   } | null>(null);
 
   const handleClose = useCallback(() => {
@@ -47,24 +51,47 @@ export function NuevaEtiquetado() {
 
   const handleQRScan = useCallback(
     (qrCode: string) => {
-      // Buscar producto por QR (TQR-OC123-1)
+      // Buscar tarima fuente por QR (TQR-OC123-1)
       // El QR tiene formato TQR-{ocNumber}-{tarimaIndex}
-      // Buscar en productos elegibles por coincidencia
-      const product = eligibleProducts.find((p) => qrCode.includes(p.id) || qrCode.includes(p.sku));
-      if (product) {
+      // Buscar en sourcePallets de availablePallets por coincidencia de qrIdentifier
+      let found: LabelingAvailablePallet | null = null;
+      let foundSource = null;
+      for (const pallet of availablePallets) {
+        const source = pallet.sourcePallets.find((s) => qrCode.includes(s.qrIdentifier));
+        if (source) {
+          found = pallet;
+          foundSource = source;
+          break;
+        }
+      }
+      if (found && foundSource) {
+        let expiryStr = "";
+        if (found.expiryDate) {
+          if (typeof found.expiryDate === "object" && "toDate" in found.expiryDate) {
+            expiryStr = found.expiryDate.toDate().toISOString().split("T")[0];
+          } else if (typeof found.expiryDate === "string") {
+            expiryStr = found.expiryDate.split("T")[0];
+          } else if (found.expiryDate instanceof Date) {
+            expiryStr = found.expiryDate.toISOString().split("T")[0];
+          }
+        }
         setScannedProduct({
-          productId: product.id,
-          lot: "",
-          expiry: "",
+          productId: found.productId,
+          trackingKey: found.trackingKey,
+          lot: found.lot,
+          expiry: expiryStr,
           estimatedBoxes: 1,
           estimatedPallets: 1,
+          sourcePalletId: foundSource.palletId, // Real pallet ID from IN_LABELING
+          sourceQr: foundSource.qrIdentifier, // QR identifier
+          availableBoxes: foundSource.boxes, // Available boxes on that pallet
         });
         setShowQRScanner(false);
       } else {
         setError(`Producto no encontrado para QR: ${qrCode}`);
       }
     },
-    [eligibleProducts, setError],
+    [availablePallets, setError],
   );
 
   const handleSaveDraft = useCallback(() => {
@@ -194,19 +221,43 @@ export function NuevaEtiquetado() {
               <div className="space-y-2 text-sm">
                 <p>
                   <span className="font-medium">Producto:</span>{" "}
-                  {eligibleProducts.find((p) => p.id === scannedProduct.productId)?.name ||
-                    "Desconocido"}
+                  {availablePallets.find((p) => p.productId === scannedProduct.productId)
+                    ?.productName || "Desconocido"}
                 </p>
                 <p>
                   <span className="font-medium">SKU:</span>{" "}
-                  {eligibleProducts.find((p) => p.id === scannedProduct.productId)?.sku || "—"}
+                  {availablePallets.find((p) => p.productId === scannedProduct.productId)?.sku ||
+                    "—"}
+                </p>
+                <p>
+                  <span className="font-medium">Lote:</span> {scannedProduct.lot || "—"}
+                </p>
+                <p>
+                  <span className="font-medium">Caducidad:</span> {scannedProduct.expiry || "—"}
+                </p>
+                <p>
+                  <span className="font-medium">Cajas disponibles:</span>{" "}
+                  {availablePallets.find((p) => p.productId === scannedProduct.productId)
+                    ?.availableBoxes || 0}
                 </p>
               </div>
               <div className="mt-4 flex gap-2">
                 <button
                   onClick={() => {
-                    // Agregar línea con el producto escaneado
-                    setScannedProduct(null);
+                    if (scannedProduct) {
+                      addLine({
+                        trackingKey: scannedProduct.trackingKey,
+                        productId: scannedProduct.productId,
+                        lot: scannedProduct.lot,
+                        expiry: scannedProduct.expiry,
+                        estimatedBoxes: scannedProduct.estimatedBoxes,
+                        estimatedPallets: scannedProduct.estimatedPallets,
+                        // Pass source pallet info for traceability
+                        sourcePalletId: scannedProduct.sourcePalletId,
+                        sourceQr: scannedProduct.sourceQr,
+                      });
+                      setScannedProduct(null);
+                    }
                   }}
                   className="flex-1 px-3 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
                 >

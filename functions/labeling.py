@@ -603,16 +603,40 @@ def planLabelingBatch(req: https_fn.CallableRequest):
 
         total_boxes = 0
         total_pallets = 0
+        tracking_keys = []
         for line_snap in lines_snapshots:
             line = line_snap.to_dict() or {}
             estimated_boxes = line.get("estimatedBoxes", 0)
             estimated_pallets = line.get("estimatedPallets", 0)
+            tracking_key = line.get("trackingKey")
             if estimated_boxes <= 0:
                 raise https_fn.HttpsError("invalid-argument", "estimatedBoxes must be positive")
             if estimated_pallets <= 0:
                 raise https_fn.HttpsError("invalid-argument", "estimatedPallets must be positive")
+            if not tracking_key:
+                raise https_fn.HttpsError("invalid-argument", "line missing trackingKey")
             total_boxes += estimated_boxes
             total_pallets += estimated_pallets
+            tracking_keys.append(tracking_key)
+
+        # Global duplicate check: verify no trackingKey in this batch
+        # already exists in another batch (not this one) in the same warehouse.
+        # Uses collection group query across all batches in the warehouse.
+        if tracking_keys:
+            for tracking_key in tracking_keys:
+                lines_cg_query = (
+                    root.collection_group("lines")
+                    .where("organizationId", "==", ORG_ID)
+                    .where("warehouseId", "==", warehouse_id)
+                    .where("trackingKey", "==", tracking_key)
+                    .where("batchId", "!=", payload["batchId"])
+                )
+                existing = read_documents(transaction, lines_cg_query.limit(1))
+                if existing:
+                    raise https_fn.HttpsError(
+                        "already-exists",
+                        f"TRACKING_KEY_EXISTS_GLOBAL: {tracking_key} ya existe en otro lote"
+                    )
 
         audit_ref = root.collection("auditEvents").document()
         now = firestore.SERVER_TIMESTAMP

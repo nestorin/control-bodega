@@ -862,12 +862,16 @@ export class PalletService extends BaseService<PalletDoc> {
     });
   }
 
-  async getByWarehouse(warehouseId: string, status?: PalletDoc["status"]): Promise<PalletDoc[]> {
+  async getByWarehouse(
+    warehouseId: string,
+    status?: PalletDoc["status"],
+    limit?: number,
+  ): Promise<PalletDoc[]> {
     const whereClauses: Array<[string, any, any]> = [["warehouseId", "==", warehouseId]];
     if (status) whereClauses.push(["status", "==", status]);
     return this.collectionGroupQuery("pallets", {
       where: whereClauses,
-      limit: 43,
+      limit,
     });
   }
 

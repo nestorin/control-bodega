@@ -14,7 +14,7 @@ import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
 import { QRScanner } from "@/components/labeling/QRScanner";
 import { DiscrepancyDialog } from "@/components/labeling/DiscrepancyDialog";
-import type { LabelingAssignment } from "@/types/labeling";
+import type { LabelingAssignment, LabelingAvailablePallet } from "@/types/labeling";
 
 const SHORTAGE_REASONS = [
   { value: "damaged_merchandise", label: "Mercancía dañada" },
@@ -28,7 +28,7 @@ export function RecibirEtiquetado() {
   const { currentBatch, status, lines, assignments, isLoading, registerReturn, setError } =
     useLabelingBatch();
 
-  const { eligibleProducts, catalogosLoading } = useLabelingCatalog();
+  const { availablePallets, catalogosLoading } = useLabelingCatalog();
 
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [scannedAssignment, setScannedAssignment] = useState<LabelingAssignment | null>(null);
@@ -55,39 +55,49 @@ export function RecibirEtiquetado() {
         setShortageBoxes(0);
         setShowQRScanner(false);
       } else {
-        // Buscar en líneas por QR de origen
-        const line = Array.from(lines.values()).find((l: any) => {
-          const product = eligibleProducts.find(
-            (p: any) => qrCode.includes(p.id) || qrCode.includes(p.sku),
-          );
-          return product && l.productId === product.id;
-        });
+        // Buscar en availablePallets.sourcePallets por qrIdentifier
+        let foundPallet: LabelingAvailablePallet | null = null;
+        let foundSource: { palletId: string; qrIdentifier: string; boxes: number } | null = null;
 
-        const typedLine = line as any;
-        if (typedLine) {
-          // Create a temporary assignment-like object
-          setScannedAssignment({
-            assignmentId: `assign-${Date.now()}`,
-            batchId: currentBatch?.batchId || "",
-            sourcePalletId: qrCode,
-            sourceQr: qrCode,
-            trackingKey: typedLine.trackingKey,
-            sourceBoxes: typedLine.estimatedBoxes,
-            confirmedBoxes: typedLine.assignedBoxes,
-            status: "active",
-            actor: "system",
-            createdAt: new Date().toISOString(),
-            idempotencyKey: `idem-${Date.now()}`,
-          } as any);
-          setReceivedBoxes(typedLine.assignedBoxes);
-          setShortageBoxes(0);
-          setShowQRScanner(false);
+        for (const pallet of availablePallets) {
+          const source = pallet.sourcePallets.find((s) => qrCode.includes(s.qrIdentifier));
+          if (source) {
+            foundPallet = pallet;
+            foundSource = source;
+            break;
+          }
+        }
+
+        if (foundPallet && foundSource) {
+          const line = Array.from(lines.values()).find(
+            (l) => (l as any).trackingKey === foundPallet!.trackingKey,
+          );
+          if (line) {
+            setScannedAssignment({
+              assignmentId: `assign-${Date.now()}`,
+              batchId: currentBatch?.batchId || "",
+              sourcePalletId: foundSource!.palletId,
+              sourceQr: foundSource!.qrIdentifier,
+              trackingKey: (line as any).trackingKey,
+              sourceBoxes: foundSource!.boxes,
+              confirmedBoxes: (line as any).assignedBoxes || (line as any).estimatedBoxes,
+              status: "active",
+              actor: "system",
+              createdAt: new Date().toISOString(),
+              idempotencyKey: `idem-${Date.now()}`,
+            });
+            setReceivedBoxes(foundSource!.boxes);
+            setShortageBoxes(0);
+            setShowQRScanner(false);
+          } else {
+            setError(`No se encontró línea en el lote para el producto escaneado`);
+          }
         } else {
-          setError(`No se encontró asignación o línea para QR: ${qrCode}`);
+          setError(`No se encontró tarima en IN_LABELING para QR: ${qrCode}`);
         }
       }
     },
-    [assignments, lines, eligibleProducts, currentBatch, setError],
+    [lines, availablePallets, currentBatch, setError],
   );
 
   const maxReceivable = useMemo(() => {

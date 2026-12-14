@@ -1,7 +1,9 @@
 /**
  * LabelingCatalogContext — Labeling Module Phase 2
  *
- * Catalogs loading/sync with Firestore: labeling companies, products eligible for labeling.
+ * Catalogs loading/sync with Firestore: labeling companies, tarimas disponibles para etiquetado.
+ * Consulta tarimas en estado IN_LABELING (fuente real), no flags de producto.
+ * Agrupa por trackingKey (productId|lote|expiry) y suma cajas disponibles.
  * Uses useReducer for state management.
  */
 
@@ -15,7 +17,7 @@ import {
   useRef,
   ReactNode,
 } from "react";
-import type { LabelingCompany, LabelingEligibleProduct } from "@/types/labeling";
+import type { LabelingCompany, LabelingAvailablePallet } from "@/types/labeling";
 import { createFirestoreServices } from "@/services/firestore";
 import { db } from "@/lib/firebase";
 import { isFeatureEnabled } from "@/config/featureFlags";
@@ -27,7 +29,7 @@ import { ORGANIZATION_ID } from "@/config/organization";
 
 interface LabelingCatalogState {
   labelingCompanies: any[];
-  eligibleProducts: LabelingEligibleProduct[];
+  availablePallets: LabelingAvailablePallet[];
   catalogosLoading: boolean;
   catalogosError: Error | null;
 }
@@ -36,12 +38,12 @@ type LabelingCatalogAction =
   | { type: "SET_LOADING"; payload: boolean }
   | { type: "SET_ERROR"; payload: Error | null }
   | { type: "SET_COMPANIES"; payload: any[] }
-  | { type: "SET_ELIGIBLE_PRODUCTS"; payload: any[] }
+  | { type: "SET_AVAILABLE_PALLETS"; payload: LabelingAvailablePallet[] }
   | { type: "RESET_ALL" };
 
 const initialState: LabelingCatalogState = {
   labelingCompanies: [],
-  eligibleProducts: [],
+  availablePallets: [],
   catalogosLoading: false,
   catalogosError: null,
 };
@@ -57,8 +59,8 @@ function labelingCatalogReducer(
       return { ...state, catalogosError: action.payload };
     case "SET_COMPANIES":
       return { ...state, labelingCompanies: action.payload };
-    case "SET_ELIGIBLE_PRODUCTS":
-      return { ...state, eligibleProducts: action.payload };
+    case "SET_AVAILABLE_PALLETS":
+      return { ...state, availablePallets: action.payload };
     case "RESET_ALL":
       return initialState;
     default:
@@ -94,98 +96,163 @@ export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogP
     ]);
   }
 
-  const loadCatalogs = useCallback(async () => {
-    // The provider owns the initial load. Keep concurrent callers (including
-    // React StrictMode's effect replay) on the same request rather than
-    // allowing empty catalogs to trigger an endless retry loop.
-    if (loadingRequestRef.current) {
-      return loadingRequestRef.current;
+  // Build trackingKey from pallet data - uses same format as trackingKey.ts (productId|lot|expiryDateString)
+  function buildTrackingKey(pallet: any): string {
+    let expiryKey = "";
+    if (pallet.expiryDate) {
+      if (typeof pallet.expiryDate === "object" && "toDate" in pallet.expiryDate) {
+        // Firestore Timestamp
+        expiryKey = pallet.expiryDate.toDate().toISOString().split("T")[0];
+      } else if (typeof pallet.expiryDate === "object" && "seconds" in pallet.expiryDate) {
+        // Firestore Timestamp (seconds)
+        expiryKey = new Date(pallet.expiryDate.seconds * 1000).toISOString().split("T")[0];
+      } else if (typeof pallet.expiryDate === "string") {
+        // Already a string (YYYY-MM-DD or ISO)
+        expiryKey = pallet.expiryDate.split("T")[0];
+      } else if (pallet.expiryDate instanceof Date) {
+        expiryKey = pallet.expiryDate.toISOString().split("T")[0];
+      }
     }
+    return `${pallet.productId}|${pallet.lot ?? ""}|${expiryKey}`;
+  }
 
-    if (!canQuery || !isFeatureEnabled("USE_FIRESTORE_LABELING_CATALOGOS") || !db) {
-      return;
-    }
+  const loadCatalogs = useCallback(
+    async (warehouseId?: string) => {
+      // The provider owns the initial load. Keep concurrent callers (including
+      // React StrictMode's effect replay) on the same request rather than
+      // allowing empty catalogs to trigger an endless retry loop.
+      if (loadingRequestRef.current) {
+        return loadingRequestRef.current;
+      }
 
-    const request = (async () => {
-      dispatch({ type: "SET_LOADING", payload: true });
-      dispatch({ type: "SET_ERROR", payload: null });
+      if (!canQuery || !isFeatureEnabled("USE_FIRESTORE_LABELING_CATALOGOS") || !db) {
+        return;
+      }
 
-      try {
-        const services = createFirestoreServices(db, ORGANIZATION_ID);
+      const targetWarehouseId = warehouseId ?? "piloto-1";
 
-        // Load labeling companies (if collection exists)
-        const [companiesResult, productsResult] = await Promise.allSettled([
-          // Try to get labeling companies - may not exist yet
-          Promise.resolve({ data: [] }),
-          // Get products that are lotControlled AND expiryControlled (eligible for labeling)
-          withTimeout(
-            services.products.getAll({
-              where: [
-                ["lotControlled", "==", true],
-                ["expiryControlled", "==", true],
-              ],
-              orderBy: ["name", "asc"],
-            }),
-            10000,
-            "Timeout loading eligible products",
-          ),
-        ]);
+      const request = (async () => {
+        dispatch({ type: "SET_LOADING", payload: true });
+        dispatch({ type: "SET_ERROR", payload: null });
 
-        if (productsResult.status === "fulfilled") {
+        try {
+          const services = createFirestoreServices(db, ORGANIZATION_ID);
+
+          // Load labeling companies (if collection exists) + available pallets IN_LABELING
+          const [companiesResult, palletsResult] = await Promise.allSettled([
+            // Try to get labeling companies - may not exist yet
+            Promise.resolve({ data: [] }),
+            // Get tarimas en IN_LABELING para el warehouse piloto
+            withTimeout(
+              services.pallets.getByWarehouse(targetWarehouseId, "IN_LABELING"),
+              10000,
+              "Timeout loading available pallets",
+            ),
+          ]);
+
+          if (palletsResult.status === "fulfilled") {
+            const pallets = palletsResult.value;
+
+            // Agrupar por trackingKey (productId|lote|expiry)
+            interface TrackingGroup {
+              productId: string;
+              productName: string;
+              sku: string;
+              lot: string;
+              expiryDate: any;
+              availableBoxes: number;
+              sourcePallets: Array<{ palletId: string; qrIdentifier: string; boxes: number }>;
+            }
+
+            const byTrackingKey = new Map<string, TrackingGroup>();
+
+            for (const pallet of pallets) {
+              const trackingKey = buildTrackingKey(pallet);
+              const existing = byTrackingKey.get(trackingKey) || {
+                productId: pallet.productId,
+                productName: (pallet as any).productName ?? pallet.productId,
+                sku: (pallet as any).sku ?? "",
+                lot: pallet.lot ?? "",
+                expiryDate: pallet.expiryDate,
+                availableBoxes: 0,
+                sourcePallets: [] as Array<{
+                  palletId: string;
+                  qrIdentifier: string;
+                  boxes: number;
+                }>,
+              };
+              existing.availableBoxes += pallet.quantity;
+              existing.sourcePallets.push({
+                palletId: pallet.id,
+                qrIdentifier: pallet.qrIdentifier,
+                boxes: pallet.quantity,
+              });
+              byTrackingKey.set(trackingKey, existing);
+            }
+
+            const availablePallets: LabelingAvailablePallet[] = Array.from(
+              byTrackingKey.entries(),
+            ).map(([trackingKey, data]) => ({
+              trackingKey,
+              productId: data.productId,
+              productName: data.productName,
+              sku: data.sku,
+              lot: data.lot,
+              expiryDate: data.expiryDate,
+              availableBoxes: data.availableBoxes,
+              sourcePallets: data.sourcePallets,
+            }));
+
+            dispatch({
+              type: "SET_AVAILABLE_PALLETS",
+              payload: availablePallets,
+            });
+          } else {
+            console.error("Failed to load available pallets:", palletsResult.reason);
+            dispatch({
+              type: "SET_ERROR",
+              payload:
+                palletsResult.reason instanceof Error
+                  ? palletsResult.reason
+                  : new Error("Error loading available pallets"),
+            });
+            dispatch({
+              type: "SET_AVAILABLE_PALLETS",
+              payload: [],
+            });
+          }
+
+          // For now, return empty companies (can be extended later)
           dispatch({
-            type: "SET_ELIGIBLE_PRODUCTS",
-            payload: productsResult.value.data.map((p: any) => ({
-              id: p.id,
-              name: p.name,
-              sku: p.sku,
-              lotControlled: p.lotControlled,
-              expiryControlled: p.expiryControlled,
-            })),
-          });
-        } else {
-          console.error("Failed to load eligible products:", productsResult.reason);
-          dispatch({
-            type: "SET_ERROR",
-            payload:
-              productsResult.reason instanceof Error
-                ? productsResult.reason
-                : new Error("Error loading eligible products"),
-          });
-          dispatch({
-            type: "SET_ELIGIBLE_PRODUCTS",
+            type: "SET_COMPANIES",
             payload: [],
           });
+        } catch (error) {
+          dispatch({
+            type: "SET_ERROR",
+            payload: error instanceof Error ? error : new Error("Error loading labeling catalogs"),
+          });
+        } finally {
+          dispatch({ type: "SET_LOADING", payload: false });
         }
+      })();
 
-        // For now, return empty companies (can be extended later)
-        dispatch({
-          type: "SET_COMPANIES",
-          payload: [],
-        });
-      } catch (error) {
-        dispatch({
-          type: "SET_ERROR",
-          payload: error instanceof Error ? error : new Error("Error loading labeling catalogs"),
-        });
+      loadingRequestRef.current = request;
+      try {
+        await request;
       } finally {
-        dispatch({ type: "SET_LOADING", payload: false });
+        loadingRequestRef.current = null;
       }
-    })();
-
-    loadingRequestRef.current = request;
-    try {
-      await request;
-    } finally {
-      loadingRequestRef.current = null;
-    }
-  }, [canQuery]);
+    },
+    [canQuery],
+  );
 
   const refreshCatalogs = useCallback(async () => {
-    await loadCatalogs();
+    await loadCatalogs("");
   }, [loadCatalogs]);
 
   useEffect(() => {
-    loadCatalogs();
+    loadCatalogs("");
   }, [loadCatalogs]);
 
   const value = useMemo<LabelingCatalogContextValue>(

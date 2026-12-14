@@ -166,6 +166,26 @@
         { "fieldPath": "qrIdentifier", "order": "ASCENDING" },
         { "fieldPath": "warehouseId", "order": "ASCENDING" }
       ]
+    },
+    {
+      "collectionGroup": "conversiones",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "productId", "order": "ASCENDING" },
+        { "fieldPath": "warehouseId", "order": "ASCENDING" },
+        { "fieldPath": "effectiveFrom", "order": "ASCENDING" },
+        { "fieldPath": "effectiveTo", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "lines",
+      "queryScope": "COLLECTION_GROUP",
+      "fields": [
+        { "fieldPath": "organizationId", "order": "ASCENDING" },
+        { "fieldPath": "warehouseId", "order": "ASCENDING" },
+        { "fieldPath": "trackingKey", "order": "ASCENDING" },
+        { "fieldPath": "batchId", "order": "ASCENDING" }
+      ]
     }
   ],
   "fieldOverrides": [

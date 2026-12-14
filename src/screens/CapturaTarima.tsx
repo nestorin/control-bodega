@@ -792,6 +792,11 @@ export default function CapturaTarima({
               lot: lotToSave,
               expiryDate: new Date(`${expiryToSave}T00:00:00.000Z`),
               status: "CREATED",
+              // New required fields for PalletDoc lineage
+              palletKind: "STANDARD",
+              createdFrom: "RECEPTION",
+              sourcePalletIds: [],
+              originProcessId: receptionId,
             },
           ],
           profile.userId,

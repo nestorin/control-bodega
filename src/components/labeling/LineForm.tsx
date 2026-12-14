@@ -1,15 +1,16 @@
 /**
  * LineForm — Formulario para editar una línea de etiquetado
  *
- * Permite editar: producto, lote, caducidad, cajas/pallets estimados.
+ * Permite editar: producto (trackingKey), lote, caducidad, cajas/pallets estimados.
  * Se usa dentro de BatchForm para agregar/editar líneas.
  */
 
 import { useCallback, useMemo, memo } from "react";
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
-import type { LabelingEligibleProduct } from "@/types/labeling";
+import type { LabelingAvailablePallet } from "@/types/labeling";
 
 interface LineFormData {
+  trackingKey: string;
   productId: string;
   lot: string;
   expiry: string; // YYYY-MM-DD
@@ -19,7 +20,7 @@ interface LineFormData {
 
 interface LineFormProps {
   line: LineFormData;
-  availableProducts: LabelingEligibleProduct[];
+  availablePallets: LabelingAvailablePallet[];
   onUpdate: (field: keyof LineFormData, value: any) => void;
   onRemove: () => void;
   index: number;
@@ -28,24 +29,24 @@ interface LineFormProps {
 
 function LineFormInner({
   line,
-  availableProducts,
+  availablePallets,
   onUpdate,
   onRemove,
   index,
   isLast,
 }: LineFormProps) {
-  const { eligibleProducts } = useLabelingCatalog();
+  const { availablePallets: catalogPallets } = useLabelingCatalog();
 
-  // Use passed products or fallback to catalog
-  const products = useMemo(
-    () => (availableProducts.length > 0 ? availableProducts : eligibleProducts),
-    [availableProducts, eligibleProducts],
+  // Use passed pallets or fallback to catalog
+  const pallets = useMemo(
+    () => (availablePallets.length > 0 ? availablePallets : catalogPallets),
+    [availablePallets, catalogPallets],
   );
 
-  const handleProductChange = useCallback(
-    (productId: string) => {
-      onUpdate("productId", productId);
-      // Clear lot/expiry when product changes
+  const handleTrackingKeyChange = useCallback(
+    (trackingKey: string) => {
+      onUpdate("trackingKey", trackingKey);
+      // Clear lot/expiry when trackingKey changes (will be auto-filled)
       onUpdate("lot", "");
       onUpdate("expiry", "");
     },
@@ -75,27 +76,40 @@ function LineFormInner({
       </div>
 
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-        {/* Producto */}
+        {/* Producto (trackingKey = productId|lote|expiry) */}
         <div className="md:col-span-2">
           <label className="block text-sm font-medium text-gray-700 mb-1">
-            Producto <span className="text-red-500">*</span>
+            Producto / Lote / Caducidad <span className="text-red-500">*</span>
           </label>
           <select
-            value={line.productId}
-            onChange={(e) => handleProductChange(e.target.value)}
+            value={line.trackingKey}
+            onChange={(e) => onUpdate("trackingKey", e.target.value)}
             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
             required
           >
-            <option value="">Seleccionar producto...</option>
-            {products.map((product) => (
-              <option key={product.id} value={product.id}>
-                {product.name} ({product.sku})
-              </option>
-            ))}
+            <option value="">Seleccionar producto/lote/caducidad...</option>
+            {pallets.map((pallet) => {
+              let expiryStr = "—";
+              if (pallet.expiryDate) {
+                if (typeof pallet.expiryDate === "object" && "toDate" in pallet.expiryDate) {
+                  expiryStr = pallet.expiryDate.toDate().toISOString().split("T")[0];
+                } else if (typeof pallet.expiryDate === "string") {
+                  expiryStr = pallet.expiryDate.split("T")[0];
+                } else if (pallet.expiryDate instanceof Date) {
+                  expiryStr = pallet.expiryDate.toISOString().split("T")[0];
+                }
+              }
+              return (
+                <option key={pallet.trackingKey} value={pallet.trackingKey}>
+                  {pallet.productName} (Lote: {pallet.lot || "—"}, Cad: {expiryStr}) —{" "}
+                  {pallet.availableBoxes} cajas disp.
+                </option>
+              );
+            })}
           </select>
         </div>
 
-        {/* Lote */}
+        {/* Lote (auto-filled from trackingKey) */}
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
             Lote <span className="text-red-500">*</span>
@@ -103,24 +117,21 @@ function LineFormInner({
           <input
             type="text"
             value={line.lot}
-            onChange={(e) => onUpdate("lot", e.target.value)}
-            placeholder="Ej: LOTE-2024-001"
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            required
+            readOnly
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-700"
           />
         </div>
 
-        {/* Caducidad */}
+        {/* Caducidad (auto-filled from trackingKey) */}
         <div>
           <label className="block text-sm font-medium text-gray-700 mb-1">
             Caducidad <span className="text-red-500">*</span>
           </label>
           <input
-            type="date"
+            type="text"
             value={line.expiry}
-            onChange={(e) => onUpdate("expiry", e.target.value)}
-            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-            required
+            readOnly
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-700"
           />
         </div>
 
@@ -160,7 +171,7 @@ function LineFormInner({
 
 export const LineForm = memo(function LineForm({
   line,
-  availableProducts = [],
+  availablePallets = [],
   onUpdate,
   onRemove,
   index,

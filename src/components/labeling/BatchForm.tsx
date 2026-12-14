@@ -10,10 +10,11 @@
 import { useState, useCallback, useMemo } from "react";
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
-import type { LabelingLine, LabelingCompany, LabelingEligibleProduct } from "@/types/labeling";
+import type { LabelingLine, LabelingCompany, LabelingAvailablePallet } from "@/types/labeling";
 import { buildTrackingKey } from "@/services/labeling/trackingKey";
 
 interface LineFormData {
+  trackingKey: string;
   productId: string;
   lot: string;
   expiry: string; // YYYY-MM-DD
@@ -28,7 +29,7 @@ export interface BatchFormProps {
 
 export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
   // Catalog data
-  const { labelingCompanies, eligibleProducts, catalogosLoading } = useLabelingCatalog();
+  const { labelingCompanies, availablePallets, catalogosLoading } = useLabelingCatalog();
 
   // Batch operations
   const {
@@ -51,13 +52,13 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
   const [lineForms, setLineForms] = useState<LineFormData[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  // Computed: available products for selection
-  const availableProducts = useMemo(() => eligibleProducts, [eligibleProducts]);
+  // Computed: available pallets for selection (grouped by trackingKey)
+  const availablePalletsForSelect = useMemo(() => availablePallets, [availablePallets]);
 
   // Validation helpers
   const validateLine = useCallback((line: LineFormData): string[] => {
     const errors: string[] = [];
-    if (!line.productId) errors.push("Producto es requerido");
+    if (!line.trackingKey) errors.push("Producto (trackingKey) es requerido");
     if (!line.lot.trim()) errors.push("Lote es requerido");
     if (!line.expiry) errors.push("Fecha de caducidad es requerida");
     if (line.estimatedBoxes <= 0) errors.push("Cajas estimadas debe ser > 0");
@@ -82,13 +83,32 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
   const handleAddLine = useCallback(() => {
     setLineForms((prev) => [
       ...prev,
-      { productId: "", lot: "", expiry: "", estimatedBoxes: 1, estimatedPallets: 1 },
+      {
+        trackingKey: "",
+        productId: "",
+        lot: "",
+        expiry: "",
+        estimatedBoxes: 1,
+        estimatedPallets: 1,
+      },
     ]);
   }, []);
 
   const handleUpdateLine = useCallback((index: number, field: keyof LineFormData, value: any) => {
     setLineForms((prev) =>
-      prev.map((line, i) => (i === index ? { ...line, [field]: value } : line)),
+      prev.map((line, i) => {
+        if (i !== index) return line;
+        const updated = { ...line, [field]: value };
+        // Auto-fill lot and expiry from trackingKey when it changes
+        if (field === "trackingKey" && value) {
+          const parts = value.split("|");
+          if (parts.length >= 3) {
+            updated.lot = parts[1] || "";
+            updated.expiry = parts[2] || "";
+          }
+        }
+        return updated;
+      }),
     );
   }, []);
 
@@ -117,14 +137,15 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
 
       // Add lines
       lineForms.forEach((line, i) => {
+        const pallet = availablePalletsForSelect.find((p) => p.trackingKey === line.trackingKey);
         addLine({
           lineId: `line-${i + 1}`,
-          trackingKey: buildTrackingKey(line.productId, line.lot, line.expiry),
-          productId: line.productId,
+          trackingKey: line.trackingKey,
+          productId: line.trackingKey.split("|")[0],
           productSnapshot: {
-            id: line.productId,
-            sku: availableProducts.find((p) => p.id === line.productId)?.sku || "",
-            name: availableProducts.find((p) => p.id === line.productId)?.name || "",
+            id: line.trackingKey.split("|")[0],
+            sku: pallet?.sku || "",
+            name: pallet?.productName || "",
           },
           lotKey: line.lot.trim().toUpperCase(),
           lotSnapshot: line.lot.trim(),
@@ -151,7 +172,7 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
     deliveredByName,
     lineForms,
     labelingCompanies,
-    availableProducts,
+    availablePalletsForSelect,
     createBatch,
     addLine,
     setError,
@@ -179,14 +200,15 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
       });
 
       lineForms.forEach((line, i) => {
+        const pallet = availablePalletsForSelect.find((p) => p.trackingKey === line.trackingKey);
         addLine({
           lineId: `line-${i + 1}`,
-          trackingKey: buildTrackingKey(line.productId, line.lot, line.expiry),
-          productId: line.productId,
+          trackingKey: line.trackingKey,
+          productId: line.trackingKey.split("|")[0],
           productSnapshot: {
-            id: line.productId,
-            sku: availableProducts.find((p) => p.id === line.productId)?.sku || "",
-            name: availableProducts.find((p) => p.id === line.productId)?.name || "",
+            id: line.trackingKey.split("|")[0],
+            sku: pallet?.sku || "",
+            name: pallet?.productName || "",
           },
           lotKey: line.lot.trim().toUpperCase(),
           lotSnapshot: line.lot.trim(),
@@ -216,7 +238,7 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
     deliveredByName,
     lineForms,
     labelingCompanies,
-    availableProducts,
+    availablePalletsForSelect,
     createBatch,
     addLine,
     planBatch,
@@ -419,27 +441,43 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-                  {/* Producto */}
+                  {/* Producto (trackingKey = productId|lote|expiry) */}
                   <div className="md:col-span-2">
                     <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Producto <span className="text-red-500">*</span>
+                      Producto / Lote / Caducidad <span className="text-red-500">*</span>
                     </label>
                     <select
-                      value={line.productId}
-                      onChange={(e) => handleUpdateLine(index, "productId", e.target.value)}
+                      value={line.trackingKey}
+                      onChange={(e) => handleUpdateLine(index, "trackingKey", e.target.value)}
                       className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                       required
                     >
-                      <option value="">Seleccionar producto...</option>
-                      {availableProducts.map((product) => (
-                        <option key={product.id} value={product.id}>
-                          {product.name} ({product.sku})
-                        </option>
-                      ))}
+                      <option value="">Seleccionar producto/lote/caducidad...</option>
+                      {availablePalletsForSelect.map((pallet) => {
+                        let expiryStr = "—";
+                        if (pallet.expiryDate) {
+                          if (
+                            typeof pallet.expiryDate === "object" &&
+                            "toDate" in pallet.expiryDate
+                          ) {
+                            expiryStr = pallet.expiryDate.toDate().toISOString().split("T")[0];
+                          } else if (typeof pallet.expiryDate === "string") {
+                            expiryStr = pallet.expiryDate.split("T")[0];
+                          } else if (pallet.expiryDate instanceof Date) {
+                            expiryStr = pallet.expiryDate.toISOString().split("T")[0];
+                          }
+                        }
+                        return (
+                          <option key={pallet.trackingKey} value={pallet.trackingKey}>
+                            {pallet.productName} (Lote: {pallet.lot || "—"}, Cad: {expiryStr}) —{" "}
+                            {pallet.availableBoxes} cajas disp.
+                          </option>
+                        );
+                      })}
                     </select>
                   </div>
 
-                  {/* Lote */}
+                  {/* Lote (auto-filled from trackingKey) */}
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">
                       Lote <span className="text-red-500">*</span>
@@ -447,24 +485,21 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
                     <input
                       type="text"
                       value={line.lot}
-                      onChange={(e) => handleUpdateLine(index, "lot", e.target.value)}
-                      placeholder="Ej: LOTE-2024-001"
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                      required
+                      readOnly
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-700"
                     />
                   </div>
 
-                  {/* Caducidad */}
+                  {/* Caducidad (auto-filled from trackingKey) */}
                   <div>
                     <label className="block text-sm font-medium text-gray-700 mb-1">
                       Caducidad <span className="text-red-500">*</span>
                     </label>
                     <input
-                      type="date"
+                      type="text"
                       value={line.expiry}
-                      onChange={(e) => handleUpdateLine(index, "expiry", e.target.value)}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                      required
+                      readOnly
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-700"
                     />
                   </div>
 

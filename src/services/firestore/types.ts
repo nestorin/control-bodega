@@ -117,6 +117,20 @@ export interface ConversionDoc extends BaseDoc {
   weightKgPerBox?: string;
 }
 
+/** Conversión para Etiquetado (collection conversiones) - métrica universal: cajas */
+export interface LabelingConversionDoc extends BaseDoc {
+  productId: string;
+  warehouseId: string; // "piloto-1" | "wh_tehuacan_1" | "global"
+  boxesPerPalletIn: number; // Cajas por tarima ENTRADA (recepción)
+  boxesPerPalletOut: number; // Cajas por tarima SALIDA (etiquetado)
+  unit: "cajas"; // FIJO - métrica universal
+  approvedBy: string; // UID aprobador (GERENTE_ALMACEN|ADMIN|SUPER_ADMIN)
+  approvedAt: Timestamp;
+  effectiveFrom: Timestamp;
+  effectiveTo: Timestamp | null;
+  version: number;
+}
+
 export interface PurchaseOrderDoc extends BaseDoc {
   organizationId: string;
   warehouseId: string;
@@ -212,13 +226,36 @@ export interface PalletDoc extends BaseDoc {
   palletNumber?: number;
   qrIdentifier: string;
   shipmentId?: string;
-  status: "CREATED" | "RECEIVED" | "STORED" | "IN_LABELING" | "LABELED" | "DAMAGED" | "BLOCKED";
+  status:
+    | "CREATED"
+    | "RECEIVED"
+    | "STORED"
+    | "IN_LABELING"
+    | "LABELED"
+    | "DAMAGED"
+    | "BLOCKED"
+    | "RESIDUAL"
+    | "OUTPUT";
   productId: string;
-  quantity: number;
-  unit: string;
+  quantity: number; // Cajas (métrica universal)
+  unit: string; // "cajas"
   location?: string;
   lot?: string;
   expiryDate?: Timestamp;
+
+  // === NUEVOS CAMPOS DE LINAJE ===
+  palletKind: "STANDARD" | "RESIDUAL" | "OUTPUT"; // Tipo de tarima
+  createdFrom: "RECEPTION" | "LABELING" | "RESIDUAL" | "SPLIT"; // Origen
+  sourcePalletIds: string[]; // IDs de tarimas fuente (trazabilidad)
+  originProcessId: string; // batchId (si createdFrom=LABELING) o receptionId
+  parentPalletId?: string; // Si fue split de otra tarima
+
+  // Para residuales
+  residualReason?: "SOBRANTE" | "FRACCIONAMIENTO" | "RECONCILIACION";
+
+  // Para output pallets
+  outputBatchId?: string; // batchId que la generó
+  outputSequence?: number; // Secuencia en el batch
 }
 
 export interface InventoryMovementDoc extends BaseDoc {

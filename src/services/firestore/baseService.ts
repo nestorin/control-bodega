@@ -126,7 +126,10 @@ export abstract class BaseService<T extends { id: string }> {
       constraints.push(orderBy(options.orderBy[0], options.orderBy[1]));
     }
     if (isPalletQuery) {
-      constraints.push(limit(Math.min(options.limit ?? 43, 43)));
+      // Default to 500 for pallet queries (was silently capped at 43)
+      // Caller can override with options.limit
+      const maxLimit = options.limit ?? 500;
+      constraints.push(limit(maxLimit));
     } else if (options.limit) {
       constraints.push(limit(options.limit));
     }

@@ -335,7 +335,25 @@ export interface LabelingCompany {
   email: string;
 }
 
-/** Product eligible for labeling */
+/** Tarima disponible para Etiquetado (reemplaza LabelingEligibleProduct)
+ *  Basada en tarimas reales en estado IN_LABELING, agrupadas por trackingKey */
+export interface LabelingAvailablePallet {
+  trackingKey: string; // productId|lote|expiry
+  productId: string;
+  productName: string;
+  sku: string;
+  lot: string;
+  expiryDate: Timestamp;
+  availableBoxes: number; // Cajas disponibles (métrica universal)
+  sourcePallets: Array<{
+    palletId: string;
+    qrIdentifier: string;
+    boxes: number;
+  }>;
+}
+
+/** @deprecated Use LabelingAvailablePallet instead.
+ *  Kept for backward compatibility during migration. */
 export interface LabelingEligibleProduct {
   id: string;
   name: string;

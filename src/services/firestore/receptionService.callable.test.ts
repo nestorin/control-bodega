@@ -299,6 +299,11 @@ describe("Reception write services", () => {
           status: "RECEIVED",
           lot: "LOT-1",
           expiryDate: null,
+          // New required fields for PalletDoc lineage
+          palletKind: "STANDARD",
+          createdFrom: "RECEPTION",
+          sourcePalletIds: [],
+          originProcessId: "reception-op-1",
         },
       ],
       "ignored-client-actor",

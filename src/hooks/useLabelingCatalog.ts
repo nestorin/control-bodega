@@ -1,18 +1,18 @@
 /**
  * useLabelingCatalog — Hook for labeling catalog operations
  *
- * Provides access to labeling companies and eligible products.
+ * Provides access to labeling companies and tarimas disponibles para etiquetado.
  * Delegates to LabelingCatalogContext.
  */
 
 import { useCallback } from "react";
 import { useLabelingCatalogContext } from "@/context/LabelingCatalogContext";
-import type { LabelingCompany, LabelingEligibleProduct } from "@/types/labeling";
+import type { LabelingCompany, LabelingAvailablePallet } from "@/types/labeling";
 
 export function useLabelingCatalog() {
   const {
     labelingCompanies,
-    eligibleProducts,
+    availablePallets,
     catalogosLoading,
     catalogosError,
     loadCatalogs,
@@ -21,7 +21,7 @@ export function useLabelingCatalog() {
 
   return {
     labelingCompanies: labelingCompanies as LabelingCompany[],
-    eligibleProducts: eligibleProducts as LabelingEligibleProduct[],
+    availablePallets: availablePallets as LabelingAvailablePallet[],
     catalogosLoading,
     catalogosError,
     loadCatalogs: useCallback((warehouseId: string) => loadCatalogs(warehouseId), [loadCatalogs]),
