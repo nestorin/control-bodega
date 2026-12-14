@@ -884,7 +884,7 @@ function AppLayout() {
       subtitle: "ETIQUETADO",
       title: "Conciliar",
     },
-    "etiquetado": {
+    etiquetado: {
       subtitle: "ETIQUETADO",
       title: "Dashboard",
     },
