@@ -50,6 +50,12 @@ PARAM_PATTERNS = {
     "save_shipment_evidence": [
         "shipmentId", "evidenceType", "storagePaths"
     ],
+    "split_shipment_pallet": [
+        "shipmentId", "sourceQrIdentifier", "pickedBoxes", "operationId"
+    ],
+    "cancel_shipment": [
+        "shipmentId", "operationId"
+    ],
     "adjust_inventory": [
         "warehouseId", "productId", "lotId", "delta", "reason"
     ],
