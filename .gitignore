@@ -69,3 +69,4 @@ playwright-report/
 # One-off backfill output (not part of the deliverable)
 /backfill_reception_id_report_*.csv
 /functions/scripts/
+.claude-flow/policy/state.json
