@@ -19,6 +19,8 @@ describe("Cloud Functions deployment contract", () => {
       "extract_ocr_secure",
       "confirm_shipment",
       "save_shipment_evidence",
+      "split_shipment_pallet",
+      "cancel_shipment",
       "adjust_inventory",
       "import_inventory",
       "update_membership",

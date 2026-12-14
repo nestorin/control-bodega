@@ -363,6 +363,17 @@ function calcTarimasAuto(p: Producto, conversiones: EmbarqueConversion[]): numbe
   return Math.ceil(p.cantidad / pxc / cxt);
 }
 
+function calcCajasAuto(p: Producto, conversiones: EmbarqueConversion[]): number | null {
+  const conv = conversiones.find(
+    (c) => c.producto.trim().toLocaleLowerCase() === p.nombre.trim().toLocaleLowerCase(),
+  );
+  const pxc = conv ? conv.piezasPorCaja : parseFloat(p.piezasPorCaja);
+  const cxt = conv ? conv.cajasPorTarima : parseFloat(p.cajasPorTarima);
+  if (!pxc || !cxt || pxc <= 0 || cxt <= 0) return null;
+  if (p.unidad === "cajas") return p.tarimasDeclaradas * cxt;
+  return p.tarimasDeclaradas * cxt * pxc;
+}
+
 function totalTarimas(productos: Producto[]) {
   return productos.reduce((s, p) => s + p.tarimasDeclaradas, 0);
 }
@@ -837,8 +848,26 @@ export function Paso1({
     const ps = embarque.productos.map((p, i) => {
       if (i !== idx) return p;
       const updated = { ...p, [field]: val };
-      if (field === "cantidad" || field === "precioUnitario") {
-        return updated;
+      // Auto-sync cantidad <-> tarimasDeclaradas when conversion data is available
+      if (field === "cantidad" && typeof val === "number" && val >= 0) {
+        const tarimasAuto = calcTarimasAuto({ ...updated, cantidad: val }, catalogoConversiones);
+        if (tarimasAuto !== null) {
+          updated.tarimasDeclaradas = tarimasAuto;
+        }
+      } else if (field === "tarimasDeclaradas" && typeof val === "number" && val >= 0) {
+        const cajasAuto = calcCajasAuto(
+          { ...updated, tarimasDeclaradas: val },
+          catalogoConversiones,
+        );
+        if (cajasAuto !== null) {
+          updated.cantidad = cajasAuto;
+        }
+      } else if (field === "unidad") {
+        // When unit changes, recalculate both if conversion data exists
+        const tarimasAuto = calcTarimasAuto(updated, catalogoConversiones);
+        if (tarimasAuto !== null) {
+          updated.tarimasDeclaradas = tarimasAuto;
+        }
       }
       return updated;
     });
@@ -1242,13 +1271,21 @@ export function Paso1({
                     <div>
                       <Label>Tarimas a enviar</Label>
                       {tarimasAuto !== null && tarimasAuto > 0 ? (
-                        <div className="flex items-center gap-2">
-                          <div
-                            className="border border-[#16343f] rounded-[10px] px-3 py-2 text-[14px] font-bold text-[#16343f] bg-[#e8f2f7] flex-1"
-                            style={{ fontFamily: "'Inter', sans-serif" }}
-                          >
-                            {tarimasAuto} tarima{tarimasAuto !== 1 ? "s" : ""}
+                        <div className="flex flex-col gap-2">
+                          <div className="flex items-center gap-2">
+                            <div
+                              className="border border-[#16343f] rounded-[10px] px-3 py-2 text-[14px] font-bold text-[#16343f] bg-[#e8f2f7] flex-1"
+                              style={{ fontFamily: "'Inter', sans-serif" }}
+                            >
+                              {tarimasAuto} tarima{tarimasAuto !== 1 ? "s" : ""} (auto)
+                            </div>
                           </div>
+                          <Input
+                            value={p.tarimasDeclaradas || ""}
+                            onChange={(v) => updateProducto(idx, "tarimasDeclaradas", Number(v))}
+                            type="number"
+                            placeholder="Sobrescribir..."
+                          />
                         </div>
                       ) : (
                         <Input
@@ -1383,6 +1420,9 @@ function Paso2({
   const [error, setError] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
   const [activeQr, setActiveQr] = useState<string | null>(null);
+  const [splitMode, setSplitMode] = useState(false);
+  const [pickedBoxes, setPickedBoxes] = useState("");
+  const pendingSplitAttemptRef = useRef<{ key: string; operationId: string } | null>(null);
   const {
     qrReaderRef,
     isScanning,
@@ -1511,6 +1551,67 @@ function Paso2({
 
     // The product id the shipment line uses.
     const lineProductId = producto.productId ?? producto.id;
+
+    if (splitMode) {
+      if (!useFirestore || !fsServices?.shipments?.splitPallet) {
+        setError(
+          "El fraccionamiento requiere conexión con el servidor; no se modificó ninguna tarima.",
+        );
+        setScanning(false);
+        return;
+      }
+      const boxes = Number(pickedBoxes);
+      if (
+        !Number.isInteger(boxes) ||
+        boxes <= 0 ||
+        scannedPalletQuantity == null ||
+        boxes >= scannedPalletQuantity
+      ) {
+        setError(
+          `Capturá cajas entre 1 y ${Math.max(0, (scannedPalletQuantity ?? 0) - 1)}. Para tomar todas las cajas, escaneá la tarima completa.`,
+        );
+        setScanning(false);
+        return;
+      }
+      try {
+        const attemptKey = JSON.stringify([embarque.id, canonicalId, boxes]);
+        if (pendingSplitAttemptRef.current?.key !== attemptKey) {
+          pendingSplitAttemptRef.current = {
+            key: attemptKey,
+            operationId:
+              globalThis.crypto?.randomUUID?.() ??
+              `split-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+          };
+        }
+        const operationId = pendingSplitAttemptRef.current.operationId;
+        const child = await fsServices.shipments.splitPallet(
+          embarque.id,
+          canonicalId,
+          boxes,
+          operationId,
+        );
+        const nueva: TarimaEscaneada = {
+          id: child.childQrIdentifier,
+          productoId: child.productId || lineProductId,
+          productoNombre: producto.nombre,
+          cajas: child.quantity,
+          timestamp: new Date().toLocaleTimeString("es-MX", { hour: "2-digit", minute: "2-digit" }),
+        };
+        onChange({ ...embarque, tarimasEscaneadas: [...embarque.tarimasEscaneadas, nueva] });
+        setActiveQr(child.childQrIdentifier);
+        setPickedBoxes("");
+        setQrInput("");
+        pendingSplitAttemptRef.current = null;
+        setSplitMode(false);
+        await checkCaducidades(producto);
+        stopScanning();
+      } catch (err: any) {
+        setError(err.message || "No se pudo fraccionar la tarima.");
+      } finally {
+        setScanning(false);
+      }
+      return;
+    }
 
     // If using Firestore, use scanPallet method
     if (useFirestore && fsServices) {
@@ -1689,6 +1790,39 @@ function Paso2({
           del embarque declarado.
         </p>
 
+        <label className="mb-3 flex items-center gap-2 text-sm text-[#172126]">
+          <input
+            type="checkbox"
+            checked={splitMode}
+            onChange={(event) => setSplitMode(event.target.checked)}
+          />
+          Fraccionar una tarima existente
+        </label>
+        {splitMode && (
+          <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 p-3">
+            <label className="mb-1 block text-sm font-semibold" htmlFor="shipment-split-boxes">
+              Cajas reales que se tomarán
+            </label>
+            <input
+              id="shipment-split-boxes"
+              type="number"
+              min="1"
+              step="1"
+              value={pickedBoxes}
+              onChange={(event) => {
+                if (event.target.value !== pickedBoxes) pendingSplitAttemptRef.current = null;
+                setPickedBoxes(event.target.value);
+              }}
+              className="w-full rounded-lg border border-[#dce4e7] px-3 py-2"
+              inputMode="numeric"
+            />
+            <p className="mt-1 text-xs text-[#607078]">
+              Debe ser menor que las cajas disponibles en la tarima origen. La división no descuenta
+              inventario; el descuento ocurre al confirmar el embarque.
+            </p>
+          </div>
+        )}
+
         <div className="flex flex-col sm:flex-row gap-3 items-stretch sm:items-center">
           <div className="relative flex-1">
             <svg
@@ -1713,7 +1847,10 @@ function Paso2({
             </svg>
             <input
               value={qrInput}
-              onChange={(e) => setQrInput(e.target.value)}
+              onChange={(e) => {
+                if (e.target.value !== qrInput) pendingSplitAttemptRef.current = null;
+                setQrInput(e.target.value);
+              }}
               onKeyDown={handleKeyDown}
               placeholder="Escanear QR o ingresar ID de tarima…"
               autoFocus
@@ -3231,15 +3368,22 @@ export default function Embarques({
     setActiveId(null);
   }
 
-  function eliminar(id: string) {
-    setEmbarques((prev) => prev.filter((e) => e.id !== id));
-
-    // Also delete from Firestore
-    if (useFirestore && fsServices) {
-      fsServices.shipments.delete(id, "user", "op-" + Date.now()).catch((err: Error) => {
-        console.error("Error deleting shipment:", err);
-        setErrorFs(err.message);
-      });
+  async function eliminar(id: string) {
+    const current = embarques.find((shipment) => shipment.id === id);
+    if (!current) return;
+    try {
+      if (useFirestore && fsServices) {
+        const operationId = globalThis.crypto?.randomUUID?.() ?? `cancel-${Date.now()}`;
+        if (current.status !== "completado") {
+          // The callable restores any split-source boxes before the shipment can be removed.
+          await fsServices.shipments.cancelShipment(id, "user", operationId);
+        }
+        await fsServices.shipments.delete(id, "user", `delete-${operationId}`);
+      }
+      setEmbarques((prev) => prev.filter((e) => e.id !== id));
+    } catch (err: any) {
+      console.error("Error deleting shipment:", err);
+      setErrorFs(err.message || "No se pudo cancelar o eliminar el embarque.");
     }
   }
 

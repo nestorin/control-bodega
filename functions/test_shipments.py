@@ -10,7 +10,10 @@ from firebase_functions import https_fn
 import shipments
 from shipments import (
     _claim_scanned_pallets,
+    _restore_split_rollbacks,
     _validate_completion_status,
+    _validate_split_rollback,
+    _validate_split_quantity,
     _validate_scanned_pallet_products,
 )
 
@@ -175,6 +178,66 @@ class _Database:
 
 
 class ShipmentCompletionValidationTests(unittest.TestCase):
+    def test_split_requires_strictly_less_than_source_quantity(self):
+        _validate_split_quantity(4, 5)
+        for picked, available in ((0, 5), (5, 5), (6, 5), (True, 5), (1, 0)):
+            with self.subTest(picked=picked, available=available):
+                with self.assertRaises(https_fn.HttpsError):
+                    _validate_split_quantity(picked, available)
+
+    def test_cancellation_aggregates_repeated_splits_from_one_source(self):
+        class Transaction:
+            def __init__(self):
+                self.updates = []
+
+            def update(self, reference, data):
+                self.updates.append((reference.path, data))
+
+        transaction = Transaction()
+        source_ref = _Reference("organizations/org/receptions/reception/pallets/source")
+        source = {"quantity": 12, "productId": "product-1", "lot": "lot-1"}
+        rollback = [
+            (_Reference("split-1"), source_ref, _Reference("child-1"), source,
+             {"quantity": 3, "shipmentId": "shipment-1"}, 3),
+            (_Reference("split-2"), source_ref, _Reference("child-2"), source,
+             {"quantity": 5, "shipmentId": "shipment-1"}, 5),
+        ]
+
+        _restore_split_rollbacks(transaction, rollback, "now")
+
+        source_updates = [data for path, data in transaction.updates if path == source_ref.path]
+        self.assertEqual(source_updates, [{"quantity": 20, "updatedAt": "now"}])
+        self.assertEqual(len([path for path, _ in transaction.updates if path.startswith("child-")]), 2)
+        self.assertEqual(len([path for path, _ in transaction.updates if path.startswith("split-")]), 2)
+
+    def test_cancellation_rejects_unrelated_or_modified_child_records(self):
+        split = {"pickedBoxes": 3, "sourcePalletId": "source-1", "operationId": "op-1"}
+        source = {
+            "quantity": 7, "organizationId": shipments.ORG_ID, "warehouseId": "wh_tehuacan_1",
+            "receptionId": "reception-1", "productId": "product-1", "lot": "lot-1",
+            "expiryDate": "2027-01-01",
+        }
+        valid_child = {
+            "quantity": 3, "shipmentId": "shipment-1", "organizationId": shipments.ORG_ID,
+            "warehouseId": "wh_tehuacan_1", "receptionId": "reception-1", "productId": "product-1",
+            "lot": "lot-1", "expiryDate": "2027-01-01", "splitSourcePalletId": "source-1",
+            "splitOperationId": "op-1",
+        }
+        for child in (
+            {**valid_child, "quantity": 4},
+            {**valid_child, "shipmentId": "unrelated-shipment"},
+            {**valid_child, "productId": "product-2"},
+            {**valid_child, "lot": "unrelated-lot"},
+            {**valid_child, "receptionId": "unrelated-reception"},
+            {**valid_child, "splitOperationId": "unrelated-operation"},
+        ):
+            with self.subTest(child=child), self.assertRaises(https_fn.HttpsError):
+                _validate_split_rollback(split, "shipment-1", source, child)
+        self.assertEqual(
+            _validate_split_rollback(split, "shipment-1", source, valid_child),
+            3,
+        )
+
     def test_only_in_progress_shipments_can_be_completed(self):
         _validate_completion_status("IN_PROGRESS")
         for status in ("PROGRAMMED", "COMPLETED", "CANCELLED", None):
@@ -238,6 +301,24 @@ class ShipmentCompletionValidationTests(unittest.TestCase):
             transaction.updates,
             [("pallet-reference", {"shipmentId": "shipment-1"})],
         )
+
+    def test_split_child_already_claimed_by_same_shipment_is_accepted(self):
+        class Transaction:
+            def __init__(self):
+                self.updates = []
+
+            def update(self, reference, data):
+                self.updates.append((reference, data))
+
+        transaction = Transaction()
+        _claim_scanned_pallets(
+            transaction,
+            [{"palletsScanned": ["split-qr"]}],
+            {"split-qr": {"shipmentId": "shipment-1", "splitSourcePalletId": "source-1", "splitOperationId": "op-1"}},
+            {"split-qr": "pallet-reference"},
+            "shipment-1",
+        )
+        self.assertEqual(transaction.updates, [("pallet-reference", {"shipmentId": "shipment-1"})])
 
 
 class ShipmentTransactionReadRegressionTests(unittest.TestCase):

@@ -20,6 +20,7 @@ const mocks = vi.hoisted(() => ({
   createShipment: vi.fn(),
   update: vi.fn(),
   scanPallet: vi.fn(),
+  splitPallet: vi.fn(),
   saveEvidence: vi.fn(),
   getPalletByQR: vi.fn(),
   getPalletsByWarehouse: vi.fn(),
@@ -74,6 +75,7 @@ vi.mock("@/services/firestore", () => ({
       createShipment: mocks.createShipment,
       update: mocks.update,
       scanPallet: mocks.scanPallet,
+      splitPallet: mocks.splitPallet,
       saveEvidence: mocks.saveEvidence,
     },
     pallets: {
@@ -158,6 +160,12 @@ beforeEach(() => {
   seedShipment();
   mocks.update.mockResolvedValue(undefined);
   mocks.scanPallet.mockResolvedValue({});
+  mocks.splitPallet.mockResolvedValue({
+    childQrIdentifier: "TQR-SPLIT-CHILD",
+    childPalletId: "split-child",
+    productId: "CB0401",
+    quantity: 4,
+  });
   mocks.saveEvidence.mockResolvedValue(undefined);
   mocks.getLotsByProduct.mockResolvedValue([]);
   mocks.getPalletByQR.mockImplementation((qr: string, warehouseIds: string[]) =>
@@ -179,6 +187,75 @@ beforeEach(() => {
 });
 
 describe("Embarques shipment line quantity", () => {
+  it("creates and scans a child pallet from a strict partial source quantity", async () => {
+    const user = userEvent.setup();
+    seedShipment({
+      lines: [
+        { productId: "CB0401", quantity: 1, unit: "cajas", palletsScanned: [], requestedBoxes: 4 },
+      ],
+    });
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: /Continuar/ }));
+    await user.click(screen.getByRole("checkbox", { name: /Fraccionar una tarima existente/ }));
+    await user.type(screen.getByLabelText("Cajas reales que se tomarán"), "4");
+    await user.type(
+      screen.getByPlaceholderText("Escanear QR o ingresar ID de tarima…"),
+      CANONICAL_QR,
+    );
+    await user.click(screen.getByRole("button", { name: "Validar" }));
+
+    await waitFor(() =>
+      expect(mocks.splitPallet).toHaveBeenCalledWith(
+        "shipment-1",
+        CANONICAL_QR,
+        4,
+        expect.any(String),
+      ),
+    );
+    // The split child QR appears in the "QR Detectado" badge
+    await waitFor(() => expect(screen.getByText("✓ QR Detectado")).toBeInTheDocument());
+    const qrBadge = screen.getByText("✓ QR Detectado").closest("div");
+    expect(qrBadge).toHaveTextContent("TQR-SPLIT-CHILD");
+    // Also appears in the scanned log list
+    expect(screen.getByText("Solicitadas: 4 cajas · Verificadas: 4 cajas")).toBeInTheDocument();
+    expect(mocks.scanPallet).not.toHaveBeenCalled();
+  });
+
+  it("reuses the pending split operation id after an uncertain callable response", async () => {
+    const user = userEvent.setup();
+    seedShipment({
+      lines: [
+        { productId: "CB0401", quantity: 1, unit: "cajas", palletsScanned: [], requestedBoxes: 4 },
+      ],
+    });
+    mocks.splitPallet
+      .mockRejectedValueOnce(new Error("network response lost"))
+      .mockResolvedValueOnce({
+        childQrIdentifier: "TQR-SPLIT-CHILD",
+        childPalletId: "split-child",
+        productId: "CB0401",
+        quantity: 4,
+      });
+    renderScreen();
+    await user.click(await screen.findByRole("button", { name: /Continuar/ }));
+    await user.click(screen.getByRole("checkbox", { name: /Fraccionar una tarima existente/ }));
+    await user.type(screen.getByLabelText("Cajas reales que se tomarán"), "4");
+    const qrInput = screen.getByPlaceholderText("Escanear QR o ingresar ID de tarima…");
+    await user.type(qrInput, CANONICAL_QR);
+    const validate = screen.getByRole("button", { name: "Validar" });
+
+    await user.click(validate);
+    expect(await screen.findByText("network response lost")).toBeInTheDocument();
+    await user.click(validate);
+
+    await waitFor(() => expect(mocks.splitPallet).toHaveBeenCalledTimes(2));
+    expect(mocks.splitPallet.mock.calls[0]).toEqual(mocks.splitPallet.mock.calls[1]);
+    // The split child QR appears in the "QR Detectado" badge
+    await waitFor(() => expect(screen.getByText("✓ QR Detectado")).toBeInTheDocument());
+    const qrBadge = screen.getByText("✓ QR Detectado").closest("div");
+    expect(qrBadge).toHaveTextContent("TQR-SPLIT-CHILD");
+  });
+
   it("reads a stored string quantity as a number and persists it as a number", async () => {
     const user = userEvent.setup();
     renderScreen();

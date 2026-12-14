@@ -1,6 +1,7 @@
 """Authoritative shipment confirmation transaction for Firestore."""
 from hashlib import sha256
 import json
+from datetime import datetime, timezone
 from firebase_functions import https_fn
 from firebase_admin import firestore, get_app, initialize_app
 
@@ -172,10 +173,289 @@ def _claim_scanned_pallets(
     pallet_ids = [pallet_id for line in lines for pallet_id in line["palletsScanned"]]
     for pallet_id in pallet_ids:
         pallet = pallets_by_id[pallet_id]
-        if "shipmentId" in pallet:
+        assigned_shipment = pallet.get("shipmentId")
+        is_reserved_child = (
+            assigned_shipment == shipment_id
+            and isinstance(pallet.get("splitSourcePalletId"), str)
+            and isinstance(pallet.get("splitOperationId"), str)
+        )
+        if assigned_shipment is not None and not is_reserved_child:
             raise _error("A scanned pallet has already been assigned to a shipment")
     for pallet_id in pallet_ids:
         transaction.update(pallet_refs_by_id[pallet_id], {"shipmentId": shipment_id})
+
+
+def _split_operation_key(operation_id: str) -> str:
+    return sha256(operation_id.encode("utf-8")).hexdigest()
+
+
+def _validate_split_quantity(picked_boxes: object, source_boxes: object) -> None:
+    if (isinstance(picked_boxes, bool) or not isinstance(picked_boxes, int) or picked_boxes <= 0
+            or isinstance(source_boxes, bool) or not isinstance(source_boxes, int) or source_boxes <= 0):
+        raise _error("Split quantities must be positive integers")
+    if picked_boxes >= source_boxes:
+        raise _error("A split must take fewer boxes than the source pallet contains; use the whole-pallet scan when equal")
+
+
+def _active_member(transaction, db, uid):
+    membership_ref = db.document(f"organizations/{ORG_ID}/users/{uid}")
+    membership = read_document(transaction, membership_ref)
+    if membership is None or not membership.exists:
+        raise _error("Organization membership required")
+    member = membership.to_dict() or {}
+    if (member.get("userId") != uid or member.get("organizationId") != ORG_ID
+            or member.get("status") != "ACTIVE" or member.get("role") not in ALLOWED_ROLES):
+        raise _error("Active organization membership required")
+    return member
+
+
+def _validate_split_rollback(split: dict, shipment_id: str, source: dict, child: dict) -> int:
+    amount = split.get("pickedBoxes")
+    if (not isinstance(amount, int) or isinstance(amount, bool) or amount <= 0
+            or isinstance(source.get("quantity"), bool) or not isinstance(source.get("quantity"), int)
+            or child.get("shipmentId") != shipment_id or child.get("quantity") != amount
+            or source.get("organizationId") != ORG_ID or child.get("organizationId") != ORG_ID
+            or source.get("warehouseId") != child.get("warehouseId")
+            or source.get("receptionId") != child.get("receptionId")
+            or source.get("productId") != child.get("productId") or source.get("lot") != child.get("lot")
+            or source.get("expiryDate") != child.get("expiryDate")
+            or child.get("splitSourcePalletId") != split.get("sourcePalletId")
+            or child.get("splitOperationId") != split.get("operationId")):
+        raise _error("Split pallet records do not match; cancellation cannot safely restore stock")
+    return amount
+
+
+def _restore_split_rollbacks(transaction, rollback: list, now) -> None:
+    """Restore all children and aggregate repeated source quantities atomically."""
+    source_restores = {}
+    for split_ref, source_ref, child_ref, source, child, amount in rollback:
+        source_path = source_ref.path
+        current = source_restores.get(source_path)
+        source_restores[source_path] = (
+            source_ref,
+            source,
+            (current[2] if current else 0) + amount,
+        )
+        transaction.update(child_ref, {"status": "BLOCKED", "shipmentId": firestore.DELETE_FIELD, "updatedAt": now})
+        transaction.update(split_ref, {"status": "ROLLED_BACK", "rolledBackAt": now})
+    for source_ref, source, amount in source_restores.values():
+        transaction.update(source_ref, {"quantity": source["quantity"] + amount, "updatedAt": now})
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def split_shipment_pallet(req: https_fn.CallableRequest):
+    """Split a source pallet into an inventory-neutral shipment child atomically."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    data = req.data or {}
+    shipment_id, operation_id = data.get("shipmentId"), data.get("operationId")
+    source_qr, picked = data.get("sourceQrIdentifier"), data.get("pickedBoxes")
+    if not isinstance(shipment_id, str) or not shipment_id or len(shipment_id) > 128:
+        raise https_fn.HttpsError("invalid-argument", "shipmentId is required")
+    if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 128:
+        raise https_fn.HttpsError("invalid-argument", "operationId is required")
+    if not isinstance(source_qr, str) or not source_qr or len(source_qr) > 128:
+        raise https_fn.HttpsError("invalid-argument", "sourceQrIdentifier is required")
+    if isinstance(picked, bool) or not isinstance(picked, int) or picked <= 0:
+        raise https_fn.HttpsError("invalid-argument", "pickedBoxes must be a positive integer")
+
+    db = firestore.client()
+    uid = req.auth.uid
+    shipment_ref = db.document(f"organizations/{ORG_ID}/shipments/{shipment_id}")
+    op_ref = db.document(f"organizations/{ORG_ID}/shipment_split_operations/{_split_operation_key(operation_id)}")
+
+    @firestore.transactional
+    def _transaction(transaction):
+        member = _active_member(transaction, db, uid)
+        op_snapshot = read_document(transaction, op_ref)
+        if op_snapshot is not None and op_snapshot.exists:
+            old = op_snapshot.to_dict() or {}
+            if (old.get("shipmentId") == shipment_id and old.get("sourceQrIdentifier") == source_qr
+                    and old.get("pickedBoxes") == picked and old.get("status") == "ACTIVE"):
+                return old["result"]
+            raise _error("operationId was already used for another pallet split")
+
+        shipment_snapshot = read_document(transaction, shipment_ref)
+        if shipment_snapshot is None or not shipment_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Shipment not found")
+        shipment = shipment_snapshot.to_dict() or {}
+        warehouse_id = shipment.get("warehouseId")
+        if shipment.get("organizationId") != ORG_ID or warehouse_id not in WAREHOUSE_IDS:
+            raise _error("Shipment organization or warehouse is invalid")
+        if not _warehouse_allowed(member, warehouse_id):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if shipment.get("status") not in {"PROGRAMMED", "IN_PROGRESS"}:
+            raise _error("Only an in-progress shipment can split a pallet")
+
+        pallet_query = db.collection_group("pallets").where("organizationId", "==", ORG_ID).where("qrIdentifier", "==", source_qr)
+        matches = list(read_documents(transaction, pallet_query))
+        matching = [snap for snap in matches if (snap.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]]
+        if len(matching) != 1:
+            raise _error("Source pallet was not found uniquely in the shipment warehouse")
+        source_snapshot = matching[0]
+        source = source_snapshot.to_dict() or {}
+        source_ref = source_snapshot.reference
+        source_pallet_id = source.get("id") if isinstance(source.get("id"), str) and source.get("id") else source_ref.id
+        quantity = source.get("quantity")
+        if (source.get("organizationId") != ORG_ID or source.get("warehouseId") not in WAREHOUSE_ALIASES[warehouse_id]
+                or source.get("status") not in {"RECEIVED", "STORED", "LABELED"}
+                or source.get("shipmentId") or not isinstance(quantity, int) or isinstance(quantity, bool)):
+            raise _error("Source pallet is not available for splitting")
+        _validate_split_quantity(picked, quantity)
+        if not all(isinstance(source.get(field), str) and source.get(field) for field in ("productId", "lot", "receptionId")) or not source.get("expiryDate"):
+            raise _error("Source pallet is missing product or lot traceability")
+
+        lines = shipment.get("lines")
+        if not isinstance(lines, list) or not lines or len(lines) > 30:
+            raise _error("Shipment lines are invalid")
+        for item in lines:
+            if (not isinstance(item, dict) or not isinstance(item.get("productId"), str)
+                    or isinstance(item.get("quantity"), bool) or not isinstance(item.get("quantity"), int)
+                    or item.get("quantity") < 1 or not isinstance(item.get("palletsScanned"), list)):
+                raise _error("Shipment line has invalid types or limits")
+        line_index = next((i for i, line in enumerate(lines) if isinstance(line, dict)
+                           and line.get("productId") == source.get("productId")
+                           and len(line.get("palletsScanned", [])) < line.get("quantity", 0)), None)
+        if line_index is None:
+            raise _error("No shipment line has capacity for this pallet product")
+        if any(source_qr in (line.get("palletsScanned") or []) for line in lines if isinstance(line, dict)):
+            raise _error("Source pallet is already included in this shipment")
+        line = lines[line_index]
+        existing_ids = line.get("palletsScanned", [])
+        if not isinstance(existing_ids, list) or any(not isinstance(item, str) for item in existing_ids):
+            raise _error("Shipment scanned-pallet list is invalid")
+        scanned_ids = [identifier for item in lines if isinstance(item, dict)
+                       for identifier in (item.get("palletsScanned") or [])]
+        if any(not isinstance(identifier, str) for identifier in scanned_ids) or len(scanned_ids) > 30:
+            raise _error("Shipment scanned-pallet list is invalid")
+        scanned_boxes = 0
+        if scanned_ids:
+            scanned_query = (db.collection_group("pallets").where("organizationId", "==", ORG_ID)
+                             .where("qrIdentifier", "in", list(set(scanned_ids))))
+            for snap in read_documents(transaction, scanned_query):
+                item = snap.to_dict() or {}
+                if (item.get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
+                        and item.get("productId") == source.get("productId")):
+                    scanned_boxes += int(item.get("quantity") or 0)
+        requested_values = [item.get("requestedBoxes") for item in lines
+                            if isinstance(item, dict) and item.get("productId") == source.get("productId")]
+        if requested_values and all(isinstance(value, int) and not isinstance(value, bool) and value >= 0
+                                    for value in requested_values):
+            requested = sum(requested_values)
+            if scanned_boxes + picked > requested:
+                raise _error("Split quantity exceeds the requested boxes for this shipment product")
+
+        operation_key = _split_operation_key(operation_id)
+        child_id = f"split-{operation_key[:24]}"
+        child_qr = f"TQR-SPL-{operation_key[:20].upper()}"
+        child_ref = source_ref.parent.document(child_id)
+        child_snapshot = read_document(transaction, child_ref)
+        if child_snapshot is not None and child_snapshot.exists:
+            raise _error("Generated shipment pallet id collision")
+        now = firestore.SERVER_TIMESTAMP
+        child = {**source, "id": child_id, "qrIdentifier": child_qr, "quantity": picked,
+                 "shipmentId": shipment_id, "status": "RECEIVED", "createdAt": now, "updatedAt": now,
+                 "splitSourcePalletId": source_pallet_id, "splitOperationId": operation_key}
+        updated_lines = [dict(item) for item in lines]
+        updated_line = dict(line)
+        updated_line["palletsScanned"] = [*existing_ids, child_qr]
+        updated_lines[line_index] = updated_line
+        existing_shipment_pallets = shipment.get("tarimasEscaneadas", [])
+        if not isinstance(existing_shipment_pallets, list):
+            raise _error("Shipment pallet summary is invalid")
+        updated_shipment_pallets = [*existing_shipment_pallets, {
+            "id": child_qr, "productoId": source["productId"],
+            "productoNombre": source.get("productName") or source["productId"],
+            "cajas": picked, "timestamp": datetime.now(timezone.utc).isoformat(),
+        }]
+        result = {"shipmentId": shipment_id, "sourcePalletId": source_pallet_id, "sourceQrIdentifier": source_qr,
+                  "childPalletId": child_id, "childQrIdentifier": child_qr, "productId": source["productId"],
+                  "quantity": picked, "lineIndex": line_index}
+        transaction.update(source_ref, {"quantity": quantity - picked, "updatedAt": now})
+        transaction.set(child_ref, child)
+        transaction.update(shipment_ref, {"lines": updated_lines, "tarimasEscaneadas": updated_shipment_pallets,
+                                          "status": "IN_PROGRESS", "updatedAt": now})
+        transaction.set(op_ref, {"organizationId": ORG_ID, "shipmentId": shipment_id, "sourcePalletId": source_pallet_id,
+                                 "sourceQrIdentifier": source_qr, "childPalletId": child_id,
+                                 "childQrIdentifier": child_qr, "pickedBoxes": picked, "status": "ACTIVE",
+                                 "actorUserId": uid, "operationId": operation_key, "result": result, "createdAt": now})
+        audit_ref = db.collection(f"organizations/{ORG_ID}/audit_events").document()
+        transaction.set(audit_ref, {"entityType": "shipment", "entityId": shipment_id, "action": "SPLIT_PALLET",
+                                     "actorUserId": uid, "operationId": operation_key,
+                                     "metadata": json.dumps(result, sort_keys=True), "occurredAt": now})
+        return result
+
+    return _transaction(db.transaction())
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def cancel_shipment(req: https_fn.CallableRequest):
+    """Cancel an uncompleted shipment and roll back its split reservations once."""
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    data = req.data or {}
+    shipment_id, operation_id = data.get("shipmentId"), data.get("operationId")
+    if not isinstance(shipment_id, str) or not shipment_id or not isinstance(operation_id, str) or not operation_id:
+        raise https_fn.HttpsError("invalid-argument", "shipmentId and operationId are required")
+    if len(shipment_id) > 128 or len(operation_id) > 128:
+        raise https_fn.HttpsError("invalid-argument", "shipmentId or operationId is too long")
+    db, uid = firestore.client(), req.auth.uid
+    shipment_ref = db.document(f"organizations/{ORG_ID}/shipments/{shipment_id}")
+    cancel_ref = db.document(f"organizations/{ORG_ID}/shipment_cancellations/{shipment_id}")
+
+    @firestore.transactional
+    def _transaction(transaction):
+        member = _active_member(transaction, db, uid)
+        snapshot = read_document(transaction, shipment_ref)
+        if snapshot is None or not snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Shipment not found")
+        shipment = snapshot.to_dict() or {}
+        warehouse_id = shipment.get("warehouseId")
+        if shipment.get("organizationId") != ORG_ID or warehouse_id not in WAREHOUSE_IDS:
+            raise _error("Shipment organization or warehouse is invalid")
+        if not _warehouse_allowed(member, warehouse_id):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        prior = read_document(transaction, cancel_ref)
+        if prior is not None and prior.exists:
+            return {"shipmentId": shipment_id, "status": "CANCELLED", "idempotent": True}
+        if shipment.get("status") == "COMPLETED":
+            raise _error("Completed shipments cannot be cancelled")
+        if shipment.get("status") == "CANCELLED":
+            raise _error("Shipment is already cancelled")
+        if shipment.get("status") not in {"PROGRAMMED", "IN_PROGRESS"}:
+            raise _error("Only a programmed or in-progress shipment can be cancelled")
+        split_query = db.collection(f"organizations/{ORG_ID}/shipment_split_operations").where("shipmentId", "==", shipment_id)
+        split_snapshots = list(read_documents(transaction, split_query))
+        active = [snap for snap in split_snapshots if (snap.to_dict() or {}).get("status") == "ACTIVE"]
+        rollback = []
+        for split_snapshot in active:
+            split = split_snapshot.to_dict() or {}
+            source_qr = split.get("sourceQrIdentifier")
+            child_qr = split.get("childQrIdentifier")
+            if not isinstance(source_qr, str) or not isinstance(child_qr, str):
+                raise _error("Split history is incomplete; cancellation cannot safely restore stock")
+            query = db.collection_group("pallets").where("organizationId", "==", ORG_ID).where("qrIdentifier", "in", [source_qr, child_qr])
+            pallets = list(read_documents(transaction, query))
+            matching_pallets = [p for p in pallets
+                                if (p.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]]
+            by_qr = {(p.to_dict() or {}).get("qrIdentifier"): p for p in matching_pallets}
+            source_snap, child_snap = by_qr.get(source_qr), by_qr.get(child_qr)
+            if (source_snap is None or child_snap is None or len(matching_pallets) != 2
+                    or len(by_qr) != 2):
+                raise _error("Split source or child pallet is missing; cancellation cannot safely restore stock")
+            source, child = source_snap.to_dict() or {}, child_snap.to_dict() or {}
+            amount = _validate_split_rollback(split, shipment_id, source, child)
+            rollback.append((split_snapshot.reference, source_snap.reference, child_snap.reference, source, child, amount))
+        now = firestore.SERVER_TIMESTAMP
+        _restore_split_rollbacks(transaction, rollback, now)
+        transaction.update(shipment_ref, {"status": "CANCELLED", "updatedAt": now})
+        transaction.set(cancel_ref, {"operationId": operation_id, "actorUserId": uid, "createdAt": now})
+        audit_ref = db.collection(f"organizations/{ORG_ID}/audit_events").document()
+        transaction.set(audit_ref, {"entityType": "shipment", "entityId": shipment_id, "action": "CANCEL",
+                                     "actorUserId": uid, "operationId": operation_id, "occurredAt": now})
+        return {"shipmentId": shipment_id, "status": "CANCELLED", "rolledBackSplits": len(rollback)}
+
+    return _transaction(db.transaction())
 
 
 @https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
