@@ -93,6 +93,7 @@ type Screen =
   | "lotes-caducidades"
   | "embarques"
   | "configuracion"
+  | "etiquetado"
   | "etiquetado-dashboard"
   | "etiquetado-nuevo"
   | "etiquetado-entregar"
@@ -882,6 +883,10 @@ function AppLayout() {
     "etiquetado-conciliar": {
       subtitle: "ETIQUETADO",
       title: "Conciliar",
+    },
+    "etiquetado": {
+      subtitle: "ETIQUETADO",
+      title: "Dashboard",
     },
   };
 
