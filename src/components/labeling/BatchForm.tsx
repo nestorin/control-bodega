@@ -28,7 +28,7 @@ export interface BatchFormProps {
 
 export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
   // Catalog data
-  const { labelingCompanies, eligibleProducts, loadCatalogs, catalogosLoading } =
+  const { labelingCompanies, eligibleProducts, catalogosLoading } =
     useLabelingCatalog();
 
   // Batch operations
@@ -51,13 +51,6 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
   const [deliveredByName, setDeliveredByName] = useState<string>("");
   const [lineForms, setLineForms] = useState<LineFormData[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Load catalogs on mount
-  useMemo(() => {
-    if (labelingCompanies.length === 0 && !catalogosLoading) {
-      loadCatalogs("");
-    }
-  }, [labelingCompanies.length, catalogosLoading, loadCatalogs]);
 
   // Computed: available products for selection
   const availableProducts = useMemo(() => eligibleProducts, [eligibleProducts]);

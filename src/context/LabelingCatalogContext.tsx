@@ -12,6 +12,7 @@ import {
   useCallback,
   useMemo,
   useEffect,
+  useRef,
   ReactNode,
 } from "react";
 import type { LabelingCompany, LabelingEligibleProduct } from "@/types/labeling";
@@ -83,6 +84,7 @@ interface LabelingCatalogProviderProps {
 
 export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogProviderProps) {
   const [state, dispatch] = useReducer(labelingCatalogReducer, initialState);
+  const loadingRequestRef = useRef<Promise<void> | null>(null);
 
   // Helper: timeout wrapper for promises
   function withTimeout<T>(promise: Promise<T>, ms: number, timeoutError: string): Promise<T> {
@@ -95,65 +97,88 @@ export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogP
   }
 
   const loadCatalogs = useCallback(async () => {
+    // The provider owns the initial load. Keep concurrent callers (including
+    // React StrictMode's effect replay) on the same request rather than
+    // allowing empty catalogs to trigger an endless retry loop.
+    if (loadingRequestRef.current) {
+      return loadingRequestRef.current;
+    }
+
     if (!canQuery || !isFeatureEnabled("USE_FIRESTORE_LABELING_CATALOGOS") || !db) {
       return;
     }
 
-    dispatch({ type: "SET_LOADING", payload: true });
-    dispatch({ type: "SET_ERROR", payload: null });
+    const request = (async () => {
+      dispatch({ type: "SET_LOADING", payload: true });
+      dispatch({ type: "SET_ERROR", payload: null });
 
-    try {
-      const services = createFirestoreServices(db, ORGANIZATION_ID);
+      try {
+        const services = createFirestoreServices(db, ORGANIZATION_ID);
 
-      // Load labeling companies (if collection exists)
-      const [companiesResult, productsResult] = await Promise.allSettled([
-        // Try to get labeling companies - may not exist yet
-        Promise.resolve({ data: [] }),
-        // Get products that are lotControlled AND expiryControlled (eligible for labeling)
-        withTimeout(
-          services.products.getAll({
-            where: [
-              ["lotControlled", "==", true],
-              ["expiryControlled", "==", true],
-            ],
-            orderBy: ["name", "asc"],
-          }),
-          10000,
-          "Timeout loading eligible products"
-        ),
-      ]);
+        // Load labeling companies (if collection exists)
+        const [companiesResult, productsResult] = await Promise.allSettled([
+          // Try to get labeling companies - may not exist yet
+          Promise.resolve({ data: [] }),
+          // Get products that are lotControlled AND expiryControlled (eligible for labeling)
+          withTimeout(
+            services.products.getAll({
+              where: [
+                ["lotControlled", "==", true],
+                ["expiryControlled", "==", true],
+              ],
+              orderBy: ["name", "asc"],
+            }),
+            10000,
+            "Timeout loading eligible products",
+          ),
+        ]);
 
-      if (productsResult.status === "fulfilled") {
+        if (productsResult.status === "fulfilled") {
+          dispatch({
+            type: "SET_ELIGIBLE_PRODUCTS",
+            payload: productsResult.value.data.map((p: any) => ({
+              id: p.id,
+              name: p.name,
+              sku: p.sku,
+              lotControlled: p.lotControlled,
+              expiryControlled: p.expiryControlled,
+            })),
+          });
+        } else {
+          console.error("Failed to load eligible products:", productsResult.reason);
+          dispatch({
+            type: "SET_ERROR",
+            payload:
+              productsResult.reason instanceof Error
+                ? productsResult.reason
+                : new Error("Error loading eligible products"),
+          });
+          dispatch({
+            type: "SET_ELIGIBLE_PRODUCTS",
+            payload: [],
+          });
+        }
+
+        // For now, return empty companies (can be extended later)
         dispatch({
-          type: "SET_ELIGIBLE_PRODUCTS",
-          payload: productsResult.value.data.map((p: any) => ({
-            id: p.id,
-            name: p.name,
-            sku: p.sku,
-            lotControlled: p.lotControlled,
-            expiryControlled: p.expiryControlled,
-          })),
-        });
-      } else {
-        console.error("Failed to load eligible products:", productsResult.reason);
-        dispatch({
-          type: "SET_ELIGIBLE_PRODUCTS",
+          type: "SET_COMPANIES",
           payload: [],
         });
+      } catch (error) {
+        dispatch({
+          type: "SET_ERROR",
+          payload: error instanceof Error ? error : new Error("Error loading labeling catalogs"),
+        });
+      } finally {
+        dispatch({ type: "SET_LOADING", payload: false });
       }
+    })();
 
-      // For now, return empty companies (can be extended later)
-      dispatch({
-        type: "SET_COMPANIES",
-        payload: [],
-      });
-    } catch (error) {
-      dispatch({
-        type: "SET_ERROR",
-        payload: error instanceof Error ? error : new Error("Error loading labeling catalogs"),
-      });
+    loadingRequestRef.current = request;
+    try {
+      await request;
     } finally {
-      dispatch({ type: "SET_LOADING", payload: false });
+      loadingRequestRef.current = null;
     }
   }, [canQuery]);
 

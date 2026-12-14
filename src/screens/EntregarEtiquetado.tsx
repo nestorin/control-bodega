@@ -9,7 +9,7 @@
  * 5. Generar PDF evidencia → subir → cerrar handoff
  */
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback } from "react";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
 import { QRScanner } from "@/components/labeling/QRScanner";
@@ -20,7 +20,7 @@ export function EntregarEtiquetado() {
   const { currentBatch, status, lines, assignments, isLoading, confirmHandoff, setError } =
     useLabelingBatch();
 
-  const { eligibleProducts, loadCatalogs, catalogosLoading } = useLabelingCatalog();
+  const { eligibleProducts, catalogosLoading } = useLabelingCatalog();
 
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [scannedAssignment, setScannedAssignment] = useState<LabelingAssignment | null>(null);
@@ -30,13 +30,6 @@ export function EntregarEtiquetado() {
   const [deliveryDate, setDeliveryDate] = useState<string>(new Date().toISOString().split("T")[0]);
   const [showEvidencePreview, setShowEvidencePreview] = useState(false);
   const [generatedEvidence, setGeneratedEvidence] = useState<any>(null);
-
-  // Load catalogs
-  useMemo(() => {
-    if (eligibleProducts.length === 0 && !catalogosLoading) {
-      loadCatalogs("");
-    }
-  }, [eligibleProducts.length, catalogosLoading, loadCatalogs]);
 
   const handleClose = useCallback(() => {
     setShowQRScanner(false);

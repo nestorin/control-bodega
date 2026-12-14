@@ -28,7 +28,7 @@ export function RecibirEtiquetado() {
   const { currentBatch, status, lines, assignments, isLoading, registerReturn, setError } =
     useLabelingBatch();
 
-  const { eligibleProducts, loadCatalogs, catalogosLoading } = useLabelingCatalog();
+  const { eligibleProducts, catalogosLoading } = useLabelingCatalog();
 
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [scannedAssignment, setScannedAssignment] = useState<LabelingAssignment | null>(null);
@@ -37,12 +37,6 @@ export function RecibirEtiquetado() {
   const [shortageReason, setShortageReason] = useState<ShortageReason>("damaged_merchandise");
   const [showDiscrepancyDialog, setShowDiscrepancyDialog] = useState(false);
   const [selectedDiscrepancy, setSelectedDiscrepancy] = useState<any>(null);
-
-  useMemo(() => {
-    if (eligibleProducts.length === 0 && !catalogosLoading) {
-      loadCatalogs("");
-    }
-  }, [eligibleProducts.length, catalogosLoading, loadCatalogs]);
 
   const handleClose = useCallback(() => {
     setShowQRScanner(false);
