@@ -7,7 +7,7 @@
  * 3. Guardar borrador o Planificar (valida campos requeridos)
  */
 
-import { useState, useCallback, useMemo } from "react";
+import { useState, useCallback, useEffect } from "react";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
 import { BatchForm } from "@/components/labeling/BatchForm";
@@ -41,8 +41,8 @@ export function NuevaEtiquetado() {
     estimatedPallets: number;
   } | null>(null);
 
-  // Load catalogs on mount
-  useMemo(() => {
+  // Load catalogs on mount - useEffect (not useMemo) for side effects
+  useEffect(() => {
     if (labelingCompanies.length === 0 && !catalogosLoading) {
       loadCatalogs("");
     }

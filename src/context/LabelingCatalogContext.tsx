@@ -84,6 +84,16 @@ interface LabelingCatalogProviderProps {
 export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogProviderProps) {
   const [state, dispatch] = useReducer(labelingCatalogReducer, initialState);
 
+  // Helper: timeout wrapper for promises
+  function withTimeout<T>(promise: Promise<T>, ms: number, timeoutError: string): Promise<T> {
+    return Promise.race([
+      promise,
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error(timeoutError)), ms)
+      ),
+    ]);
+  }
+
   const loadCatalogs = useCallback(async () => {
     if (!canQuery || !isFeatureEnabled("USE_FIRESTORE_LABELING_CATALOGOS") || !db) {
       return;
@@ -99,14 +109,18 @@ export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogP
       const [companiesResult, productsResult] = await Promise.allSettled([
         // Try to get labeling companies - may not exist yet
         Promise.resolve({ data: [] }),
-        // Get products that are lotControlled or expiryControlled (eligible for labeling)
-        services.products.getAll({
-          where: [
-            ["lotControlled", "==", true],
-            ["expiryControlled", "==", true],
-          ],
-          orderBy: ["name", "asc"],
-        }),
+        // Get products that are lotControlled AND expiryControlled (eligible for labeling)
+        withTimeout(
+          services.products.getAll({
+            where: [
+              ["lotControlled", "==", true],
+              ["expiryControlled", "==", true],
+            ],
+            orderBy: ["name", "asc"],
+          }),
+          10000,
+          "Timeout loading eligible products"
+        ),
       ]);
 
       if (productsResult.status === "fulfilled") {
