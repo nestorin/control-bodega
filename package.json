@@ -19,6 +19,7 @@
     "test:all": "npm run test:run && npm run test:e2e",
     "test:rules": "sh scripts/e2e-preflight.sh && firebase emulators:exec --only firestore,storage --project demo-exepa-rules \"pnpm vitest run --config vitest.rules.config.ts\"",
     "test:integration:labeling": "sh scripts/e2e-preflight.sh && node scripts/labeling-integration-emulator.mjs",
+    "test:integration:shipment": "sh scripts/e2e-preflight.sh && LABELING_INTEGRATION_VITEST_COMMAND='pnpm vitest run --config vitest.shipment.integration.config.ts' node scripts/labeling-integration-emulator.mjs",
     "test:functions": "bash scripts/functions-pytest.sh",
     "test:functions:bootstrap": "bash scripts/functions-pytest.sh --bootstrap-only",
     "seed:warehouses": "tsx scripts/seed-warehouses.ts",

@@ -1,5 +1,5 @@
 import { useState, useEffect, useRef, type ReactNode } from "react";
-import { BrowserRouter, Route, Routes } from "react-router-dom";
+import { BrowserRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import { ReceptionProvider, useReceptionContext } from "@/context/ReceptionContext";
 import { popScreenHistory, pushScreenHistory } from "@/navigation/screenHistory";
@@ -238,6 +238,7 @@ function AppLayout() {
   const [editId, setEditId] = useState<string>("OC-24891");
   const [tarimaActual, setTarimaActual] = useState(3);
   const isLabelingEnabled = isLabelingUiEnabledForWarehouse(profile?.warehouseId);
+  const routerNavigate = useNavigate();
 
   // Screens navigate through useReceptionFlow, which dispatches NAVIGATE on
   // ReceptionContext; mirror that into the local screen state. A context
@@ -745,6 +746,12 @@ function AppLayout() {
     setScreen(s);
     if (nav) setActiveNav(nav);
     if (isMobile) setSidebarOpen(false);
+
+    // Etiquetado module uses react-router Routes at /etiquetado/*
+    // Map "etiquetado" screen to the dashboard route
+    if (s === "etiquetado") {
+      routerNavigate("/etiquetado");
+    }
   }
 
   function navigateBack() {
@@ -1150,7 +1157,16 @@ function AppLayout() {
                 className="flex items-center justify-center size-10 rounded-[10px] border border-[#dce4e7] bg-white touch-target"
                 aria-label="Volver"
               >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#172126" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <svg
+                  width="18"
+                  height="18"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="#172126"
+                  strokeWidth="2.5"
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                >
                   <polyline points="15 18 9 12 15 6" />
                 </svg>
               </button>

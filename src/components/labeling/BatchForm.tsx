@@ -28,8 +28,7 @@ export interface BatchFormProps {
 
 export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
   // Catalog data
-  const { labelingCompanies, eligibleProducts, catalogosLoading } =
-    useLabelingCatalog();
+  const { labelingCompanies, eligibleProducts, catalogosLoading } = useLabelingCatalog();
 
   // Batch operations
   const {

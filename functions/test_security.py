@@ -31,7 +31,7 @@ class SecurityAndOcrTests(unittest.TestCase):
             },
             "rbac.py": {"adjust_inventory", "update_membership", "import_inventory"},
             "labeling.py": {"createBatch", "addBatchLine"},
-            "shipments.py": {"confirm_shipment"},
+            "shipments.py": {"confirm_shipment", "split_shipment_pallet", "cancel_shipment"},
         }
 
         for filename, function_names in expected_mutations.items():

@@ -1158,6 +1158,32 @@ export class ShipmentService extends BaseService<ShipmentDoc> {
     return this.getById(shipmentId) as Promise<ShipmentDoc>;
   }
 
+  async splitPallet(
+    shipmentId: string,
+    sourceQrIdentifier: string,
+    pickedBoxes: number,
+    operationId: string,
+  ): Promise<{
+    childQrIdentifier: string;
+    childPalletId: string;
+    productId: string;
+    quantity: number;
+  }> {
+    const splitShipmentPallet = httpsCallable(getFunctions(), "split_shipment_pallet");
+    const response = await splitShipmentPallet({
+      shipmentId,
+      sourceQrIdentifier,
+      pickedBoxes,
+      operationId,
+    });
+    return response.data as {
+      childQrIdentifier: string;
+      childPalletId: string;
+      productId: string;
+      quantity: number;
+    };
+  }
+
   // Save shipment evidence photos (storage paths) via callable.
   // The callable accepts an INCREMENTAL PATCH: only the slots that changed
   // are sent and the backend merges them over the stored evidence map.
@@ -1347,7 +1373,8 @@ export class ShipmentService extends BaseService<ShipmentDoc> {
       throw new Error("No se puede cancelar un embarque completado");
     }
 
-    await this.update(shipmentId, { status: "CANCELLED" }, actorUserId, operationId);
+    const cancel = httpsCallable(getFunctions(), "cancel_shipment");
+    await cancel({ shipmentId, operationId });
     return this.getById(shipmentId) as Promise<ShipmentDoc>;
   }
 

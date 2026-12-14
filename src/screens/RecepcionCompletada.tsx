@@ -243,7 +243,9 @@ export default function RecepcionCompletada() {
       await refreshReception();
     } catch (e) {
       console.error("Could not correct reception pallet quantity:", e);
-      setConfirmError("No se pudieron guardar las correcciones. Actualizá la recepción e intentá de nuevo.");
+      setConfirmError(
+        "No se pudieron guardar las correcciones. Actualizá la recepción e intentá de nuevo.",
+      );
     } finally {
       setSavingCorrection(false);
     }
@@ -515,18 +517,56 @@ export default function RecepcionCompletada() {
             <h3 className="mb-2 text-sm font-semibold text-[#172126]">Tarimas capturadas</h3>
             <div className="mb-4 max-h-56 space-y-2 overflow-auto">
               {(receptionDoc?.plannedPallets ?? []).map((pallet: any) => {
-                const captured = ["ACTIVE", "RECEIVED"].includes(pallet.status) && Number.isFinite(pallet.receivedQuantity);
+                const captured =
+                  ["ACTIVE", "RECEIVED"].includes(pallet.status) &&
+                  Number.isFinite(pallet.receivedQuantity);
                 const value = quantityEdits[pallet.qrIdentifier] ?? pallet.receivedQuantity ?? "";
                 return (
-                  <label key={pallet.qrIdentifier} className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm">
-                    <span className="min-w-0"><strong>Tarima #{pallet.palletNumber}</strong><span className="block truncate text-xs text-slate-600">{pallet.productName} · {pallet.qrIdentifier}</span></span>
-                    <span className="flex shrink-0 items-center gap-2"><input aria-label={`Cajas tarima ${pallet.palletNumber}`} type="number" min="1" step="1" disabled={!captured || savingCorrection || confirming} value={value} onChange={(event) => setQuantityEdits((current) => ({ ...current, [pallet.qrIdentifier]: Number(event.target.value) }))} className="w-20 rounded border px-2 py-1"/><span>cajas</span></span>
+                  <label
+                    key={pallet.qrIdentifier}
+                    className="flex items-center justify-between gap-3 rounded-lg border p-3 text-sm"
+                  >
+                    <span className="min-w-0">
+                      <strong>Tarima #{pallet.palletNumber}</strong>
+                      <span className="block truncate text-xs text-slate-600">
+                        {pallet.productName} · {pallet.qrIdentifier}
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-2">
+                      <input
+                        aria-label={`Cajas tarima ${pallet.palletNumber}`}
+                        type="number"
+                        min="1"
+                        step="1"
+                        disabled={!captured || savingCorrection || confirming}
+                        value={value}
+                        onChange={(event) =>
+                          setQuantityEdits((current) => ({
+                            ...current,
+                            [pallet.qrIdentifier]: Number(event.target.value),
+                          }))
+                        }
+                        className="w-20 rounded border px-2 py-1"
+                      />
+                      <span>cajas</span>
+                    </span>
                   </label>
                 );
               })}
             </div>
             {Object.keys(quantityEdits).length > 0 && (
-              <button type="button" disabled={savingCorrection || confirming || !Object.values(quantityEdits).every((value) => Number.isInteger(value) && value > 0)} onClick={() => void handleSaveCorrections()} className="mb-4 w-full rounded-lg border border-[#16343f] px-4 py-2 text-sm font-semibold text-[#16343f] disabled:opacity-60">
+              <button
+                type="button"
+                disabled={
+                  savingCorrection ||
+                  confirming ||
+                  !Object.values(quantityEdits).every(
+                    (value) => Number.isInteger(value) && value > 0,
+                  )
+                }
+                onClick={() => void handleSaveCorrections()}
+                className="mb-4 w-full rounded-lg border border-[#16343f] px-4 py-2 text-sm font-semibold text-[#16343f] disabled:opacity-60"
+              >
                 {savingCorrection ? "Guardando correcciones…" : "Guardar correcciones"}
               </button>
             )}
@@ -540,12 +580,20 @@ export default function RecepcionCompletada() {
                   </li>
                 ))}
             </ul>
-            {confirmError && <p role="alert" className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800">{confirmError}</p>}
+            {confirmError && (
+              <p role="alert" className="mb-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-800">
+                {confirmError}
+              </p>
+            )}
             <div className="flex justify-end gap-3">
               <button
                 type="button"
                 disabled={confirming || savingCorrection}
-                onClick={() => { setPendingVariance(null); setQuantityEdits({}); setConfirmError(null); }}
+                onClick={() => {
+                  setPendingVariance(null);
+                  setQuantityEdits({});
+                  setConfirmError(null);
+                }}
                 className="rounded-lg border px-4 py-2 text-sm"
               >
                 Cancelar

@@ -90,9 +90,7 @@ export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogP
   function withTimeout<T>(promise: Promise<T>, ms: number, timeoutError: string): Promise<T> {
     return Promise.race([
       promise,
-      new Promise<never>((_, reject) =>
-        setTimeout(() => reject(new Error(timeoutError)), ms)
-      ),
+      new Promise<never>((_, reject) => setTimeout(() => reject(new Error(timeoutError)), ms)),
     ]);
   }
 

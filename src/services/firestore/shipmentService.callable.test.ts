@@ -96,4 +96,47 @@ describe("Shipment write services", () => {
     expect(payload.evidencePhotos).toEqual({ invoice: INVOICE_PATH });
     expect(Object.keys(payload.evidencePhotos)).toEqual(["invoice"]);
   });
+
+  it("splits a source pallet through the server-authoritative callable", async () => {
+    const callable = vi.fn().mockResolvedValue({
+      data: {
+        childQrIdentifier: "TQR-SPL-ABC",
+        childPalletId: "split-abc",
+        productId: "product-1",
+        quantity: 4,
+      },
+    });
+    vi.mocked(httpsCallable).mockReturnValue(callable as never);
+
+    const result = await new ShipmentService({} as never, ORG_ID).splitPallet(
+      SHIPMENT_ID,
+      "TQR-SOURCE",
+      4,
+      "split-op-1",
+    );
+
+    expect(httpsCallable).toHaveBeenCalledWith(undefined, "split_shipment_pallet");
+    expect(callable).toHaveBeenCalledWith({
+      shipmentId: SHIPMENT_ID,
+      sourceQrIdentifier: "TQR-SOURCE",
+      pickedBoxes: 4,
+      operationId: "split-op-1",
+    });
+    expect(result.childQrIdentifier).toBe("TQR-SPL-ABC");
+  });
+
+  it("cancels through the server-authoritative rollback callable", async () => {
+    const callable = vi.fn().mockResolvedValue({ data: { status: "CANCELLED" } });
+    vi.mocked(httpsCallable).mockReturnValue(callable as never);
+    const service = new ShipmentService({} as never, ORG_ID);
+    vi.spyOn(service, "getById").mockResolvedValue({
+      id: SHIPMENT_ID,
+      status: "CANCELLED",
+    } as never);
+
+    await service.cancelShipment(SHIPMENT_ID, "operator-1", "cancel-op-1");
+
+    expect(httpsCallable).toHaveBeenCalledWith(undefined, "cancel_shipment");
+    expect(callable).toHaveBeenCalledWith({ shipmentId: SHIPMENT_ID, operationId: "cancel-op-1" });
+  });
 });

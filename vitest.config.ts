@@ -16,7 +16,7 @@ export default defineConfig({
       "src/test/services/userMembership.updateRole.test.ts",
       "src/test/storage.rules.emulator.test.ts",
       // Callable integration tests need the Functions + Auth + Firestore emulators
-      // and run only through `pnpm run test:integration:labeling`.
+      // and run through their dedicated integration scripts/configs.
       "src/test/labeling.registerReturn.integration.test.ts",
       "src/test/labeling.createOutputPallets.integration.test.ts",
       "src/test/labeling.corte4.integration.test.ts",

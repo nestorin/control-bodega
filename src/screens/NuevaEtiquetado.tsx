@@ -29,8 +29,7 @@ export function NuevaEtiquetado() {
     setError,
   } = useLabelingBatch();
 
-  const { labelingCompanies, eligibleProducts, catalogosLoading } =
-    useLabelingCatalog();
+  const { labelingCompanies, eligibleProducts, catalogosLoading } = useLabelingCatalog();
 
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [scannedProduct, setScannedProduct] = useState<{
