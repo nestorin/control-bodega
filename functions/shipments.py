@@ -1,13 +1,18 @@
 """Authoritative shipment confirmation transaction for Firestore."""
 from hashlib import sha256
 import json
-from datetime import datetime, timezone
+import logging
+from datetime import datetime, timezone, timedelta
+import time
 from firebase_functions import https_fn
 from firebase_admin import firestore, get_app, initialize_app
+from google.api_core.exceptions import Aborted
 
 from firestore_transactions import read_document, read_documents
 from http_cors import CORS_OPTS
 from rbac import _warehouse_allowed
+
+logger = logging.getLogger(__name__)
 
 try:
     get_app()
@@ -154,6 +159,100 @@ def _validate_scanned_pallet_products(lines: list, pallets_by_id: dict) -> None:
                 raise _error("Scanned pallet product does not match its shipment line")
 
 
+def _validate_confirmed_pallet_sources(
+    lines: list, pallets_by_id: dict, reservations: list, approved_plan: dict,
+    split_operations: dict, shipment_id: str,
+) -> None:
+    """Bind confirmed scans to approved source allocations or their split child.
+
+    Product totals alone are insufficient: a same-product pallet may have been
+    claimed by Labeling or otherwise be outside the approved plan's allocation.
+    Split children are accepted only when the server-owned split operation proves
+    their direct ancestry from a reserved source pallet.
+    """
+    approved_by_qr = {}
+    for outbound in approved_plan.get("proposedOutboundPallets", []):
+        if not isinstance(outbound, dict) or not isinstance(outbound.get("sourceAllocations"), list):
+            raise _error("The approved plan has invalid source allocation data.")
+        product_id = outbound.get("productId")
+        for allocation in outbound["sourceAllocations"]:
+            qr = allocation.get("sourceQrIdentifier") if isinstance(allocation, dict) else None
+            boxes = allocation.get("boxes") if isinstance(allocation, dict) else None
+            lot = allocation.get("lot") if isinstance(allocation, dict) else None
+            expiry = allocation.get("expiryDate") if isinstance(allocation, dict) else None
+            if (not isinstance(qr, str) or not qr or not isinstance(product_id, str) or not product_id
+                    or isinstance(boxes, bool) or not isinstance(boxes, int) or boxes <= 0
+                    or not isinstance(lot, str) or not lot or not isinstance(expiry, str) or not expiry):
+                raise _error("The approved plan has invalid source allocation data.")
+            identity = (product_id, lot, expiry)
+            current = approved_by_qr.get(qr)
+            if current is not None and current[0] != identity:
+                raise _error("The approved plan assigns one source QR to inconsistent inventory.")
+            approved_by_qr[qr] = (identity, (current[1] if current else 0) + boxes)
+
+    reserved_by_qr = {}
+    source_id_by_qr = {}
+    for reservation in reservations:
+        qr = reservation.get("sourceQrIdentifier")
+        source_id = reservation.get("sourcePalletId")
+        product_id = reservation.get("productId")
+        lot = reservation.get("lot")
+        expiry = reservation.get("expiryDate")
+        boxes = reservation.get("reservedBoxes")
+        if (not isinstance(qr, str) or not qr or not isinstance(source_id, str) or not source_id
+                or not isinstance(product_id, str) or not product_id or not isinstance(lot, str) or not lot
+                or not isinstance(expiry, str) or not expiry or isinstance(boxes, bool)
+                or not isinstance(boxes, int) or boxes <= 0):
+            raise _error("An approved-plan reservation has invalid source allocation data.")
+        identity = (product_id, lot, expiry)
+        if qr in source_id_by_qr and source_id_by_qr[qr] != source_id:
+            raise _error("Approved reservations disagree about a source pallet identity.")
+        source_id_by_qr[qr] = source_id
+        current = reserved_by_qr.get(qr)
+        if current is not None and current[0] != identity:
+            raise _error("Approved reservations disagree about source inventory.")
+        reserved_by_qr[qr] = (identity, (current[1] if current else 0) + boxes)
+
+    if approved_by_qr != reserved_by_qr:
+        raise _error("Approved reservations do not preserve the plan's source allocations.")
+
+    used_by_qr = {}
+    for line in lines:
+        for scanned_id in line.get("palletsScanned", []):
+            pallet = pallets_by_id.get(scanned_id)
+            if pallet is None:
+                raise _error("A scanned pallet is not part of the approved source allocations.")
+            source_id = pallet.get("id")
+            quantity = pallet.get("quantity")
+            pallet_qr = pallet.get("qrIdentifier")
+            source_qr = next((qr for qr, sid in source_id_by_qr.items()
+                              if sid == source_id and (pallet_qr == qr or scanned_id == qr or scanned_id == source_id)), None)
+            if source_qr is not None:
+                pass
+            else:
+                split_operation_id = pallet.get("splitOperationId")
+                source_id = pallet.get("splitSourcePalletId")
+                operation = split_operations.get(split_operation_id)
+                source_qr = next((qr for qr, sid in source_id_by_qr.items() if sid == source_id), None)
+                if (not isinstance(split_operation_id, str) or not isinstance(source_id, str)
+                        or operation is None or source_qr is None
+                        or operation.get("shipmentId") != shipment_id
+                        or operation.get("status") != "ACTIVE"
+                        or operation.get("sourcePalletId") != source_id
+                        or operation.get("sourceQrIdentifier") != source_qr
+                        or operation.get("childPalletId") != pallet.get("id")
+                        or operation.get("childQrIdentifier") != pallet_qr
+                        or operation.get("pickedBoxes") != quantity):
+                    raise _error("A scanned split pallet is not an authorized child of an approved source.")
+            identity, reserved_boxes = approved_by_qr[source_qr]
+            if ((pallet.get("productId"), pallet.get("lot"), pallet.get("expiryDate")) != identity
+                    or isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0):
+                raise _error("A scanned pallet does not match its approved source inventory.")
+            used_by_qr[source_qr] = used_by_qr.get(source_qr, 0) + quantity
+            if used_by_qr[source_qr] > reserved_boxes:
+                raise _error("Scanned pallet boxes exceed the approved source allocation.")
+
+
 def _pallet_matches_scanned_ids(pallet: dict, pallet_ids: list) -> bool:
     """True when a pallet document is one of the scanned ones.
 
@@ -165,6 +264,26 @@ def _pallet_matches_scanned_ids(pallet: dict, pallet_ids: list) -> bool:
         for identifier in (pallet.get("id"), pallet.get("qrIdentifier"))
         if identifier
     )
+
+
+def _index_unique_pallet_aliases(pallet_snapshots: list) -> tuple:
+    """Index canonical pallet IDs and QRs without silently choosing collisions."""
+    pallets_by_id = {}
+    pallet_refs_by_id = {}
+    alias_paths = {}
+    for snapshot in pallet_snapshots:
+        item = snapshot.to_dict() or {}
+        path = snapshot.reference.path
+        for alias in (item.get("id"), item.get("qrIdentifier")):
+            if not alias:
+                continue
+            previous_path = alias_paths.get(alias)
+            if previous_path is not None and previous_path != path:
+                raise _error("A scanned pallet identifier resolves to multiple canonical pallets.")
+            alias_paths[alias] = path
+            pallets_by_id[alias] = item
+            pallet_refs_by_id[alias] = snapshot.reference
+    return pallets_by_id, pallet_refs_by_id
 
 
 def _claim_scanned_pallets(
@@ -458,6 +577,973 @@ def cancel_shipment(req: https_fn.CallableRequest):
     return _transaction(db.transaction())
 
 
+    return _transaction(db.transaction())
+
+
+# ============================================================
+# MIXED PALLET PLANNING — plan_shipment & approve_shipment_plan
+# ============================================================
+
+def _plan_shipment_key(plan_id: str) -> str:
+    return sha256(plan_id.encode("utf-8")).hexdigest()
+
+
+def _is_exhausted_aborted_transaction(error: BaseException) -> bool:
+    """Recognize the installed Firestore SDK's bounded Aborted retry failure."""
+    return isinstance(error, ValueError) and isinstance(error.__cause__, Aborted)
+
+
+def _handle_approval_https_error(error, durable_lookup, release_claim):
+    """Preserve auth denials; reconcile only outcomes safe to disclose."""
+    if error.code in {"permission-denied", "unauthenticated"}:
+        try:
+            release_claim()
+        except Exception:
+            # The lease is bounded and ownership-fenced; preserve the auth error.
+            pass
+        raise error
+
+    try:
+        durable = durable_lookup()
+        if durable is not None and durable.get("kind") == "completed":
+            return durable["result"]
+    except https_fn.HttpsError:
+        # A competing operation may have completed between failure and lookup.
+        raise
+    try:
+        release_claim()
+    except Exception:
+        # Failed release is safe: the expiring claim is recoverable.
+        pass
+    raise error
+
+
+APPROVAL_CLAIM_LEASE = timedelta(minutes=2)
+APPROVAL_CLAIM_WAIT_SECONDS = 15
+
+# Claim mechanism for plan_shipment to prevent concurrent execution with same operationId
+PLAN_CLAIM_LEASE = timedelta(minutes=2)
+
+
+def _approval_operation_key(operation_id: str) -> str:
+    return sha256(operation_id.encode("utf-8")).hexdigest()
+
+
+def _plan_claim_ref(db, operation_id: str):
+    """Reference to the plan claim document for a given operation."""
+    return db.document(
+        f"organizations/{ORG_ID}/shipment_plan_claims/{_plan_shipment_key(operation_id)}"
+    )
+
+
+def _approval_claim_ref(db, plan_id: str):
+    """Reference to the approval claim document for a given plan."""
+    return db.document(
+        f"organizations/{ORG_ID}/shipment_plan_approval_claims/{_plan_shipment_key(plan_id)}"
+    )
+
+
+def _approval_claim_is_owned(
+    claim: dict, owner_operation_key: str, fencing_token: int, now: datetime
+) -> bool:
+    """Fence a stale claimant after takeover or lease expiry."""
+    current_token = claim.get("fencingToken")
+    expires_at = claim.get("leaseExpiresAt")
+    if isinstance(current_token, bool) or not isinstance(current_token, int):
+        return False
+    if not isinstance(expires_at, datetime):
+        return False
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    return (
+        claim.get("status") == "CLAIMED"
+        and claim.get("ownerOperationKey") == owner_operation_key
+        and current_token == fencing_token
+        and expires_at > now
+    )
+
+
+def _approval_conflict(reason: str, message: str, code: str = "failed-precondition"):
+    return https_fn.HttpsError(code, message, {"reason": reason})
+
+
+def _get_active_conversion(db, product_id: str, warehouse_id: str):
+    """Fetch the active conversion for a product/warehouse at current time.
+    Returns (boxesPerPalletOut, version) or raises if not found."""
+    now = datetime.now(timezone.utc)
+    # Query for active conversion: effectiveFrom <= now < effectiveTo (or null)
+    query = (
+        db.collection(f"organizations/{ORG_ID}/conversiones")
+        .where("productId", "==", product_id)
+        .where("warehouseId", "==", warehouse_id)
+        .where("effectiveFrom", "<=", now)
+        .where("effectiveTo", "==", None)
+        .order_by("effectiveFrom", direction="DESCENDING")
+        .limit(1)
+    )
+    # Note: Firestore doesn't support querying null directly in this way
+    # We'll need to handle this in Python after fetching candidates
+    query2 = (
+        db.collection(f"organizations/{ORG_ID}/conversiones")
+        .where("productId", "==", product_id)
+        .where("warehouseId", "==", warehouse_id)
+        .where("effectiveFrom", "<=", now)
+        .order_by("effectiveFrom", direction="DESCENDING")
+        .limit(5)
+    )
+    snapshots = list(query2.stream())
+    for snap in snapshots:
+        data = snap.to_dict() or {}
+        effective_to = data.get("effectiveTo")
+        if effective_to is None or effective_to > now:
+            boxes_per_pallet_out = data.get("boxesPerPalletOut")
+            version = data.get("version")
+            if isinstance(boxes_per_pallet_out, int) and boxes_per_pallet_out > 0:
+                return boxes_per_pallet_out, version
+    # Fallback to global conversion
+    query_global = (
+        db.collection(f"organizations/{ORG_ID}/conversiones")
+        .where("productId", "==", product_id)
+        .where("warehouseId", "==", "global")
+        .where("effectiveFrom", "<=", now)
+        .order_by("effectiveFrom", direction="DESCENDING")
+        .limit(5)
+    )
+    snapshots = list(query_global.stream())
+    for snap in snapshots:
+        data = snap.to_dict() or {}
+        effective_to = data.get("effectiveTo")
+        if effective_to is None or effective_to > now:
+            boxes_per_pallet_out = data.get("boxesPerPalletOut")
+            version = data.get("version")
+            if isinstance(boxes_per_pallet_out, int) and boxes_per_pallet_out > 0:
+                return boxes_per_pallet_out, version
+    return None, None
+
+
+def _plan_standard_plus_remainder(total_boxes: int, standard: int) -> list[int]:
+    """Generate floor(N/S) standard pallets + one remainder pallet if > 0."""
+    if standard <= 0:
+        raise ValueError("standard must be > 0")
+    if total_boxes <= 0:
+        return []
+    full = total_boxes // standard
+    rem = total_boxes % standard
+    result = [standard] * full
+    if rem > 0:
+        result.append(rem)
+    return result
+
+
+def _validate_source_pallet_for_plan(
+    db, transaction, warehouse_id: str, product_id: str, lot: str, expiry_date, source_qr: str
+):
+    """Validate a source pallet is available for allocation in the plan."""
+    pallet_query = (
+        db.collection_group("pallets")
+        .where("organizationId", "==", ORG_ID)
+        .where("qrIdentifier", "==", source_qr)
+    )
+    matches = list(read_documents(transaction, pallet_query))
+    matching = [
+        snap
+        for snap in matches
+        if (snap.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
+    ]
+    if len(matching) != 1:
+        raise _error("Source pallet not found uniquely in the shipment warehouse")
+    snap = matching[0]
+    pallet = snap.to_dict() or {}
+    if pallet.get("organizationId") != ORG_ID:
+        raise _error("Source pallet organization mismatch")
+    if pallet.get("warehouseId") not in WAREHOUSE_ALIASES[warehouse_id]:
+        raise _error("Source pallet warehouse mismatch")
+    if pallet.get("status") not in {"RECEIVED", "STORED", "LABELED"}:
+        raise _error("Source pallet not available for allocation")
+    if pallet.get("shipmentId"):
+        raise _error("Source pallet already assigned to a shipment")
+    if pallet.get("productId") != product_id:
+        raise _error("Source pallet product mismatch")
+    if pallet.get("lot") != lot:
+        raise _error("Source pallet lot mismatch")
+    # Compare expiry dates
+    p_expiry = pallet.get("expiryDate")
+    if hasattr(p_expiry, "to_datetime"):
+        p_expiry = p_expiry.to_datetime().date().isoformat()
+    elif hasattr(p_expiry, "isoformat"):
+        p_expiry = p_expiry.date().isoformat() if hasattr(p_expiry, "date") else p_expiry.isoformat()
+    if p_expiry != expiry_date:
+        raise _error("Source pallet expiry mismatch")
+    qty = pallet.get("quantity")
+    if not isinstance(qty, int) or isinstance(qty, bool) or qty <= 0:
+        raise _error("Source pallet has invalid quantity")
+    return snap.reference, pallet, qty
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def plan_shipment(req: https_fn.CallableRequest):
+    """Calculate a shipment plan: standard pallets + remainder, with source allocations.
+    Does NOT create reservations or modify inventory. Pure calculation.
+    """
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    data = req.data or {}
+    shipment_id = data.get("shipmentId")
+    requested_by_product = data.get("requestedByProduct")  # {productId: boxes}
+    source_allocations = data.get("sourceAllocations")  # [{sourceQrIdentifier, productId, lot, expiryDate, boxes}]
+    operation_id = data.get("operationId")
+
+    # Validate input
+    if not isinstance(shipment_id, str) or not shipment_id or len(shipment_id) > 128:
+        raise https_fn.HttpsError("invalid-argument", "shipmentId is required")
+    if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 128:
+        raise https_fn.HttpsError("invalid-argument", "operationId is required")
+    if not isinstance(requested_by_product, dict) or not requested_by_product:
+        raise https_fn.HttpsError("invalid-argument", "requestedByProduct is required")
+    if not isinstance(source_allocations, list) or not source_allocations:
+        raise https_fn.HttpsError("invalid-argument", "sourceAllocations is required")
+
+    db = firestore.client()
+    uid = req.auth.uid
+    shipment_ref = db.document(f"organizations/{ORG_ID}/shipments/{shipment_id}")
+    plan_op_ref = db.document(f"organizations/{ORG_ID}/shipment_plan_operations/{_plan_shipment_key(operation_id)}")
+
+    @firestore.transactional
+    def _transaction(transaction, fencing_token):
+        member = _active_member(transaction, db, uid)
+        
+        # Idempotency check - must include sourceAllocations for proper revision tracking
+        op_snapshot = read_document(transaction, plan_op_ref)
+        if op_snapshot is not None and op_snapshot.exists:
+            old = op_snapshot.to_dict() or {}
+            if (
+                old.get("shipmentId") == shipment_id
+                and old.get("requestedByProduct") == requested_by_product
+                and old.get("sourceAllocations") == source_allocations
+                and old.get("status") == "CALCULATED"
+            ):
+                return old.get("result")
+            raise _error("operationId was already used for another plan calculation")
+
+        shipment_snapshot = read_document(transaction, shipment_ref)
+        if shipment_snapshot is None or not shipment_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Shipment not found")
+        shipment = shipment_snapshot.to_dict() or {}
+        warehouse_id = shipment.get("warehouseId")
+        if shipment.get("organizationId") != ORG_ID or warehouse_id not in WAREHOUSE_IDS:
+            raise _error("Shipment organization or warehouse is invalid")
+        if not _warehouse_allowed(member, warehouse_id):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if shipment.get("status") not in {"PROGRAMMED", "IN_PROGRESS"}:
+            raise _error("Only a programmed or in-progress shipment can be planned")
+
+        # Validate requested quantities against shipment lines
+        lines = shipment.get("lines")
+        if not isinstance(lines, list) or not lines:
+            raise _error("Shipment has no lines")
+        for product_id, requested_boxes in requested_by_product.items():
+            if not isinstance(requested_boxes, int) or requested_boxes <= 0:
+                raise https_fn.HttpsError("invalid-argument", f"Product {product_id}: requestedBoxes must be positive")
+            # Check line exists for this product
+            line = next((l for l in lines if isinstance(l, dict) and l.get("productId") == product_id), None)
+            if line is None:
+                raise _error(f"Product {product_id}: not in shipment lines")
+
+        # Get active conversion for each product
+        proposed_by_product = {}
+        conversion_versions = {}
+        for product_id, requested_boxes in requested_by_product.items():
+            boxes_per_pallet, version = _get_active_conversion(db, product_id, warehouse_id)
+            if boxes_per_pallet is None:
+                raise _error(
+                    f"Product {product_id}: no active outbound conversion found. "
+                    "Configure a conversion in the warehouse before planning."
+                )
+            composition = _plan_standard_plus_remainder(requested_boxes, boxes_per_pallet)
+            proposed_by_product[product_id] = composition
+            conversion_versions[product_id] = version
+
+        # Validate source allocations and build per-product source pool
+        source_pool = {}  # product_id -> list of (source_ref, pallet, available_boxes)
+        seen_qrs = set()
+        for alloc in source_allocations:
+            source_qr = alloc.get("sourceQrIdentifier")
+            product_id = alloc.get("productId")
+            lot = alloc.get("lot")
+            expiry = alloc.get("expiryDate")
+            boxes = alloc.get("boxes")
+            if not all(isinstance(v, str) and v for v in (source_qr, product_id, lot, expiry)):
+                raise https_fn.HttpsError("invalid-argument", "Source allocation missing required fields")
+            if not isinstance(boxes, int) or boxes <= 0:
+                raise https_fn.HttpsError("invalid-argument", "Source allocation boxes must be positive")
+            if product_id not in requested_by_product:
+                raise https_fn.HttpsError("invalid-argument", f"Product {product_id} in sourceAllocations not in requestedByProduct")
+            if source_qr in seen_qrs:
+                raise https_fn.HttpsError("invalid-argument", f"Duplicate source QR identifier: {source_qr}")
+            seen_qrs.add(source_qr)
+
+            source_ref, pallet, qty = _validate_source_pallet_for_plan(
+                db, transaction, warehouse_id, product_id, lot, expiry, source_qr
+            )
+            if boxes > qty:
+                raise https_fn.HttpsError(
+                    "invalid-argument",
+                    f"Source allocation requests {boxes} boxes but pallet {source_qr} only has {qty}",
+                )
+            if product_id not in source_pool:
+                source_pool[product_id] = []
+            source_pool[product_id].append((source_ref, pallet, qty, source_qr, lot, expiry))
+
+        # Build proposed outbound pallets with source allocations
+        proposed_outbound = []
+        total_sequences = 0
+        for product_id, composition in proposed_by_product.items():
+            pools = source_pool.get(product_id, [])
+            # Flatten available boxes with source tracking
+            available = []
+            for src_ref, pallet, qty, src_qr, lot, expiry in pools:
+                available.append({
+                    "source_ref": src_ref,
+                    "source_qr": src_qr,
+                    "lot": lot,
+                    "expiry": expiry,
+                    "available": qty,
+                })
+
+            for seq_idx, pallet_boxes in enumerate(composition):
+                total_sequences += 1
+                remaining = pallet_boxes
+                source_allocs = []
+                for src in available:
+                    if remaining <= 0:
+                        break
+                    if src["available"] <= 0:
+                        continue
+                    take = min(src["available"], remaining)
+                    source_allocs.append({
+                        "sourceQrIdentifier": src["source_qr"],
+                        "boxes": take,
+                        "lot": src["lot"],
+                        "expiryDate": src["expiry"],
+                    })
+                    src["available"] -= take
+                    remaining -= take
+                if remaining > 0:
+                    raise _error(
+                        f"Product {product_id}: insufficient source boxes for pallet {total_sequences} "
+                        f"(need {pallet_boxes}, allocated {pallet_boxes - remaining})"
+                    )
+                proposed_outbound.append({
+                    "sequence": total_sequences,
+                    "productId": product_id,
+                    "plannedBoxes": pallet_boxes,
+                    "isMixed": pallet_boxes != proposed_by_product[product_id][0] if composition[0] == proposed_by_product[product_id][0] else pallet_boxes != composition[0],
+                    "sourceAllocations": source_allocs,
+                })
+
+        # Persist plan (proposed) for idempotency
+        plan_id = f"plan-{shipment_id}-{_plan_shipment_key(operation_id)[:16]}"
+        plan_ref = db.document(f"organizations/{ORG_ID}/shipmentPlans/{plan_id}")
+        now = firestore.SERVER_TIMESTAMP
+        plan_doc = {
+            "planId": plan_id,
+            "shipmentId": shipment_id,
+            "proposedOutboundPallets": proposed_outbound,
+            "conversionVersions": conversion_versions,
+            "status": "CALCULATED",
+            "createdAt": now,
+            "updatedAt": now,
+            "actorUserId": uid,
+            "requestedByProduct": requested_by_product,
+            "sourceAllocations": source_allocations,
+            "version": 1,
+        }
+        result = {
+            "planId": plan_id,
+            "shipmentId": shipment_id,
+            "proposedOutboundPallets": proposed_outbound,
+            "conversionVersions": conversion_versions,
+            "status": "CALCULATED",
+        }
+        transaction.set(plan_ref, plan_doc)
+        transaction.set(plan_op_ref, {
+            "organizationId": ORG_ID,
+            "shipmentId": shipment_id,
+            "operationId": operation_id,
+            "requestedByProduct": requested_by_product,
+            "sourceAllocations": source_allocations,
+            "status": "CALCULATED",
+            "result": result,
+            "actorUserId": uid,
+            "createdAt": now,
+        })
+        # Mark plan claim as completed
+        plan_claim_ref_local = _plan_claim_ref(db, operation_id)
+        transaction.set(plan_claim_ref_local, {
+            "status": "CALCULATED",
+            "result": result,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+        return result
+
+    # Try to acquire claim and execute transaction
+    last_error = None
+    fencing_token = None
+    
+    for attempt in range(5):
+        try:
+            # Acquire claim first
+            claim_state = _acquire_plan_claim(db, shipment_id, operation_id, uid)
+            if claim_state["kind"] == "busy":
+                time.sleep(0.1)
+                continue
+            if claim_state["kind"] == "completed":
+                return claim_state["result"]
+            fencing_token = claim_state["fencingToken"]
+            
+            # Execute transaction with fencing token
+            return _transaction(db.transaction(), fencing_token)
+        except ValueError as error:
+            if not _is_exhausted_aborted_transaction(error):
+                raise
+            last_error = error
+            logger.warning(
+                "Plan shipment exhausted Firestore retries; attempt=%d operation=%s cause=%s",
+                attempt + 1,
+                operation_id[:12],
+                type(error.__cause__).__name__,
+            )
+            continue
+        except https_fn.HttpsError as error:
+            # Release claim on auth errors
+            if error.code in {"permission-denied", "unauthenticated"} and fencing_token is not None:
+                try:
+                    _release_plan_claim_if_owned(fencing_token, operation_id)
+                except Exception:
+                    pass
+            raise
+        except Exception as error:
+            # Check for external completion
+            try:
+                durable = _read_durable_plan(operation_id, shipment_id)
+                if durable is not None:
+                    return durable["result"]
+            except https_fn.HttpsError:
+                pass
+            
+            if fencing_token is not None:
+                try:
+                    _release_plan_claim_if_owned(fencing_token, operation_id)
+                except Exception:
+                    pass
+            
+            logger.warning(
+                "Plan shipment unexpected error; attempt=%d operation=%s cause=%s",
+                attempt + 1,
+                operation_id[:12],
+                type(error).__name__,
+            )
+            raise
+
+    # All retries exhausted - check for external completion
+    try:
+        durable = _read_durable_plan(operation_id, shipment_id)
+        if durable is not None:
+            return durable["result"]
+    except https_fn.HttpsError:
+        pass
+    
+    if fencing_token is not None:
+        try:
+            _release_plan_claim_if_owned(fencing_token, operation_id)
+        except Exception:
+            pass
+    
+    if last_error is not None:
+        raise _approval_conflict(
+            "PLAN_CLAIM_CONTENTION",
+            "Plan calculation contention. Retry with the same operationId.",
+            "aborted",
+        ) from last_error
+    
+    raise _approval_conflict(
+        "PLAN_CLAIM_CONTENTION",
+        "Plan operation contention. Retry with the same operationId.",
+        "aborted",
+    )
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def approve_shipment_plan(req: https_fn.CallableRequest):
+    """Approve a calculated shipment plan, creating durable reservations.
+    Freezes conversion, composition, sources. Creates ShipmentPlanDoc + ShipmentReservationDocs.
+    """
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    data = req.data or {}
+    shipment_id = data.get("shipmentId")
+    plan_id = data.get("planId")
+    operation_id = data.get("operationId")
+
+    if not isinstance(shipment_id, str) or not shipment_id or len(shipment_id) > 128:
+        raise https_fn.HttpsError("invalid-argument", "shipmentId is required")
+    if not isinstance(plan_id, str) or not plan_id or len(plan_id) > 128:
+        raise https_fn.HttpsError("invalid-argument", "planId is required")
+    if not isinstance(operation_id, str) or not operation_id or len(operation_id) > 128:
+        raise https_fn.HttpsError("invalid-argument", "operationId is required")
+
+    db = firestore.client()
+    uid = req.auth.uid
+    shipment_ref = db.document(f"organizations/{ORG_ID}/shipments/{shipment_id}")
+    plan_ref = db.document(f"organizations/{ORG_ID}/shipmentPlans/{plan_id}")
+    approve_op_ref = db.document(f"organizations/{ORG_ID}/shipment_approve_operations/{_plan_shipment_key(operation_id)}")
+    claim_ref = _approval_claim_ref(db, plan_id)
+    owner_operation_key = _approval_operation_key(operation_id)
+
+    @firestore.transactional
+    def _acquire_claim_transaction(transaction):
+        member = _active_member(transaction, db, uid)
+        # Keep every read ahead of the single claim write.
+        op_snapshot = read_document(transaction, approve_op_ref)
+        plan_snapshot = read_document(transaction, plan_ref)
+        shipment_snapshot = read_document(transaction, shipment_ref)
+        claim_snapshot = read_document(transaction, claim_ref)
+
+        if shipment_snapshot is None or not shipment_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Shipment not found")
+        shipment = shipment_snapshot.to_dict() or {}
+        warehouse_id = shipment.get("warehouseId")
+        if shipment.get("organizationId") != ORG_ID or warehouse_id not in WAREHOUSE_IDS:
+            raise _error("Shipment organization or warehouse is invalid")
+        if not _warehouse_allowed(member, warehouse_id):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+        if op_snapshot is not None and op_snapshot.exists:
+            previous = op_snapshot.to_dict() or {}
+            if (previous.get("shipmentId") == shipment_id
+                    and previous.get("planId") == plan_id
+                    and previous.get("status") == "APPROVED"
+                    and isinstance(previous.get("result"), dict)):
+                return {"kind": "completed", "result": previous["result"]}
+            raise _approval_conflict("IDEMPOTENCY_KEY_REUSED", "operationId was already used for another approval")
+        if plan_snapshot is None or not plan_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Plan not found")
+        plan = plan_snapshot.to_dict() or {}
+        if plan.get("shipmentId") != shipment_id:
+            raise _error("Plan does not belong to this shipment")
+        if plan.get("status") == "APPROVED":
+            raise _approval_conflict("ALREADY_APPROVED", "The shipment plan was approved by another operation")
+        if plan.get("status") != "CALCULATED":
+            raise _error("Only CALCULATED plans can be approved")
+
+        now = datetime.now(timezone.utc)
+        claim = claim_snapshot.to_dict() if claim_snapshot is not None and claim_snapshot.exists else {}
+        claim = claim or {}
+        expires_at = claim.get("leaseExpiresAt")
+        if isinstance(expires_at, datetime) and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        previous_token = claim.get("fencingToken", 0)
+        if isinstance(previous_token, bool) or not isinstance(previous_token, int) or previous_token < 0:
+            raise _error("Approval claim has an invalid fencing token")
+
+        active_claim = claim.get("status") == "CLAIMED" and isinstance(expires_at, datetime) and expires_at > now
+        if active_claim and claim.get("ownerOperationKey") != owner_operation_key:
+            return {"kind": "busy"}
+        if active_claim:
+            fencing_token = previous_token
+        else:
+            fencing_token = previous_token + 1
+
+        transaction.set(claim_ref, {
+            "organizationId": ORG_ID,
+            "shipmentId": shipment_id,
+            "planId": plan_id,
+            "status": "CLAIMED",
+            "ownerOperationKey": owner_operation_key,
+            "ownerOperationId": operation_id,
+            "fencingToken": fencing_token,
+            "leaseExpiresAt": now + APPROVAL_CLAIM_LEASE,
+            "claimedBy": uid,
+            "createdAt": claim.get("createdAt") or firestore.SERVER_TIMESTAMP,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+        return {"kind": "acquired", "fencingToken": fencing_token}
+
+    def _read_durable_approval():
+        operation_snapshot = approve_op_ref.get()
+        if operation_snapshot.exists:
+            previous = operation_snapshot.to_dict() or {}
+            if (previous.get("shipmentId") == shipment_id
+                    and previous.get("planId") == plan_id
+                    and previous.get("status") == "APPROVED"
+                    and isinstance(previous.get("result"), dict)):
+                return {"kind": "completed", "result": previous["result"]}
+            raise _approval_conflict("IDEMPOTENCY_KEY_REUSED", "operationId was already used for another approval")
+        plan_snapshot = plan_ref.get()
+        if plan_snapshot.exists and (plan_snapshot.to_dict() or {}).get("status") == "APPROVED":
+            raise _approval_conflict("ALREADY_APPROVED", "The shipment plan was approved by another operation")
+        claim_snapshot = claim_ref.get()
+        claim = claim_snapshot.to_dict() or {} if claim_snapshot.exists else {}
+        expires_at = claim.get("leaseExpiresAt")
+        if isinstance(expires_at, datetime) and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        if (claim.get("status") == "CLAIMED" and claim.get("ownerOperationKey") != owner_operation_key
+                and isinstance(expires_at, datetime) and expires_at > datetime.now(timezone.utc)):
+            return {"kind": "busy"}
+        return None
+
+    def _acquire_claim():
+        last_error = None
+        for attempt in range(4):
+            try:
+                return _acquire_claim_transaction(db.transaction())
+            except ValueError as error:
+                if not _is_exhausted_aborted_transaction(error):
+                    raise
+                last_error = error
+                logger.warning(
+                    "Shipment approval claim exhausted Firestore retries; attempt=%d ownerKey=%s cause=%s",
+                    attempt + 1,
+                    owner_operation_key[:12],
+                    type(error.__cause__).__name__,
+                )
+                durable = _read_durable_approval()
+                if durable is not None:
+                    return durable
+                # The SDK's five commit retries may synchronize competing claim
+                # attempts. Bounded, increasing backoff separates retries while
+                # preserving the same idempotency owner.
+                time.sleep(0.025 * (2 ** attempt))
+        raise _approval_conflict(
+            "APPROVAL_CLAIM_CONTENTION",
+            "Could not acquire the approval claim. Retry with the same operationId.",
+            "aborted",
+        ) from last_error
+
+    def _release_claim_if_owned(fencing_token: int):
+        @firestore.transactional
+        def _release(transaction):
+            operation_snapshot = read_document(transaction, approve_op_ref)
+            plan_snapshot = read_document(transaction, plan_ref)
+            claim_snapshot = read_document(transaction, claim_ref)
+            if operation_snapshot is not None and operation_snapshot.exists:
+                return
+            if plan_snapshot is not None and plan_snapshot.exists:
+                if (plan_snapshot.to_dict() or {}).get("status") == "APPROVED":
+                    return
+            if claim_snapshot is None or not claim_snapshot.exists:
+                return
+            claim = claim_snapshot.to_dict() or {}
+            if not _approval_claim_is_owned(
+                claim, owner_operation_key, fencing_token, datetime.now(timezone.utc)
+            ):
+                return
+            transaction.update(claim_ref, {
+                "status": "RELEASED",
+                "leaseExpiresAt": datetime.now(timezone.utc),
+                "releasedAt": firestore.SERVER_TIMESTAMP,
+                "updatedAt": firestore.SERVER_TIMESTAMP,
+            })
+        _release(db.transaction())
+
+    @firestore.transactional
+    def _transaction(transaction, fencing_token):
+        member = _active_member(transaction, db, uid)
+
+        # ===== READ PHASE: All reads must complete before any writes =====
+
+        # Idempotency check
+        op_snapshot = read_document(transaction, approve_op_ref)
+        if op_snapshot is not None and op_snapshot.exists:
+            old = op_snapshot.to_dict() or {}
+            if (old.get("shipmentId") == shipment_id and old.get("planId") == plan_id
+                    and old.get("status") == "APPROVED"):
+                return old.get("result")
+            raise _error("operationId was already used for another approval")
+
+        # Read plan
+        plan_snapshot = read_document(transaction, plan_ref)
+        if plan_snapshot is None or not plan_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Plan not found")
+        plan = plan_snapshot.to_dict() or {}
+        if plan.get("shipmentId") != shipment_id:
+            raise _error("Plan does not belong to this shipment")
+        if plan.get("status") != "CALCULATED":
+            raise _error("Only CALCULATED plans can be approved")
+
+        # Read shipment
+        shipment_snapshot = read_document(transaction, shipment_ref)
+        if shipment_snapshot is None or not shipment_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Shipment not found")
+        shipment = shipment_snapshot.to_dict() or {}
+        warehouse_id = shipment.get("warehouseId")
+        if shipment.get("organizationId") != ORG_ID or warehouse_id not in WAREHOUSE_IDS:
+            raise _error("Shipment organization or warehouse is invalid")
+        if not _warehouse_allowed(member, warehouse_id):
+            raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
+
+        proposed = plan.get("proposedOutboundPallets") or []
+
+        # Validate plan quantities match shipment lines
+        lines = shipment.get("lines") or []
+        requested_by_line = {}
+        for line in lines:
+            if isinstance(line, dict) and line.get("productId"):
+                requested_by_line[line["productId"]] = (requested_by_line.get(line["productId"], 0) + int(line.get("requestedBoxes", 0) or 0))
+
+        planned_by_product = {}
+        for outbound in proposed:
+            product_id = outbound.get("productId")
+            boxes = outbound.get("plannedBoxes")
+            planned_by_product[product_id] = planned_by_product.get(product_id, 0) + boxes
+
+        for product_id, requested in requested_by_line.items():
+            planned = planned_by_product.get(product_id, 0)
+            if planned != requested:
+                raise _error(
+                    f"Plan quantity mismatch for product {product_id}: plan has {planned} boxes but shipment lines request {requested}"
+                )
+
+        # Build required boxes per product per source QR from the plan
+        required_by_product_source = {}  # product_id -> {source_qr -> boxes}
+        required_by_source_qr = {}
+        source_identity_by_qr = {}
+        for outbound in proposed:
+            product_id = outbound.get("productId")
+            for src_alloc in outbound.get("sourceAllocations", []):
+                src_qr = src_alloc.get("sourceQrIdentifier")
+                boxes = src_alloc.get("boxes")
+                source_identity = (product_id, src_alloc.get("lot"), src_alloc.get("expiryDate"))
+                if (
+                    not isinstance(src_qr, str) or not src_qr
+                    or isinstance(boxes, bool) or not isinstance(boxes, int) or boxes <= 0
+                ):
+                    raise _error("Calculated plan has an invalid source allocation")
+                if src_qr in source_identity_by_qr and source_identity_by_qr[src_qr] != source_identity:
+                    raise _error("Calculated plan uses a source pallet for inconsistent product or lot data")
+                source_identity_by_qr[src_qr] = source_identity
+                if product_id not in required_by_product_source:
+                    required_by_product_source[product_id] = {}
+                required_by_product_source[product_id][src_qr] = \
+                    required_by_product_source[product_id].get(src_qr, 0) + boxes
+                required_by_source_qr[src_qr] = required_by_source_qr.get(src_qr, 0) + boxes
+
+        # For each product+source, check active reservations + available stock
+        # Also read inventory locks for concurrency (read them first)
+        product_ids = list({outbound.get("productId") for outbound in proposed})
+        lock_refs = [
+            db.document(f"organizations/{ORG_ID}/inventory_locks/{warehouse_id}_{pid}")
+            for pid in product_ids
+        ]
+        for lock_ref in lock_refs:
+            read_document(transaction, lock_ref)
+
+        for product_id, src_map in required_by_product_source.items():
+            # Get active (non-expired) reservations for this product in this warehouse
+            now_iso = datetime.now(timezone.utc).isoformat()
+            res_query = (
+                db.collection(f"organizations/{ORG_ID}/shipmentReservations")
+                .where("warehouseId", "==", warehouse_id)
+                .where("productId", "==", product_id)
+                .where("status", "==", "ACTIVE")
+            )
+            active_reserved = 0
+            for res in read_documents(transaction, res_query):
+                res_data = res.to_dict() or {}
+                expires_at = res_data.get("expiresAt")
+                if expires_at and hasattr(expires_at, "isoformat"):
+                    expires_at = expires_at.isoformat()
+                if expires_at and expires_at > now_iso:
+                    active_reserved += int(res_data.get("reservedBoxes", 0))
+
+            # Sum available stock from inventory_movements
+            movement_query = (
+                db.collection(f"organizations/{ORG_ID}/inventory_movements")
+                .where("warehouseId", "==", warehouse_id)
+                .where("productId", "==", product_id)
+            )
+            available = 0
+            for movement in read_documents(transaction, movement_query):
+                item = movement.to_dict() or {}
+                if item.get("direction") == "IN" or item.get("movementType") in {"RECEIPT", "TRANSFER"}:
+                    available += int(item.get("quantity", 0))
+                elif item.get("direction") == "OUT" or item.get("movementType") == "SHIPMENT":
+                    available -= int(item.get("quantity", 0))
+
+            # Total required = plan requirement + active reservations
+            total_required = sum(src_map.values()) + active_reserved
+            if available < total_required:
+                raise _error(
+                    f"Insufficient stock for {product_id}: available {available}, "
+                    f"required {sum(src_map.values())} (plan) + {active_reserved} (active reservations) = {total_required}"
+                )
+
+        # ===== WRITE PHASE: All writes after all reads =====
+
+        now = firestore.SERVER_TIMESTAMP
+        expires_at = datetime.now(timezone.utc) + timedelta(hours=24)  # 24h reservation TTL
+
+        # Filter out None/undefined values from plan to avoid Firestore errors.
+        plan_filtered = {k: v for k, v in plan.items() if v is not None}
+        approved_plan = {
+            **plan_filtered,
+            "status": "APPROVED",
+            "approvedBy": uid,
+            "approvedAt": now,
+            "version": (plan.get("version") or 0) + 1,
+            "updatedAt": now,
+        }
+
+        # Resolve every source pallet before the first write: Firestore
+        # transactions reject reads after writes.
+        reservation_records = []
+        for outbound in proposed:
+            for src_alloc in outbound.get("sourceAllocations", []):
+                src_qr = src_alloc.get("sourceQrIdentifier")
+                reserved_boxes = src_alloc.get("boxes")
+                lot = src_alloc.get("lot")
+                expiry = src_alloc.get("expiryDate")
+                product_id = outbound.get("productId")
+                sequence = outbound.get("sequence")
+                # Revalidate the current canonical pallet in the approval
+                # transaction; a CALCULATED plan is only a snapshot and may
+                # have become ineligible (e.g. claimed by Labeling) since it
+                # was produced. This remains in the read phase before writes.
+                source_ref, _, source_boxes = _validate_source_pallet_for_plan(
+                    db, transaction, warehouse_id, product_id, lot, expiry, src_qr
+                )
+                source_pallet_id = source_ref.id
+                if source_boxes < required_by_source_qr.get(src_qr, 0):
+                    raise _error(f"Source pallet {src_qr} no longer has enough boxes for reservation")
+
+                # Unique reservation ID: plan + source QR + output sequence
+                res_id = f"res-{_plan_shipment_key(f'{plan_id}-{src_qr}-{sequence}')[:24]}"
+                res_ref = db.document(f"organizations/{ORG_ID}/shipmentReservations/{res_id}")
+                reservation_records.append((res_ref, {
+                    "organizationId": ORG_ID,
+                    "warehouseId": warehouse_id,
+                    "planId": plan_id,
+                    "shipmentId": shipment_id,
+                    "productId": product_id,
+                    "sourcePalletId": source_pallet_id,
+                    "sourceQrIdentifier": src_qr,
+                    "reservedBoxes": reserved_boxes,
+                    "lot": lot,
+                    "expiryDate": expiry,
+                    "outboundSequence": sequence,
+                    "status": "ACTIVE",
+                    "expiresAt": expires_at,
+                    "createdAt": now,
+                    "updatedAt": now,
+                }))
+
+        transaction.update(plan_ref, approved_plan)
+        for reservation_ref, reservation_data in reservation_records:
+            transaction.set(reservation_ref, reservation_data)
+
+        # Update shipment status to IN_PROGRESS if not already
+        if shipment.get("status") == "PROGRAMMED":
+            transaction.update(shipment_ref, {"status": "IN_PROGRESS", "updatedAt": now})
+
+        # Create/write inventory locks for concurrency (write, not just read)
+        for lock_ref in lock_refs:
+            transaction.set(lock_ref, {
+                "warehouseId": warehouse_id,
+                "productId": lock_ref.id.split("_")[-1],
+                "planId": plan_id,
+                "shipmentId": shipment_id,
+                "lockedAt": now,
+                "lockedBy": uid,
+            }, merge=True)
+
+        result = {
+            "planId": plan_id,
+            "shipmentId": shipment_id,
+            "status": "APPROVED",
+            "reservationsCreated": len(reservation_records),
+        }
+        transaction.set(approve_op_ref, {
+            "organizationId": ORG_ID,
+            "shipmentId": shipment_id,
+            "planId": plan_id,
+            "operationId": operation_id,
+            "status": "APPROVED",
+            "result": result,
+            "actorUserId": uid,
+            "createdAt": now,
+        })
+        transaction.set(claim_ref, {
+            "status": "APPROVED",
+            "result": result,
+            "approvedBy": uid,
+            "approvedAt": now,
+            "updatedAt": now,
+        }, merge=True)
+        # This backend-owned pointer is the shipment's durable approval
+        # boundary. Client dual-writes deliberately never touch these fields.
+        transaction.update(shipment_ref, {
+            "approvedPlanId": plan_id,
+            "planStatus": "APPROVED",
+            "updatedAt": now,
+        })
+        return result
+
+    claim_state = _acquire_claim()
+    if claim_state["kind"] == "completed":
+        return claim_state["result"]
+    wait_deadline = time.monotonic() + APPROVAL_CLAIM_WAIT_SECONDS
+    while claim_state["kind"] == "busy":
+        if time.monotonic() >= wait_deadline:
+            raise _approval_conflict(
+                "APPROVAL_IN_PROGRESS",
+                "Another approval is in progress. Retry with the same operationId.",
+            )
+        time.sleep(0.1)
+        claim_state = _acquire_claim()
+        if claim_state["kind"] == "completed":
+            return claim_state["result"]
+    fencing_token = claim_state["fencingToken"]
+
+    try:
+        return _transaction(db.transaction(), fencing_token)
+    except https_fn.HttpsError as error:
+        return _handle_approval_https_error(
+            error,
+            _read_durable_approval,
+            lambda: _release_claim_if_owned(fencing_token),
+        )
+    except ValueError as error:
+        try:
+            durable = _read_durable_approval()
+            if durable is not None and durable.get("kind") == "completed":
+                return durable["result"]
+        except https_fn.HttpsError:
+            raise
+        # Unknown failures are ambiguous; retain the claim and let the same
+        # operation reconcile or retry before lease expiry.
+        if not _is_exhausted_aborted_transaction(error):
+            raise
+        logger.warning(
+            "Shipment approval exhausted Firestore retries; ownerKey=%s cause=%s",
+            owner_operation_key[:12],
+            type(error.__cause__).__name__,
+        )
+        raise _approval_conflict(
+            "APPROVAL_OUTCOME_UNCERTAIN",
+            "Approval outcome is not yet durable. Retry with the same operationId.",
+            "aborted",
+        ) from error
+    except Exception:
+        # Reconcile a possible commit before allowing the framework to surface
+        # an unexpected error. Keep the expiring lease on ambiguous outcomes.
+        try:
+            durable = _read_durable_approval()
+            if durable is not None and durable.get("kind") == "completed":
+                return durable["result"]
+        except https_fn.HttpsError:
+            raise
+        raise
+
+
 @https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
 def confirm_shipment(req: https_fn.CallableRequest):
     """Confirm a shipment with membership, stock and pallet checks in one transaction."""
@@ -510,6 +1596,17 @@ def confirm_shipment(req: https_fn.CallableRequest):
         if not _warehouse_allowed(member, warehouse_id):
             raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
 
+        plan_id = shipment.get("approvedPlanId")
+        if not isinstance(plan_id, str) or not plan_id or shipment.get("planStatus") != "APPROVED":
+            raise _error("Shipment has no approved plan. Calculate and approve a plan before confirming.")
+        plan_ref = db.document(f"organizations/{ORG_ID}/shipmentPlans/{plan_id}")
+        plan_snapshot = read_document(transaction, plan_ref)
+        if plan_snapshot is None or not plan_snapshot.exists:
+            raise _error("The shipment's approved plan could not be found. Recalculate and approve a plan.")
+        approved_plan = plan_snapshot.to_dict() or {}
+        if approved_plan.get("shipmentId") != shipment_id or approved_plan.get("status") != "APPROVED":
+            raise _error("The shipment's plan is not approved for this shipment.")
+
         confirmation = read_document(transaction, confirmation_ref)
         if confirmation is not None and confirmation.exists:
             previous = confirmation.to_dict() or {}
@@ -518,6 +1615,48 @@ def confirm_shipment(req: https_fn.CallableRequest):
             raise _error("Shipment confirmation already has another operation")
         _validate_completion_status(shipment.get("status"))
         _validate_shipment_evidence(shipment, shipment_id, warehouse_id)
+
+        # Reservations are read in the same transaction as confirmation. The
+        # plan and every active reservation must still agree with the requested
+        # product quantities; no client-supplied plan status is authoritative.
+        reservation_query = (
+            db.collection(f"organizations/{ORG_ID}/shipmentReservations")
+            .where("planId", "==", plan_id)
+            .where("shipmentId", "==", shipment_id)
+        )
+        reservation_snapshots = list(read_documents(transaction, reservation_query))
+        reservations_by_product = {}
+        active_reservations = []
+        now_utc = datetime.now(timezone.utc)
+        for reservation_snapshot in reservation_snapshots:
+            reservation = reservation_snapshot.to_dict() or {}
+            expires_at = reservation.get("expiresAt")
+            if hasattr(expires_at, "to_datetime"):
+                expires_at = expires_at.to_datetime()
+            if hasattr(expires_at, "tzinfo") and expires_at.tzinfo is None:
+                expires_at = expires_at.replace(tzinfo=timezone.utc)
+            if (reservation.get("organizationId") != ORG_ID
+                    or reservation.get("warehouseId") != warehouse_id
+                    or reservation.get("planId") != plan_id
+                    or reservation.get("shipmentId") != shipment_id
+                    or reservation.get("status") != "ACTIVE"
+                    or not isinstance(expires_at, datetime) or expires_at <= now_utc):
+                raise _error("An approved-plan reservation is missing, inactive, or expired. Reapprove the plan.")
+            active_reservations.append(reservation)
+            product_id = reservation.get("productId")
+            quantity = reservation.get("reservedBoxes")
+            if not isinstance(product_id, str) or not product_id or isinstance(quantity, bool) or not isinstance(quantity, int) or quantity <= 0:
+                raise _error("An approved-plan reservation has invalid product or quantity data.")
+            reservations_by_product[product_id] = reservations_by_product.get(product_id, 0) + quantity
+        plan_by_product = {}
+        for outbound in approved_plan.get("proposedOutboundPallets", []):
+            product_id = outbound.get("productId")
+            boxes = outbound.get("plannedBoxes")
+            if not isinstance(product_id, str) or not product_id or isinstance(boxes, bool) or not isinstance(boxes, int) or boxes <= 0:
+                raise _error("The approved plan contains invalid product or quantity data.")
+            plan_by_product[product_id] = plan_by_product.get(product_id, 0) + boxes
+        if not plan_by_product or reservations_by_product != plan_by_product:
+            raise _error("Active reservations do not match the approved plan quantities. Reapprove the plan.")
 
         lines = shipment.get("lines")
         if not isinstance(lines, list) or not lines or len(lines) > 30:
@@ -560,6 +1699,9 @@ def confirm_shipment(req: https_fn.CallableRequest):
             pallet_ids.extend(scanned)
         if len(pallet_ids) != len(set(pallet_ids)):
             raise _error("Duplicate pallet scan")
+
+        if requested_boxes != reservations_by_product:
+            raise _error("Shipment quantities do not match the approved plan reservations.")
 
         if len(pallet_ids) > 30:
             raise _error("Shipment exceeds the Firestore pallet validation limit")
@@ -620,20 +1762,7 @@ def confirm_shipment(req: https_fn.CallableRequest):
                     and (snapshot.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
                     and _pallet_matches_scanned_ids(snapshot.to_dict() or {}, pallet_ids)
                 ]
-            pallets_by_id = {
-                key: item
-                for snapshot in pallet_snapshots
-                for item in [snapshot.to_dict() or {}]
-                for key in (item.get("id"), item.get("qrIdentifier"))
-                if key
-            }
-            pallet_refs_by_id = {
-                key: snapshot.reference
-                for snapshot in pallet_snapshots
-                for item in [snapshot.to_dict() or {}]
-                for key in (item.get("id"), item.get("qrIdentifier"))
-                if key
-            }
+            pallets_by_id, pallet_refs_by_id = _index_unique_pallet_aliases(pallet_snapshots)
             # A resolved pallet is indexed by BOTH its internal id and its QR
             # identifier. The completeness check compares the SCANNED
             # identifiers with the resolved ones: a pallet that carries both
@@ -641,7 +1770,29 @@ def confirm_shipment(req: https_fn.CallableRequest):
             found = {key for key in pallets_by_id if key in set(pallet_ids)}
             if found != set(pallet_ids):
                 raise _error("One or more pallets are missing or belong to another warehouse")
+            if any(
+                (pallets_by_id[pallet_id].get("status") not in {"RECEIVED", "STORED", "LABELED"})
+                for pallet_id in pallet_ids
+            ):
+                raise _error("One or more scanned pallets are not eligible for shipment")
             _validate_scanned_pallet_products(lines, pallets_by_id)
+
+        split_operations = {}
+        for pallet_id in pallet_ids:
+            pallet = pallets_by_id[pallet_id]
+            split_operation_id = pallet.get("splitOperationId")
+            if isinstance(split_operation_id, str) and split_operation_id:
+                operation_ref = db.document(
+                    f"organizations/{ORG_ID}/shipment_split_operations/{split_operation_id}"
+                )
+                operation_snapshot = read_document(transaction, operation_ref)
+                if operation_snapshot is not None and operation_snapshot.exists:
+                    split_operations[split_operation_id] = operation_snapshot.to_dict() or {}
+
+        _validate_confirmed_pallet_sources(
+            lines, pallets_by_id, active_reservations, approved_plan,
+            split_operations, shipment_id,
+        )
 
         # Single source of truth for the boxes and the unit every scanned
         # pallet carries. The lot projection and the OUT movement use these
@@ -910,3 +2061,114 @@ def save_shipment_evidence(req: https_fn.CallableRequest):
         return {"shipmentId": shipment_id, "idempotent": False}
 
     return _transaction(db.transaction())
+
+
+# ============================================================
+# PLAN SHIPMENT CLAIM MECHANISM — Concurrent execution protection
+# ============================================================
+
+def _acquire_plan_claim(db, shipment_id: str, operation_id: str, uid: str):
+    """Acquire a claim for planning a shipment to prevent concurrent execution.
+    
+    Returns a dict with claim state: {"kind": "acquired", "fencingToken": int} or {"kind": "busy"}
+    or {"kind": "completed", "result": dict} if already completed.
+    """
+    plan_claim_ref = _plan_claim_ref(db, operation_id)
+    owner_operation_key = _approval_operation_key(operation_id)
+    now = datetime.now(timezone.utc)
+    
+    @firestore.transactional
+    def _acquire_claim_transaction(transaction):
+        # Read shipment and claim in the same transaction
+        shipment_ref = db.document(f"organizations/{ORG_ID}/shipments/{shipment_id}")
+        shipment_snapshot = read_document(transaction, shipment_ref)
+        
+        if shipment_snapshot is None or not shipment_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Shipment not found")
+        shipment = shipment_snapshot.to_dict() or {}
+        warehouse_id = shipment.get("warehouseId")
+        if shipment.get("organizationId") != ORG_ID or warehouse_id not in WAREHOUSE_IDS:
+            raise _error("Shipment organization or warehouse is invalid")
+        
+        claim_snapshot = read_document(transaction, plan_claim_ref)
+        claim = claim_snapshot.to_dict() if claim_snapshot is not None and claim_snapshot.exists else {}
+        
+        expires_at = claim.get("leaseExpiresAt")
+        if isinstance(expires_at, datetime) and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        
+        # Check if claim is active and owned by another operation
+        if claim.get("status") == "CLAIMED" and isinstance(expires_at, datetime) and expires_at > now:
+            if claim.get("ownerOperationKey") != owner_operation_key:
+                return {"kind": "busy"}
+        
+        # Acquire or renew the claim
+        previous_token = claim.get("fencingToken", 0)
+        if isinstance(previous_token, bool) or not isinstance(previous_token, int) or previous_token < 0:
+            previous_token = 0
+        
+        fencing_token = previous_token + 1
+        
+        transaction.set(plan_claim_ref, {
+            "organizationId": ORG_ID,
+            "shipmentId": shipment_id,
+            "operationId": operation_id,
+            "status": "CLAIMED",
+            "ownerOperationKey": owner_operation_key,
+            "fencingToken": fencing_token,
+            "leaseExpiresAt": now + PLAN_CLAIM_LEASE,
+            "claimedBy": uid,
+            "createdAt": claim.get("createdAt") or firestore.SERVER_TIMESTAMP,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+        
+        return {"kind": "acquired", "fencingToken": fencing_token}
+    
+    for attempt in range(5):
+        try:
+            return _acquire_claim_transaction(db.transaction())
+        except ValueError as error:
+            if not _is_exhausted_aborted_transaction(error):
+                raise
+            # Continue to next attempt
+            continue
+    
+    # All retries exhausted - check if completed externally
+    operation_snapshot = plan_claim_ref.get()
+    if operation_snapshot.exists:
+        previous = operation_snapshot.to_dict() or {}
+        if previous.get("status") == "CALCULATED":
+            return {"kind": "completed", "result": previous.get("result")}
+    
+    raise _approval_conflict(
+        "PLAN_CLAIM_CONTENTION",
+        "Plan operation contention. Retry with the same operationId.",
+        "aborted",
+    )
+
+
+def _release_plan_claim_if_owned(fencing_token: int, operation_id: str):
+    """Release the plan claim if we own it."""
+    plan_claim_ref = _plan_claim_ref(firestore.client(), operation_id)
+    claim = plan_claim_ref.get().to_dict() or {}
+    if (
+        claim.get("status") == "CLAIMED"
+        and isinstance(claim.get("fencingToken"), int)
+        and claim.get("fencingToken") == fencing_token
+    ):
+        plan_claim_ref.delete()
+
+
+def _read_durable_plan(operation_id: str, shipment_id: str):
+    """Check if a plan operation has completed externally."""
+    plan_claim_ref = _plan_claim_ref(firestore.client(), operation_id)
+    operation_snapshot = plan_claim_ref.get()
+    if operation_snapshot.exists:
+        previous = operation_snapshot.to_dict() or {}
+        if (
+            previous.get("shipmentId") == shipment_id
+            and previous.get("status") == "CALCULATED"
+            and isinstance(previous.get("result"), dict)
+        ):
+            return {"kind": "completed", "result": previous["result"]}
+    return None
