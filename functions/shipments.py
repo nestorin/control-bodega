@@ -418,7 +418,7 @@ def split_shipment_pallet(req: https_fn.CallableRequest):
         source_pallet_id = source.get("id") if isinstance(source.get("id"), str) and source.get("id") else source_ref.id
         quantity = source.get("quantity")
         if (source.get("organizationId") != ORG_ID or source.get("warehouseId") not in WAREHOUSE_ALIASES[warehouse_id]
-                or source.get("status") not in {"RECEIVED", "STORED", "LABELED"}
+                or source.get("status") != "LABELED"
                 or source.get("shipmentId") or not isinstance(quantity, int) or isinstance(quantity, bool)):
             raise _error("Source pallet is not available for splitting")
         _validate_split_quantity(picked, quantity)
@@ -802,7 +802,7 @@ def _validate_source_pallet_for_plan(
         raise _error("Source pallet organization mismatch")
     if pallet.get("warehouseId") not in WAREHOUSE_ALIASES[warehouse_id]:
         raise _error("Source pallet warehouse mismatch")
-    if pallet.get("status") not in {"RECEIVED", "STORED", "LABELED"}:
+    if pallet.get("status") != "LABELED":
         raise _error("Source pallet not available for allocation")
     if pallet.get("shipmentId"):
         raise _error("Source pallet already assigned to a shipment")
@@ -1982,7 +1982,7 @@ def _execute_confirmation(
         if found != set(pallet_ids):
             raise _error("One or more pallets are missing or belong to another warehouse")
         if any(
-            (pallets_by_id[pallet_id].get("status") not in {"RECEIVED", "STORED", "LABELED"})
+            (pallets_by_id[pallet_id].get("status") != "LABELED")
             for pallet_id in pallet_ids
         ):
             raise _error("One or more scanned pallets are not eligible for shipment")

@@ -21,7 +21,7 @@ def _lot_projection_document(org_id, warehouse_id, product_id, boxes=100):
 
 
 def _pallet_snapshot(
-    org_id, warehouse_id, pallet_id, product_id, boxes=60, qr_identifier=None, status="RECEIVED", lot="LOT-1", expiry="2027-01-01"
+    org_id, warehouse_id, pallet_id, product_id, boxes=60, qr_identifier=None, status="LABELED", lot="LOT-1", expiry="2027-01-01"
 ):
     data = {
         "id": pallet_id,

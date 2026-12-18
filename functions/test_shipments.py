@@ -39,7 +39,8 @@ PALLET_EXPIRY = "2027-01-01"
 
 
 def _pallet_snapshot(
-    org_id, warehouse_id, pallet_id, product_id, boxes=1, unit="cajas", qr_identifier=None
+    org_id, warehouse_id, pallet_id, product_id, boxes=1, unit="cajas", qr_identifier=None,
+    status="LABELED",
 ):
     data = {
         "id": pallet_id,
@@ -50,6 +51,7 @@ def _pallet_snapshot(
         "expiryDate": PALLET_EXPIRY,
         "quantity": boxes,
         "unit": unit,
+        "status": status,
     }
     # Production pallets carry BOTH identifiers: the internal pallet id and the
     # printed QR identifier the scanner reads.
@@ -98,7 +100,7 @@ def _install_approved_plan_fixture(documents, queries, org_id, warehouse_id, shi
             if pallet is None:
                 continue
             source = pallet.to_dict()
-            source.setdefault("status", "RECEIVED")
+            source.setdefault("status", "LABELED")
             sequence += 1
             allocation = {
                 "sourceQrIdentifier": source.get("qrIdentifier", source.get("id")),
@@ -154,6 +156,10 @@ class _Reference:
 
     def collection(self, collection_id):
         return _Collection(f"{self.path}/{collection_id}")
+
+    @property
+    def parent(self):
+        return _Collection(self.path.rsplit("/", 1)[0])
 
     def document(self, document_id=None):
         return _Reference(f"{self.path}/{document_id or 'generated'}")
@@ -401,6 +407,79 @@ class ShipmentCompletionValidationTests(unittest.TestCase):
             "shipment-1",
         )
         self.assertEqual(transaction.updates, [("pallet-reference", {"shipmentId": "shipment-1"})])
+
+
+class ShipmentPalletEligibilityRegressionTests(unittest.TestCase):
+    """Only labeled pallets may enter any outbound shipment operation."""
+
+    def _validate_plan_source(self, status):
+        org_id = shipments.ORG_ID
+        pallet = _pallet_snapshot(
+            org_id, "wh_tehuacan_1", "pallet-eligibility", "product-1", boxes=4,
+            qr_identifier="QR-ELIGIBILITY", status=status,
+        )
+        transaction = _Transaction({}, {"pallets": [pallet]})
+
+        return shipments._validate_source_pallet_for_plan(
+            _Database(transaction), transaction, "wh_tehuacan_1", "product-1",
+            PALLET_LOT, PALLET_EXPIRY, "QR-ELIGIBILITY",
+        )
+
+    def test_plan_source_validation_rejects_received_and_stored_pallets(self):
+        for status in ("RECEIVED", "STORED"):
+            with self.subTest(status=status), self.assertRaises(https_fn.HttpsError) as raised:
+                self._validate_plan_source(status)
+            self.assertEqual(raised.exception.code, "failed-precondition")
+
+        _, _, quantity = self._validate_plan_source("LABELED")
+        self.assertEqual(quantity, 4)
+
+    def _split_shipment_pallet(self, status):
+        org_id = shipments.ORG_ID
+        shipment_id = "shipment-eligibility"
+        source = _pallet_snapshot(
+            org_id, "wh_tehuacan_1", "pallet-eligibility", "product-1", boxes=4,
+            qr_identifier="QR-ELIGIBILITY", status=status,
+        )
+        source._data["receptionId"] = "reception-1"
+        documents = {
+            f"organizations/{org_id}/users/operator-1": _Snapshot({
+                "userId": "operator-1", "organizationId": org_id, "status": "ACTIVE",
+                "role": "OPERATOR", "warehouseId": "wh_tehuacan_1",
+            }),
+            f"organizations/{org_id}/shipments/{shipment_id}": _Snapshot({
+                "organizationId": org_id, "warehouseId": "wh_tehuacan_1", "status": "IN_PROGRESS",
+                "lines": [{
+                    "productId": "product-1", "quantity": 1, "palletsScanned": [],
+                    "requestedBoxes": 4,
+                }],
+            }),
+        }
+        transaction = _Transaction(documents, {"pallets": [source]})
+        request = SimpleNamespace(
+            auth=SimpleNamespace(uid="operator-1"),
+            data={
+                "shipmentId": shipment_id, "operationId": f"split-eligibility-{status}",
+                "sourceQrIdentifier": "QR-ELIGIBILITY", "pickedBoxes": 2,
+            },
+        )
+
+        with (
+            patch.object(shipments.firestore, "client", return_value=_Database(transaction)),
+            patch.object(shipments.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            result = inspect.unwrap(shipments.split_shipment_pallet)(request)
+        return result, transaction
+
+    def test_split_shipment_pallet_rejects_received_and_stored_pallets(self):
+        for status in ("RECEIVED", "STORED"):
+            with self.subTest(status=status), self.assertRaises(https_fn.HttpsError) as raised:
+                self._split_shipment_pallet(status)
+            self.assertEqual(raised.exception.code, "failed-precondition")
+
+        result, transaction = self._split_shipment_pallet("LABELED")
+        self.assertEqual(result["quantity"], 2)
+        self.assertTrue(any(data.get("status") == "RECEIVED" for _, data in transaction.sets))
 
 
 class ShipmentTransactionReadRegressionTests(unittest.TestCase):
@@ -1380,6 +1459,28 @@ class ShipmentPalletResolutionIndexTests(unittest.TestCase):
         filtered = [r for r in pallet_reads if r.filters]
         self.assertTrue(filtered, "should have a pallets read with filters")
         return filtered[0].filters
+
+    def test_confirm_shipment_rejects_received_and_stored_pallets(self):
+        org_id = shipments.ORG_ID
+        for status in ("RECEIVED", "STORED"):
+            with self.subTest(status=status), self.assertRaises(https_fn.HttpsError) as raised:
+                self._confirm(
+                    pallet_snapshot=_pallet_snapshot(
+                        org_id, "wh_tehuacan_2", "pallet-1", "CB0401", boxes=6,
+                        qr_identifier="TQR-1", status=status,
+                    ),
+                    scanned_ids=["TQR-1"],
+                )
+            self.assertEqual(raised.exception.code, "failed-precondition")
+
+        result, _, _ = self._confirm(
+            pallet_snapshot=_pallet_snapshot(
+                org_id, "wh_tehuacan_2", "pallet-1", "CB0401", boxes=6,
+                qr_identifier="TQR-1", status="LABELED",
+            ),
+            scanned_ids=["TQR-1"],
+        )
+        self.assertEqual(result["status"], "COMPLETED")
 
     def test_qr_pallet_query_is_filtered_by_the_organization(self):
         org_id = shipments.ORG_ID
