@@ -474,7 +474,7 @@ def split_shipment_pallet(req: https_fn.CallableRequest):
             raise _error("Generated shipment pallet id collision")
         now = firestore.SERVER_TIMESTAMP
         child = {**source, "id": child_id, "qrIdentifier": child_qr, "quantity": picked,
-                 "shipmentId": shipment_id, "status": "RECEIVED", "createdAt": now, "updatedAt": now,
+                 "shipmentId": shipment_id, "status": "LABELED", "createdAt": now, "updatedAt": now,
                  "splitSourcePalletId": source_pallet_id, "splitOperationId": operation_key}
         updated_lines = [dict(item) for item in lines]
         updated_line = dict(line)

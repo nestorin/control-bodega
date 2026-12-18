@@ -144,7 +144,7 @@ async function seedFixture(
       lot,
       expiryDate: "2027-01-01",
       receptionId: fixture.receptionId,
-      status: "STORED",
+      status: "LABELED",
     });
   await db.doc(`organizations/${ORG_ID}/inventory_movements/${fixture.movementId}`).set({
     organizationId: ORG_ID,

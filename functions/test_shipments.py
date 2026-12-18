@@ -479,7 +479,7 @@ class ShipmentPalletEligibilityRegressionTests(unittest.TestCase):
 
         result, transaction = self._split_shipment_pallet("LABELED")
         self.assertEqual(result["quantity"], 2)
-        self.assertTrue(any(data.get("status") == "RECEIVED" for _, data in transaction.sets))
+        self.assertTrue(any(data.get("status") == "LABELED" for _, data in transaction.sets))
 
 
 class ShipmentTransactionReadRegressionTests(unittest.TestCase):
