@@ -70,6 +70,7 @@ function callableErrorCode(error: unknown): string {
 
 /** A local failure that already knows the message it must show. */
 const QR_VALIDATION_MESSAGE = "qrValidationMessage";
+const QR_VALIDATION_TIMEOUT_MS = 15_000;
 
 function qrValidationFailure(message: string): Error {
   return Object.assign(new Error(message), { [QR_VALIDATION_MESSAGE]: message });
@@ -592,11 +593,27 @@ export default function CapturaTarima({
           if (!receptionWarehouseId) {
             throw qrValidationFailure("La recepción no tiene almacén asignado.");
           }
-          const validated = await fsServices.receptions.validatePalletScan(
+          // A callable that never settles must not leave the operator trapped
+          // behind an infinite "Validando..." state. Keep the capture screen
+          // recoverable and let the operator retry after the connection or
+          // function runtime recovers.
+          const validation = fsServices.receptions.validatePalletScan(
             currentReception.receptionId,
             validatedCode,
             receptionWarehouseId,
           );
+          const timeout = new Promise<never>((_, reject) => {
+            window.setTimeout(
+              () =>
+                reject(
+                  qrValidationFailure(
+                    "La validación del QR tardó demasiado. Revisá la conexión y reintentá.",
+                  ),
+                ),
+              QR_VALIDATION_TIMEOUT_MS,
+            );
+          });
+          const validated = await Promise.race([validation, timeout]);
           // If we populated workingList from plannedPallets (because
           // tarimasList was empty), use it as the base for the map update.
           setTarimasList((prev) => {
