@@ -47,6 +47,7 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
 
   // Local form state
   const [companyId, setCompanyId] = useState<string>("");
+  const [companyName, setCompanyName] = useState<string>("");
   const [receiverName, setReceiverName] = useState<string>("");
   const [deliveredByName, setDeliveredByName] = useState<string>("");
   const [lineForms, setLineForms] = useState<LineFormData[]>([]);
@@ -68,7 +69,7 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
 
   const validateBatch = useCallback((): string[] => {
     const errors: string[] = [];
-    if (!companyId) errors.push("Empresa etiquetadora es requerida");
+    if (!companyId && !companyName.trim()) errors.push("Empresa etiquetadora es requerida");
     if (!receiverName.trim()) errors.push("Nombre del receptor es requerido");
     if (!deliveredByName.trim()) errors.push("Nombre de quien entrega es requerido");
     if (lineForms.length === 0) errors.push("Debe agregar al menos una línea");
@@ -77,7 +78,17 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
       lineErrors.forEach((e) => errors.push(`Línea ${i + 1}: ${e}`));
     });
     return errors;
-  }, [companyId, receiverName, deliveredByName, lineForms, validateLine]);
+  }, [companyId, companyName, receiverName, deliveredByName, lineForms, validateLine]);
+
+  const selectedCompany = labelingCompanies.find((company) => company.id === companyId);
+  const resolvedCompanyName = selectedCompany?.name || companyName.trim();
+  const resolvedCompanyId =
+    companyId ||
+    `manual-${resolvedCompanyName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 80)}`;
 
   // Handlers
   const handleAddLine = useCallback(() => {
@@ -129,8 +140,8 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
       createBatch({
         batchId,
         warehouseId: "org_exepa_001", // TODO: get from auth context
-        labelingCompanyId: companyId,
-        labelingCompanyName: labelingCompanies.find((c) => c.id === companyId)?.name || "",
+        labelingCompanyId: resolvedCompanyId,
+        labelingCompanyName: resolvedCompanyName,
         receiverName,
         deliveredByName,
       });
@@ -177,6 +188,8 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
     addLine,
     setError,
     onClose,
+    resolvedCompanyId,
+    resolvedCompanyName,
   ]);
 
   const handlePlan = useCallback(async () => {
@@ -193,8 +206,8 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
       createBatch({
         batchId,
         warehouseId: "org_exepa_001",
-        labelingCompanyId: companyId,
-        labelingCompanyName: labelingCompanies.find((c) => c.id === companyId)?.name || "",
+        labelingCompanyId: resolvedCompanyId,
+        labelingCompanyName: resolvedCompanyName,
         receiverName,
         deliveredByName,
       });
@@ -244,6 +257,8 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
     planBatch,
     setError,
     onClose,
+    resolvedCompanyId,
+    resolvedCompanyName,
   ]);
 
   // Render
@@ -309,19 +324,30 @@ export function BatchForm({ onClose, initialBatchId }: BatchFormProps) {
             <label className="block text-sm font-medium text-gray-700 mb-1">
               Empresa Etiquetadora <span className="text-red-500">*</span>
             </label>
-            <select
-              value={companyId}
-              onChange={(e) => setCompanyId(e.target.value)}
-              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-              required
-            >
-              <option value="">Seleccionar empresa...</option>
-              {labelingCompanies.map((company) => (
-                <option key={company.id} value={company.id}>
-                  {company.name}
-                </option>
-              ))}
-            </select>
+            {labelingCompanies.length > 0 ? (
+              <select
+                value={companyId}
+                onChange={(e) => setCompanyId(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                required
+              >
+                <option value="">Seleccionar empresa...</option>
+                {labelingCompanies.map((company) => (
+                  <option key={company.id} value={company.id}>
+                    {company.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <input
+                type="text"
+                value={companyName}
+                onChange={(e) => setCompanyName(e.target.value)}
+                placeholder="Nombre de la empresa etiquetadora"
+                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+                required
+              />
+            )}
           </div>
 
           {/* Nombre del Receptor */}

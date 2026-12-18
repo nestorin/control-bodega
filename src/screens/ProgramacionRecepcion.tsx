@@ -1051,9 +1051,12 @@ export default function ProgramacionRecepcion({ onBack, onFinish, catalogos }: P
           scheduledDate: fechaRecepcion,
           purchaseOrderNumber: selectedOcrOrder?.folio || folio.trim() || undefined,
           supplierCode: getSupplierKey(),
-          // “Guardar programación” persists the reception as DRAFT first;
-          // only “Generar Códigos” materializes the canonical QR pallet plan.
-          plannedPallets: showCodes ? buildPalletPlan() : undefined,
+          // Persist the canonical pallet plan for both actions. “Guardar
+          // programación” keeps the reception in DRAFT, while “Generar
+          // Códigos” advances the UI to the printable QR step. The plan must
+          // exist in Firestore in either case so Recepciones can show the
+          // correct pallet count and resume the capture flow.
+          plannedPallets: buildPalletPlan(),
         });
 
         if (persistence.lines.length === 0) {
