@@ -115,10 +115,10 @@ jobs:
         run: pnpm install --frozen-lockfile
 
       - name: Set up Java for Firebase emulators
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
 
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@latest
@@ -183,10 +183,10 @@ jobs:
         run: pip install "schemathesis==3.39.16" "hypothesis==6.171.0"
 
       - name: Set up Java for Firebase emulators
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
 
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@latest
@@ -304,10 +304,10 @@ jobs:
         run: bash scripts/functions-pytest.sh
 
       - name: Set up Java for Firebase emulators
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
 
       - name: Install Firebase CLI
         run: npm install --global firebase-tools@latest
@@ -471,10 +471,10 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Set up Java for Firebase emulators
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
 
       - name: Install Firebase CLI
         # The Playwright webServer starts the Firestore/Storage emulators with
@@ -582,10 +582,10 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Set up Java for Firebase emulators
-        uses: actions/setup-java@v4
+        uses: actions/setup-java@v5
         with:
           distribution: temurin
-          java-version: "21"
+          java-version: "25"
 
       - name: Install Firebase CLI
         # The Playwright webServer starts the Firestore/Storage emulators with
