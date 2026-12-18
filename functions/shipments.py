@@ -20,10 +20,11 @@ except ValueError:
     initialize_app()
 
 ORG_ID = "org_exepa_001"
-WAREHOUSE_IDS = {"wh_tehuacan_1", "wh_tehuacan_2"}
+WAREHOUSE_IDS = {"wh_tehuacan_1", "wh_tehuacan_2", "piloto-1"}
 WAREHOUSE_ALIASES = {
     "wh_tehuacan_1": {"wh_tehuacan_1", "Tehuacan-1", "ALM-001", "almacen-001", "warehouse-1"},
     "wh_tehuacan_2": {"wh_tehuacan_2", "Tehuacan-2", "ALM-002", "almacen-002", "warehouse-2"},
+    "piloto-1": {"piloto-1"},
 }
 # SUPER_ADMIN is a real Firestore membership role: firestore.rules grants it the
 # same authority as ADMIN, receptions.py already accepts it, and production
