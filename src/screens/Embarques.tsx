@@ -40,6 +40,7 @@ import { sameTarimaQr } from "@/types/qrcode";
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 const ORG_ID = "org_exepa_001";
+const SHIPMENT_PALLET_LOOKUP_TIMEOUT_MS = 15_000;
 
 type EmbarqueStatus = "programado" | "en-proceso" | "completado";
 type Paso = 1 | 2 | 3;
@@ -1507,7 +1508,23 @@ function Paso2({
     let canonicalId = rawId;
 
     if (useFirestore && fsServices) {
-      const pallet = await findPalletByQr(rawId);
+      let pallet: PalletDoc | null;
+      try {
+        const lookup = findPalletByQr(rawId);
+        const timeout = new Promise<never>((_, reject) => {
+          window.setTimeout(
+            () => reject(new Error("shipment-pallet-lookup-timeout")),
+            SHIPMENT_PALLET_LOOKUP_TIMEOUT_MS,
+          );
+        });
+        pallet = await Promise.race([lookup, timeout]);
+      } catch (lookupError) {
+        console.error("Shipment pallet lookup failed:", lookupError);
+        setError("No se pudo validar la tarima. Revisá la conexión y reintentá.");
+        setQrInput("");
+        setScanning(false);
+        return;
+      }
       if (!pallet) {
         setError(`La tarima ${rawId} no está registrada en este almacén`);
         setQrInput("");
