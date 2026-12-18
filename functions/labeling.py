@@ -2780,3 +2780,110 @@ def getLabelingBatchDashboard(req: https_fn.CallableRequest):
         "nextCursor": next_cursor,
     }
     return result
+
+
+
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+def getLabelingBatchDetail(req: https_fn.CallableRequest):
+    """Get detailed labeling batch information with paginated collections.
+    
+    Returns batch detail including lines, assignments, returns, outputPallets,
+    and discrepancies with collection-specific cursors for pagination.
+    """
+    if req.auth is None:
+        raise https_fn.HttpsError("unauthenticated", "Authentication required")
+    data = req.data or {}
+    batch_id = data.get("batchId")
+    page_size = data.get("pageSize", 20)
+    cursors = data.get("cursors", {})
+    
+    if not isinstance(batch_id, str) or not batch_id:
+        raise https_fn.HttpsError("invalid-argument", "batchId is required")
+    if not isinstance(page_size, int) or page_size < 1 or page_size > 100:
+        raise https_fn.HttpsError("invalid-argument", "pageSize must be between 1 and 100")
+    
+    db = firestore.client()
+    uid = req.auth.uid
+    batch_ref = db.document(f"organizations/{ORG_ID}/labelingBatches/{batch_id}")
+    
+    @firestore.transactional
+    def _read_batch(transaction):
+        batch_snapshot = read_document(transaction, batch_ref)
+        if batch_snapshot is None or not batch_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Batch not found")
+        batch = batch_snapshot.to_dict() or {}
+        if batch.get("organizationId") != ORG_ID:
+            raise https_fn.HttpsError("permission-denied", "Batch belongs to another organization")
+        return batch
+    
+    batch = _read_batch(db.transaction())
+    
+    # Build base query for each subcollection
+    base_path = f"organizations/{ORG_ID}/labelingBatches/{batch_id}"
+    
+    def query_collection(coll_id, cursor):
+        coll_ref = db.collection(f"{base_path}/{coll_id}")
+        if cursor:
+            coll_ref = coll_ref.start_after({'batchId': cursor})
+        return coll_ref.order_by('batchId').limit(page_size + 1)
+    
+    # Fetch all collections with their cursors
+    lines_cursor = cursors.get('lines')
+    assignments_cursor = cursors.get('assignments')
+    returns_cursor = cursors.get('returns')
+    output_pallets_cursor = cursors.get('outputPallets')
+    discrepancies_cursor = cursors.get('discrepancies')
+    
+    lines_snapshots = list(query_collection('lines', lines_cursor).get())
+    assignments_snapshots = list(query_collection('assignments', assignments_cursor).get())
+    returns_snapshots = list(query_collection('returns', returns_cursor).get())
+    output_pallets_snapshots = list(query_collection('outputPallets', output_pallets_cursor).get())
+    discrepancies_snapshots = list(query_collection('discrepancies', discrepancies_cursor).get())
+    
+    def process_snapshots(snapshots, extra_fields=None):
+        result = []
+        for snap in snapshots[:page_size]:
+            doc = snap.to_dict() or {}
+            item = {
+                'id': snap.id,
+                **doc,
+            }
+            if extra_fields:
+                for field in extra_fields:
+                    if field in doc:
+                        item[field] = doc[field]
+            result.append(item)
+        next_cursor = snapshots[page_size].id if len(snapshots) > page_size else None
+        return result, next_cursor
+    
+    lines, lines_next = process_snapshots(lines_snapshots, ['trackingKey', 'assignedBoxes', 'returnedBoxes', 'approvedLossBoxes', 'estimatedBoxes', 'estimatedPallets'])
+    assignments, assignments_next = process_snapshots(assignments_snapshots, ['trackingKey', 'confirmedBoxes', 'returnedBoxes', 'status', 'createdAt'])
+    returns, returns_next = process_snapshots(returns_snapshots)
+    output_pallets, output_pallets_next = process_snapshots(output_pallets_snapshots)
+    discrepancies, discrepancies_next = process_snapshots(discrepancies_snapshots)
+    
+    return {
+        'batch': {
+            'batchId': batch_id,
+            'warehouseId': batch.get('warehouseId'),
+            'status': batch.get('status'),
+            'version': batch.get('version', 0),
+            'actualTotals': batch.get('actualTotals', {}),
+            'sourceQr': batch.get('sourceQr', ''),
+        } if batch else None,
+        'version': batch.get('version', 0),
+        'cursors': {
+            'lines': lines_next,
+            'assignments': assignments_next,
+            'returns': returns_next,
+            'outputPallets': output_pallets_next,
+            'discrepancies': discrepancies_next,
+        },
+        'lines': lines,
+        'assignments': assignments,
+        'returns': returns,
+        'outputPallets': output_pallets,
+        'discrepancies': discrepancies,
+    }
+
+
