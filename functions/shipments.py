@@ -1747,6 +1747,10 @@ def confirm_shipment(req: https_fn.CallableRequest):
 
         _persist_operation(db.transaction())
 
+        # Release the claim after successful completion to allow other operations
+        # to take over if needed (lease takeover or idempotent retry)
+        _release_claim_if_owned(fencing_token)
+
         return result
 
     except https_fn.HttpsError:
@@ -1800,6 +1804,17 @@ def _execute_confirmation(
         if not _warehouse_allowed(member, warehouse_id):
             raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
 
+        # Idempotent retries must return the durable result before validating
+        # mutable approval state. A successful confirmation transitions the
+        # shipment to COMPLETED, so requiring an APPROVED plan on retry would
+        # incorrectly reject the same operation after its first commit.
+        confirmation = read_document(transaction, confirmation_ref)
+        if confirmation is not None and confirmation.exists:
+            previous = confirmation.to_dict() or {}
+            if previous.get("operationId") == operation_id:
+                return {"shipmentId": shipment_id, "status": "COMPLETED", "idempotent": True}
+            raise _error("Shipment confirmation already has another operation")
+
         plan_id = shipment.get("approvedPlanId")
         if not isinstance(plan_id, str) or not plan_id or shipment.get("planStatus") != "APPROVED":
             raise _error("Shipment has no approved plan. Calculate and approve a plan before confirming.")
@@ -1823,12 +1838,6 @@ def _execute_confirmation(
                     "Confirmation claim was lost during execution"
                 )
 
-        confirmation = read_document(transaction, confirmation_ref)
-        if confirmation is not None and confirmation.exists:
-            previous = confirmation.to_dict() or {}
-            if previous.get("operationId") == operation_id:
-                return {"shipmentId": shipment_id, "status": "COMPLETED", "idempotent": True}
-            raise _error("Shipment confirmation already has another operation")
         _validate_completion_status(shipment.get("status"))
         _validate_shipment_evidence(shipment, shipment_id, warehouse_id)
 
@@ -2110,6 +2119,7 @@ def _execute_confirmation(
             transaction.set(movement_ref, {
                 "organizationId": ORG_ID,
                 "warehouseId": warehouse_id,
+                "shipmentId": shipment_id,
                 "productId": line.get("productId"),
                 "movementType": "SHIPMENT",
                 "direction": "OUT",
