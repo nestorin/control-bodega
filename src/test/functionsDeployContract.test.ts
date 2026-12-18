@@ -21,6 +21,8 @@ describe("Cloud Functions deployment contract", () => {
       "save_shipment_evidence",
       "split_shipment_pallet",
       "cancel_shipment",
+      "plan_shipment",
+      "approve_shipment_plan",
       "adjust_inventory",
       "import_inventory",
       "update_membership",
@@ -45,6 +47,7 @@ describe("Cloud Functions deployment contract", () => {
       "closeLabelingBatch",
       "cancelLabelingBatch",
       "getLabelingBatchDashboard",
+      "getLabelingBatchDetail",
       "transition_pallet_lifecycle",
     ]);
   });
