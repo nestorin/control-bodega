@@ -30,6 +30,10 @@ class _Reference:
     def collection(self, collection_id):
         return _Collection(f"{self.path}/{collection_id}", self._documents)
 
+    def collection_group(self, group_id):
+        # Mirrors the Python Admin SDK: collection groups live on the client.
+        return _Query(f"__collectionGroup__/{group_id}", [], self._documents)
+
     def get(self):
         return _Snapshot(
             self._documents.get(self.path),

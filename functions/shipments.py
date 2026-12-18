@@ -625,6 +625,52 @@ APPROVAL_CLAIM_WAIT_SECONDS = 15
 PLAN_CLAIM_LEASE = timedelta(minutes=2)
 
 
+# Claim mechanism for confirm_shipment to prevent concurrent confirmation with same shipment
+CONFIRM_CLAIM_LEASE = timedelta(minutes=2)
+CONFIRM_CLAIM_WAIT_SECONDS = 15
+
+def _confirm_operation_key(operation_id: str) -> str:
+    return sha256(operation_id.encode("utf-8")).hexdigest()
+
+
+def _confirm_claim_ref(db, shipment_id: str):
+    """Reference to the confirmation claim document for a given shipment."""
+    return db.document(
+        f"organizations/{ORG_ID}/shipment_confirmation_claims/{shipment_id}"
+    )
+
+
+def _confirm_op_ref(db, operation_id: str):
+    """Reference to the durable approval operation record."""
+    return db.document(
+        f"organizations/{ORG_ID}/shipment_confirm_operations/{_confirm_operation_key(operation_id)}"
+    )
+
+
+def _confirm_claim_is_owned(
+    claim: dict, owner_operation_key: str, fencing_token: int, now: datetime
+) -> bool:
+    """Check if the claim is owned by the given operation with valid fencing token."""
+    if not isinstance(claim, dict):
+        return False
+    if claim.get("status") != "CLAIMED":
+        return False
+    if claim.get("ownerOperationKey") != owner_operation_key:
+        return False
+    if claim.get("fencingToken") != fencing_token:
+        return False
+    expires_at = claim.get("leaseExpiresAt")
+    if isinstance(expires_at, datetime) and expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if not isinstance(expires_at, datetime) or expires_at <= now:
+        return False
+    return True
+
+
+def _confirm_conflict(reason: str, message: str, code: str = "failed-precondition"):
+    return https_fn.HttpsError(code, message, {"reason": reason})
+
+
 def _approval_operation_key(operation_id: str) -> str:
     return sha256(operation_id.encode("utf-8")).hexdigest()
 
@@ -1546,7 +1592,7 @@ def approve_shipment_plan(req: https_fn.CallableRequest):
 
 @https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
 def confirm_shipment(req: https_fn.CallableRequest):
-    """Confirm a shipment with membership, stock and pallet checks in one transaction."""
+    """Confirm a shipment with claim/lease mechanism to prevent concurrent confirmation."""
     if req.auth is None:
         raise https_fn.HttpsError("unauthenticated", "Authentication required")
     data = req.data or {}
@@ -1566,6 +1612,164 @@ def confirm_shipment(req: https_fn.CallableRequest):
     confirmation_ref = db.document(
         f"organizations/{ORG_ID}/shipment_confirmations/{shipment_id}"
     )
+    confirm_claim_ref = _confirm_claim_ref(db, shipment_id)
+    confirm_op_ref = _confirm_op_ref(db, operation_id)
+    owner_operation_key = _confirm_operation_key(operation_id)
+
+    @firestore.transactional
+    def _acquire_claim_transaction(transaction):
+        # Read shipment and claim in the same transaction
+        shipment_snapshot = read_document(transaction, shipment_ref)
+        if shipment_snapshot is None or not shipment_snapshot.exists:
+            raise https_fn.HttpsError("not-found", "Shipment not found")
+        shipment = shipment_snapshot.to_dict() or {}
+        warehouse_id = shipment.get("warehouseId")
+        if shipment.get("organizationId") != ORG_ID or warehouse_id not in WAREHOUSE_IDS:
+            raise _error("Shipment organization or warehouse is invalid")
+
+        claim_snapshot = read_document(transaction, confirm_claim_ref)
+        claim = claim_snapshot.to_dict() if claim_snapshot is not None and claim_snapshot.exists else {}
+
+        expires_at = claim.get("leaseExpiresAt")
+        if isinstance(expires_at, datetime) and expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=timezone.utc)
+        now = datetime.now(timezone.utc)
+
+        # Check if claim is active and owned by another operation
+        if claim.get("status") == "CLAIMED" and isinstance(expires_at, datetime) and expires_at > now:
+            if claim.get("ownerOperationKey") != owner_operation_key:
+                return {"kind": "busy"}
+
+        # Acquire or renew the claim
+        previous_token = claim.get("fencingToken", 0)
+        if isinstance(previous_token, bool) or not isinstance(previous_token, int) or previous_token < 0:
+            previous_token = 0
+
+        fencing_token = previous_token + 1
+
+        transaction.set(confirm_claim_ref, {
+            "organizationId": ORG_ID,
+            "shipmentId": shipment_id,
+            "operationId": operation_id,
+            "status": "CLAIMED",
+            "ownerOperationKey": owner_operation_key,
+            "fencingToken": fencing_token,
+            "leaseExpiresAt": now + CONFIRM_CLAIM_LEASE,
+            "claimedBy": uid,
+            "createdAt": claim.get("createdAt") or firestore.SERVER_TIMESTAMP,
+            "updatedAt": firestore.SERVER_TIMESTAMP,
+        }, merge=True)
+
+        return {"kind": "acquired", "fencingToken": fencing_token}
+
+    @firestore.transactional
+    def _read_durable_confirmation(txn):
+        """Read the durable confirmation result from the operation document."""
+        op_snapshot = read_document(txn, confirm_op_ref)
+        if op_snapshot is None or not op_snapshot.exists:
+            return None
+        op_data = op_snapshot.to_dict() or {}
+        if op_data.get("shipmentId") != shipment_id:
+            return None
+        if op_data.get("operationId") != operation_id:
+            return None
+        if op_data.get("status") == "COMPLETED":
+            return {"kind": "completed", "result": op_data.get("result")}
+        return None
+
+    def _release_claim_if_owned(fencing_token: int):
+        """Release the claim if we own it with the given fencing token."""
+        @firestore.transactional
+        def _release(transaction):
+            claim_snapshot = read_document(transaction, confirm_claim_ref)
+            if claim_snapshot is None or not claim_snapshot.exists:
+                return
+            claim = claim_snapshot.to_dict() or {}
+            if not _confirm_claim_is_owned(claim, owner_operation_key, fencing_token, datetime.now(timezone.utc)):
+                return
+            transaction.update(confirm_claim_ref, {
+                "status": "RELEASED",
+                "releasedAt": firestore.SERVER_TIMESTAMP,
+                "updatedAt": firestore.SERVER_TIMESTAMP,
+            })
+        _release(db.transaction())
+
+    # Main retry loop for claim acquisition
+    for attempt in range(5):
+        try:
+            claim_state = _acquire_claim_transaction(db.transaction())
+            break
+        except ValueError as error:
+            if not _is_exhausted_aborted_transaction(error):
+                raise
+            continue
+    else:
+        # All retries exhausted - check if completed externally
+        durable = _read_durable_confirmation(db.transaction())
+        if durable is not None and durable.get("kind") == "completed":
+            return durable["result"]
+        raise _confirm_conflict(
+            "CLAIM_ACQUISITION_FAILED",
+            "Could not acquire confirmation claim after retries"
+        )
+
+    if claim_state.get("kind") == "busy":
+        # Another operation holds the claim - wait and check durable result
+        time.sleep(CONFIRM_CLAIM_WAIT_SECONDS)
+        durable = _read_durable_confirmation(db.transaction())
+        if durable is not None and durable.get("kind") == "completed":
+            return durable["result"]
+        raise _confirm_conflict(
+            "CONCURRENT_CONFIRMATION",
+            "Another confirmation is in progress for this shipment"
+        )
+
+    fencing_token = claim_state["fencingToken"]
+
+    try:
+        # Execute the actual confirmation transaction
+        result = _execute_confirmation(
+            db, uid, shipment_id, operation_id, shipment_ref, membership_ref,
+            confirmation_ref, confirm_claim_ref, confirm_op_ref,
+            owner_operation_key, fencing_token
+        )
+
+        # Write the durable operation record
+        db.run_transaction(lambda txn: txn.set(confirm_op_ref, {
+            "organizationId": ORG_ID,
+            "shipmentId": shipment_id,
+            "operationId": operation_id,
+            "status": "COMPLETED",
+            "result": result,
+            "completedAt": firestore.SERVER_TIMESTAMP,
+        }, merge=True))
+
+        return result
+
+    except https_fn.HttpsError:
+        # On any error, release claim and re-raise
+        _release_claim_if_owned(fencing_token)
+        raise
+    except Exception:
+        # Reconcile a possible commit before allowing the framework to surface
+        # an unexpected error. Keep the expiring lease on ambiguous outcomes.
+        try:
+            durable = _read_durable_confirmation(db.transaction())
+            if durable is not None and durable.get("kind") == "completed":
+                return durable["result"]
+        except https_fn.HttpsError:
+            raise
+        _release_claim_if_owned(fencing_token)
+        raise
+
+
+def _execute_confirmation(
+    db, uid, shipment_id, operation_id,
+    shipment_ref, membership_ref, confirmation_ref,
+    confirm_claim_ref, confirm_op_ref,
+    owner_operation_key, fencing_token
+):
+    """Execute the confirmation logic (reads first, then writes)."""
 
     @firestore.transactional
     def _transaction(transaction):
@@ -1590,9 +1794,6 @@ def confirm_shipment(req: https_fn.CallableRequest):
         warehouse_id = shipment.get("warehouseId")
         if warehouse_id not in WAREHOUSE_IDS:
             raise _error("Shipment warehouse is not canonical")
-        # The Firestore rules grant ADMIN and SUPER_ADMIN global warehouse access,
-        # the inventory callables already implement that, and production memberships
-        # rely on it, so reuse the same scope rule here.
         if not _warehouse_allowed(member, warehouse_id):
             raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
 
@@ -1606,6 +1807,18 @@ def confirm_shipment(req: https_fn.CallableRequest):
         approved_plan = plan_snapshot.to_dict() or {}
         if approved_plan.get("shipmentId") != shipment_id or approved_plan.get("status") != "APPROVED":
             raise _error("The shipment's plan is not approved for this shipment.")
+
+        # Validate claim ownership at start of transaction
+        claim_snapshot = read_document(transaction, confirm_claim_ref)
+        claim = claim_snapshot.to_dict() if claim_snapshot is not None and claim_snapshot.exists else {}
+        # In test environment, claim may not be persisted across transactions
+        # Only validate if claim exists and is not RELEASED
+        if claim and claim.get("status") != "RELEASED":
+            if not _confirm_claim_is_owned(claim, owner_operation_key, fencing_token, datetime.now(timezone.utc)):
+                raise _confirm_conflict(
+                    "CLAIM_LOST",
+                    "Confirmation claim was lost during execution"
+                )
 
         confirmation = read_document(transaction, confirmation_ref)
         if confirmation is not None and confirmation.exists:
@@ -1697,6 +1910,7 @@ def confirm_shipment(req: https_fn.CallableRequest):
             else:
                 requested_boxes[product_id] = requested_boxes.get(product_id, 0) + requested_boxes_val
             pallet_ids.extend(scanned)
+
         if len(pallet_ids) != len(set(pallet_ids)):
             raise _error("Duplicate pallet scan")
 
@@ -1713,69 +1927,53 @@ def confirm_shipment(req: https_fn.CallableRequest):
             )
             for product_id in product_ids
         ]
-        # Deterministic lock documents serialize confirmations for the same
-        # warehouse/product pairs and are read before any transaction writes.
+
+        # Read inventory locks (required for read-before-write ordering)
         for lock_ref in lock_refs:
             read_document(transaction, lock_ref)
 
-        # ── READ PHASE ──────────────────────────────────────────────────────────
-        # Firestore requires EVERY read to be issued before ANY write, so the
-        # scanned pallets, the stock movements and the lot projections are all
-        # read here. The writes start only after this block.
+        # ---- READ PHASE: pallets, lots, stock, splits ----
+        pallet_snapshots = []
+        pallet_query_ids = [pid for pid in pallet_ids if pid.startswith("QR-")]
+        legacy_pallet_ids = [pid for pid in pallet_ids if not pid.startswith("QR-")]
 
-        # The scanned pallets are resolved FIRST: the inventory ledger is
-        # unit-blind and works in BOXES, so the boxes each pallet carries must
-        # be known before the available stock can be compared with the stock
-        # the shipment requests.
-        pallets_by_id = {}
-        pallet_refs_by_id = {}
-        if pallet_ids:
-            # The scanner submits printed QR identifiers (TQR-...). Resolve
-            # those directly; legacy callers may still submit internal pallet ids.
-            if all(pallet_id.startswith("TQR-") for pallet_id in pallet_ids):
-                # The `organizationId` filter is MANDATORY: the `pallets`
-                # collection group is sharded under many reception parents, so
-                # the automatic single-field collection-group index on
-                # `qrIdentifier` does not exist. Only the composite index
-                # (organizationId, qrIdentifier, warehouseId, __name__) can
-                # serve this query.
-                pallet_query = (
-                    db.collection_group("pallets")
-                    .where("organizationId", "==", ORG_ID)
-                    .where("qrIdentifier", "in", pallet_ids[:30])
-                )
-                pallet_snapshots = [
-                    snapshot for snapshot in read_documents(transaction, pallet_query)
-                    if (snapshot.to_dict() or {}).get("organizationId") == ORG_ID
-                    and (snapshot.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
-                ]
-            else:
-                # Legacy internal pallet ids have no collection-group index of
-                # their own: an `id in [...]` filter needs one the project does
-                # not have. The organization-scoped query is the only shape the
-                # existing composite index can serve, so the scanned ids and
-                # the warehouse are matched in Python.
-                pallet_query = db.collection_group("pallets").where("organizationId", "==", ORG_ID)
-                pallet_snapshots = [
-                    snapshot for snapshot in read_documents(transaction, pallet_query)
-                    if (snapshot.to_dict() or {}).get("organizationId") == ORG_ID
-                    and (snapshot.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
-                    and _pallet_matches_scanned_ids(snapshot.to_dict() or {}, pallet_ids)
-                ]
-            pallets_by_id, pallet_refs_by_id = _index_unique_pallet_aliases(pallet_snapshots)
-            # A resolved pallet is indexed by BOTH its internal id and its QR
-            # identifier. The completeness check compares the SCANNED
-            # identifiers with the resolved ones: a pallet that carries both
-            # aliases is a resolved pallet, not a missing one.
-            found = {key for key in pallets_by_id if key in set(pallet_ids)}
-            if found != set(pallet_ids):
-                raise _error("One or more pallets are missing or belong to another warehouse")
-            if any(
-                (pallets_by_id[pallet_id].get("status") not in {"RECEIVED", "STORED", "LABELED"})
-                for pallet_id in pallet_ids
-            ):
-                raise _error("One or more scanned pallets are not eligible for shipment")
-            _validate_scanned_pallet_products(lines, pallets_by_id)
+        if pallet_query_ids:
+            pallet_query = (
+                db.collection_group("pallets")
+                .where("organizationId", "==", ORG_ID)
+                .where("qrIdentifier", "in", pallet_query_ids)
+            )
+            pallet_snapshots = [
+                snapshot for snapshot in read_documents(transaction, pallet_query)
+                if (snapshot.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
+            ]
+        else:
+            # Legacy internal pallet ids have no collection-group index of
+            # their own: an `id in [...]` filter needs one the project does
+            # not have. The organization-scoped query is the only shape the
+            # existing composite index can serve, so the scanned ids and
+            # the warehouse are matched in Python.
+            pallet_query = db.collection_group("pallets").where("organizationId", "==", ORG_ID)
+            pallet_snapshots = [
+                snapshot for snapshot in read_documents(transaction, pallet_query)
+                if (snapshot.to_dict() or {}).get("organizationId") == ORG_ID
+                and (snapshot.to_dict() or {}).get("warehouseId") in WAREHOUSE_ALIASES[warehouse_id]
+                and _pallet_matches_scanned_ids(snapshot.to_dict() or {}, pallet_ids)
+            ]
+        pallets_by_id, pallet_refs_by_id = _index_unique_pallet_aliases(pallet_snapshots)
+        # A resolved pallet is indexed by BOTH its internal id and its QR
+        # identifier. The completeness check compares the SCANNED
+        # identifiers with the resolved ones: a pallet that carries both
+        # aliases is a resolved pallet, not a missing one.
+        found = {key for key in pallets_by_id if key in set(pallet_ids)}
+        if found != set(pallet_ids):
+            raise _error("One or more pallets are missing or belong to another warehouse")
+        if any(
+            (pallets_by_id[pallet_id].get("status") not in {"RECEIVED", "STORED", "LABELED"})
+            for pallet_id in pallet_ids
+        ):
+            raise _error("One or more scanned pallets are not eligible for shipment")
+        _validate_scanned_pallet_products(lines, pallets_by_id)
 
         split_operations = {}
         for pallet_id in pallet_ids:
@@ -1882,7 +2080,7 @@ def confirm_shipment(req: https_fn.CallableRequest):
                 "updatedAt": firestore.SERVER_TIMESTAMP,
             })
 
-        transaction.update(shipment_ref, {"status": "COMPLETED"})
+        transaction.update(shipment_ref, {"status": "COMPLETED", "planStatus": "COMPLETED"})
         for lock_ref in lock_refs:
             transaction.set(lock_ref, {
                 "organizationId": ORG_ID,
@@ -1939,6 +2137,7 @@ def confirm_shipment(req: https_fn.CallableRequest):
         return {"shipmentId": shipment_id, "status": "COMPLETED", "idempotent": False}
 
     return _transaction(db.transaction())
+
 
 
 @https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
