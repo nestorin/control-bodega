@@ -587,6 +587,85 @@ export function useGetLabelingBatchDashboard() {
 }
 
 // ============================================
+// 12. getLabelingBatchDetail
+// ============================================
+interface GetBatchDetailPayload {
+  batchId: string;
+  pageSize?: number;
+  cursors?: {
+    lines?: string | null;
+    assignments?: string | null;
+    returns?: string | null;
+    outputPallets?: string | null;
+    discrepancies?: string | null;
+  };
+}
+
+interface GetBatchDetailResult {
+  batch: {
+    batchId: string;
+    warehouseId: string;
+    status: string;
+    version: number;
+    actualTotals: {
+      assigned: number;
+      returned: number;
+      loss: number;
+      pending: number;
+      output: number;
+    };
+    sourceQr: string;
+  } | null;
+  version: number;
+  cursors: {
+    lines: string | null;
+    assignments: string | null;
+    returns: string | null;
+    outputPallets: string | null;
+    discrepancies: string | null;
+  };
+  lines: Array<{
+    id: string;
+    lineId: string;
+    trackingKey: string;
+    assignedBoxes: number;
+    returnedBoxes: number;
+    approvedLossBoxes: number;
+    estimatedBoxes: number;
+    estimatedPallets: number;
+  }>;
+  assignments: Array<{
+    id: string;
+    assignmentId: string;
+    batchId: string;
+    trackingKey: string;
+    confirmedBoxes: number;
+    returnedBoxes: number;
+    status: string;
+    createdAt: string;
+  }>;
+  returns: Array<any>;
+  outputPallets: Array<any>;
+  discrepancies: Array<any>;
+}
+
+export function useGetLabelingBatchDetail() {
+  const callable = useMemo(
+    () =>
+      httpsCallable<GetBatchDetailPayload, GetBatchDetailResult>(
+        getFunctionsForCallable(),
+        "getLabelingBatchDetail",
+      ),
+    [],
+  );
+
+  return useCallback(async (payload: GetBatchDetailPayload): Promise<GetBatchDetailResult> => {
+    const result = await callable(payload);
+    return result.data;
+  }, []);
+}
+
+// ============================================
 // Main Hook Export
 // ============================================
 
@@ -605,6 +684,7 @@ export function useLabelingBatchCallables() {
       closeLabelingBatch: useCloseLabelingBatch(),
       cancelLabelingBatch: useCancelLabelingBatch(),
       getLabelingBatchDashboard: useGetLabelingBatchDashboard(),
+      getLabelingBatchDetail: useGetLabelingBatchDetail(),
     }),
     [],
   );
