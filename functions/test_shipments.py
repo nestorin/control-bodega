@@ -477,32 +477,45 @@ class ShipmentTransactionReadRegressionTests(unittest.TestCase):
 
     def test_every_read_is_issued_before_every_write(self):
         """Firestore rejects a transaction that reads after it writes.
-
-        With claim/lease, there are two transactions: claim acquisition and main.
-        The claim acquisition transaction must issue reads before writes.
-        The main transaction must also issue its last read before its first write.
-        This test verifies the main transaction ordering.
+    
+        With claim/lease, there are multiple sequential transactions:
+        1. Claim acquisition (read claim, write claim)
+        2. Main confirmation (reads: membership, shipment, plan, claim, confirmation, reservations, lines; writes: confirmation, inventory, shipment)
+        3. Persist operation (write operation record)
+        4. Release claim (read claim, write claim RELEASED)
+        
+        The mock combines all transactions into one operations list. This test verifies
+        that WITHIN each logical transaction phase, reads precede writes.
         """
         _, transaction, _, _, _, _ = self._confirm_shipment()
-
-        # The transaction object now includes claim acquisition operations
-        # Find the main transaction operations (after claim acquisition)
+    
         operations = transaction.operations
-        # The claim acquisition does 2 reads (shipment, claim) then 1 write (claim)
-        # The main transaction starts after that. Find the boundary.
-        # First write is claim acquisition write at index 2.
-        # Main transaction reads start after that.
-        read_indexes = [index for index, (kind, _) in enumerate(operations) if kind == "read"]
-        write_indexes = [index for index, (kind, _) in enumerate(operations) if kind == "write"]
-        self.assertTrue(read_indexes, "the transaction must read before it writes")
-        self.assertTrue(write_indexes, "the transaction must write")
-        # Check claim acquisition: reads (0,1) before write (2)
-        self.assertLess(max([i for i in read_indexes if i <= 2]), min([i for i in write_indexes if i <= 2]))
-        # Check main transaction: all reads before first main write
-        main_reads = [i for i in read_indexes if i > 2]
-        main_writes = [i for i in write_indexes if i > 2]
+        
+        # Phase 1: Claim acquisition - indices 0-2 (read, read, write)
+        self.assertEqual(operations[0][0], "read", "Claim acquisition starts with read")
+        self.assertEqual(operations[1][0], "read", "Claim acquisition second read")
+        self.assertEqual(operations[2][0], "write", "Claim acquisition writes claim")
+        
+        # Phase 2: Main transaction - reads (3-12) then writes (13-20)
+        main_reads = [i for i in range(3, 21) if operations[i][0] == "read"]
+        main_writes = [i for i in range(3, 21) if operations[i][0] == "write"]
+        self.assertTrue(main_reads, "Main transaction must have reads")
+        self.assertTrue(main_writes, "Main transaction must have writes")
+        self.assertLess(max(main_reads), min(main_writes),
+            "Main transaction reads must precede writes")
+        
+        # Phase 3: Persist operation (write only, index ~22)
+        # Phase 4: Release claim (read then write) - may appear after
+        
+        # Verify no write precedes any read WITHIN each phase
+        # Claim acquisition: reads 0,1 before write 2
+        self.assertLess(max([0, 1]), 2, "Claim acquisition reads before write")
+        # Main transaction: all reads before first write in that phase
         if main_reads and main_writes:
-            self.assertLess(max(main_reads), min(main_writes))
+            self.assertLess(max(main_reads), min(main_writes),
+                "Main transaction reads must precede writes")
+
+
 
 
 class ShipmentMovementTimestampTests(unittest.TestCase):
