@@ -3,7 +3,9 @@
 ## confirm_shipment Stress Test
 
 ### Purpose
+
 Run `confirm_shipment` callable 20 times to detect intermittent issues:
+
 - Socket timeouts
 - Race conditions
 - Data inconsistencies
@@ -13,6 +15,7 @@ Run `confirm_shipment` callable 20 times to detect intermittent issues:
 ### Prerequisites
 
 1. **Firebase Emulators Running**
+
    ```bash
    firebase emulators:start --only auth,firestore,functions,storage --project demo-exepa-dev
    ```
@@ -39,13 +42,13 @@ LABELING_STRESS_DELAY=1.0 python3 scripts/stress_confirm_shipment.py
 
 ### Environment Variables
 
-| Variable | Default | Description |
-|----------|---------|-------------|
-| `LABELING_INTEGRATION_PROJECT_ID` | demo-exepa-dev | Firebase project ID |
-| `LABELING_INTEGRATION_REGION` | us-central1 | Firebase region |
-| `LABELING_STRESS_ITERATIONS` | 20 | Number of test iterations |
-| `LABELING_STRESS_DELAY` | 0.5 | Delay between iterations (seconds) |
-| `APPCheck_TOKEN_FILE` | (none) | Path to App Check token file |
+| Variable                          | Default        | Description                        |
+| --------------------------------- | -------------- | ---------------------------------- |
+| `LABELING_INTEGRATION_PROJECT_ID` | demo-exepa-dev | Firebase project ID                |
+| `LABELING_INTEGRATION_REGION`     | us-central1    | Firebase region                    |
+| `LABELING_STRESS_ITERATIONS`      | 20             | Number of test iterations          |
+| `LABELING_STRESS_DELAY`           | 0.5            | Delay between iterations (seconds) |
+| `APPCheck_TOKEN_FILE`             | (none)         | Path to App Check token file       |
 
 ### Expected Output
 
@@ -120,6 +123,7 @@ LABELING_INTEGRATION_VITEST_COMMAND="pnpm vitest run --config vitest.integration
 ## Troubleshooting
 
 ### Port in Use (8080, 9100, 5001)
+
 ```bash
 # Kill processes using the ports
 lsof -ti:8080,9100,5001 | xargs kill -9 2>/dev/null || true
@@ -127,17 +131,21 @@ firebase emulators:start --only auth,firestore,functions,storage --project demo-
 ```
 
 ### Socket Timeout
+
 - Check emulator logs for "could not reach" errors
 - Verify Firestore emulator is accepting connections
 - Reduce `LABELING_STRESS_ITERATIONS` for initial debugging
 
 ### App Check Validation Failed
+
 - Ensure `APPCheck_TOKEN_FILE` points to a valid token
 - The token must be generated for the same project as the emulator
 - Check terminal output from `labeling-appcheck-lab.mjs` for token path
 
 ### Race Condition Detection
+
 If tests fail intermittently:
+
 1. Run with increased delay: `LABELING_STRESS_DELAY=2.0`
 2. Check Firestore for duplicate operations
 3. Review transaction retry logic in `functions/shipments.py`

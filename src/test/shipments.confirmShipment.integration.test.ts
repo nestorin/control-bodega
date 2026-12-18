@@ -166,18 +166,22 @@ async function seedFixture(
     organizationId: ORG_ID,
     shipmentId: fixture.shipmentId,
     status: "APPROVED",
-    proposedOutboundPallets: [{
-      sequence: 1,
-      productId: "product-emulator-fixture",
-      plannedBoxes: requestedBoxes,
-      sourceAllocations: [{
-        sourceQrIdentifier: fixture.palletQr,
+    proposedOutboundPallets: [
+      {
+        sequence: 1,
         productId: "product-emulator-fixture",
-        lot,
-        expiryDate: "2027-01-01",
-        boxes: requestedBoxes,
-      }],
-    }],
+        plannedBoxes: requestedBoxes,
+        sourceAllocations: [
+          {
+            sourceQrIdentifier: fixture.palletQr,
+            productId: "product-emulator-fixture",
+            lot,
+            expiryDate: "2027-01-01",
+            boxes: requestedBoxes,
+          },
+        ],
+      },
+    ],
   });
   await db.doc(`organizations/${ORG_ID}/shipmentReservations/res-${fixture.planId}`).set({
     organizationId: ORG_ID,
@@ -650,15 +654,21 @@ describe("confirm_shipment against Firebase emulators", () => {
       ),
     );
 
-    expect(results.filter((result) => result.ok), JSON.stringify(results)).toHaveLength(1);
-    expect(results.filter((result) => !result.ok), JSON.stringify(results)).toHaveLength(1);
+    expect(
+      results.filter((result) => result.ok),
+      JSON.stringify(results),
+    ).toHaveLength(1);
+    expect(
+      results.filter((result) => !result.ok),
+      JSON.stringify(results),
+    ).toHaveLength(1);
     const failed = results.find((result) => !result.ok);
     expect(failed?.status, JSON.stringify(results)).not.toBe(500);
     expect(failed?.error?.status, JSON.stringify(results)).toBe("FAILED_PRECONDITION");
 
-    const confirmation = await db.doc(
-      `organizations/${ORG_ID}/shipment_confirmations/${fixture.shipmentId}`,
-    ).get();
+    const confirmation = await db
+      .doc(`organizations/${ORG_ID}/shipment_confirmations/${fixture.shipmentId}`)
+      .get();
     expect(confirmation.exists).toBe(true);
     expect(operationIds).toContain(confirmation.get("operationId"));
 
