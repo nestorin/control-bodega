@@ -219,22 +219,17 @@ jobs:
         run: |
           # The emulator serves callables under /<project>/<region>/<callable>,
           # so the base URL carries the project and the region.
+          # The functions emulator can occasionally reset a connection while
+          # answering a fuzzed payload ("invalid chunk"). That is a transport
+          # failure, not a contract violation. Retry transport-only failures
+          # up to three times; real contract failures stop immediately.
           set +e
-          schemathesis run \
-            --checks=all \
-            --base-url=http://localhost:5001/demo-exepa-contract/us-central1 \
-            --rate-limit=2/s \
-            --hypothesis-max-examples=50 \
-            openapi.json 2>&1 | tee contract-tests.log
-          STATUS=${PIPESTATUS[0]}
-          set -e
-          # The functions emulator sometimes resets the connection while it
-          # answers a fuzzed payload ("invalid chunk"). That is a transport
-          # failure, NOT a contract violation, so it is retried once. A real
-          # violation fails the gate immediately.
-          if [ "$STATUS" -ne 0 ] && grep -q "Network Error" contract-tests.log; then
-            echo "::warning::Transport failure from the functions emulator; retrying once"
-            sleep 10
+          STATUS=1
+          for ATTEMPT in 1 2 3; do
+            if [ "$ATTEMPT" -gt 1 ]; then
+              echo "::warning::Transport failure from the functions emulator; retrying (attempt $ATTEMPT/3)"
+              sleep 15
+            fi
             schemathesis run \
               --checks=all \
               --base-url=http://localhost:5001/demo-exepa-contract/us-central1 \
@@ -242,7 +237,11 @@ jobs:
               --hypothesis-max-examples=50 \
               openapi.json 2>&1 | tee contract-tests.log
             STATUS=${PIPESTATUS[0]}
-          fi
+            if [ "$STATUS" -eq 0 ] || ! grep -q "Network Error" contract-tests.log; then
+              break
+            fi
+          done
+          set -e
           exit $STATUS
 
       - name: Upload contract test log
