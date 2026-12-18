@@ -578,11 +578,19 @@ function labelingBatchReducer(
         ...state,
         currentBatch: data.batch || state.currentBatch,
         status: data.batch?.status || state.status,
-        lines: data.lines ? new Map(data.lines.map((l: any) => [l.trackingKey || l.lineId, l])) : state.lines,
-        assignments: data.assignments ? new Map(data.assignments.map((a: any) => [a.assignmentId || a.id, a])) : state.assignments,
+        lines: data.lines
+          ? new Map(data.lines.map((l: any) => [l.trackingKey || l.lineId, l]))
+          : state.lines,
+        assignments: data.assignments
+          ? new Map(data.assignments.map((a: any) => [a.assignmentId || a.id, a]))
+          : state.assignments,
         returns: data.returns ? new Map(data.returns.map((r: any) => [r.id, r])) : state.returns,
-        outputPallets: data.outputPallets ? new Map(data.outputPallets.map((o: any) => [o.id, o])) : state.outputPallets,
-        discrepancies: data.discrepancies ? new Map(data.discrepancies.map((d: any) => [d.id, d])) : state.discrepancies,
+        outputPallets: data.outputPallets
+          ? new Map(data.outputPallets.map((o: any) => [o.id, o]))
+          : state.outputPallets,
+        discrepancies: data.discrepancies
+          ? new Map(data.discrepancies.map((d: any) => [d.id, d]))
+          : state.discrepancies,
         evidenceRefs: data.evidenceRefs || state.evidenceRefs,
         version: data.version !== undefined ? data.version : state.version,
         error: null,
@@ -707,11 +715,14 @@ export function LabelingBatchProvider({ children, initialState }: any) {
 
   const { getLabelingBatchDetail } = useLabelingBatchCallables();
 
-  const loadBatchDetail = useCallback(async (batchId: string, pageSize?: number) => {
-    const data = await getLabelingBatchDetail({ batchId, pageSize: pageSize || 20 });
-    dispatch({ type: "HYDRATE_BATCH", payload: data });
-    return data;
-  }, [getLabelingBatchDetail]);
+  const loadBatchDetail = useCallback(
+    async (batchId: string, pageSize?: number) => {
+      const data = await getLabelingBatchDetail({ batchId, pageSize: pageSize || 20 });
+      dispatch({ type: "HYDRATE_BATCH", payload: data });
+      return data;
+    },
+    [getLabelingBatchDetail],
+  );
 
   const value = useMemo(
     () => ({
