@@ -40,6 +40,23 @@ import type {
   UserMembershipDoc,
 } from "./types";
 
+/** Remove optional undefined fields before passing nested data to Firestore. */
+function stripUndefined<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => (item === undefined ? null : stripUndefined(item))) as T;
+  }
+
+  if (value !== null && typeof value === "object" && value.constructor === Object) {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>)
+        .filter(([, entry]) => entry !== undefined)
+        .map(([key, entry]) => [key, stripUndefined(entry)]),
+    ) as T;
+  }
+
+  return value;
+}
+
 export class WarehouseService extends BaseService<WarehouseDoc> {
   protected collectionPath = "organizations/{orgId}/warehouses";
   protected fromFirestore(doc: any): WarehouseDoc {
@@ -1022,7 +1039,7 @@ export class ShipmentService extends BaseService<ShipmentDoc> {
     return { id: doc.id, ...doc.data() } as ShipmentDoc;
   }
   protected toFirestore(data: Partial<ShipmentDoc>) {
-    return data;
+    return stripUndefined(data);
   }
   protected getAuditEntityType() {
     return "shipment";

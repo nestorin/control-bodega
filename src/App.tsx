@@ -947,7 +947,10 @@ function AppLayout() {
       {
         id: "etiquetado" as NavItem,
         label: "Etiquetado",
-        screen: "etiquetado-dashboard" as Screen,
+        // The labeling screens are mounted by the dedicated React Router
+        // routes below. Navigate to the route-backed screen so the dashboard
+        // is rendered instead of leaving AppLayout with an empty content area.
+        screen: "etiquetado" as Screen,
         icon: "etiquetado",
       },
     ] as const

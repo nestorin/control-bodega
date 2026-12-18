@@ -30,6 +30,27 @@ function shipment(): ShipmentDoc {
 }
 
 describe("ShipmentService.scanPallet repeated product lines", () => {
+  it("omits undefined optional fields before Firestore writes", () => {
+    const service = new ShipmentService({} as never, "org-1");
+    class FakeTimestamp {
+      toDate() {
+        return new Date(0);
+      }
+    }
+    const timestamp = new FakeTimestamp();
+
+    const serialized = (service as any).toFirestore({
+      id: "shipment-1",
+      cliente: undefined,
+      lines: [{ productId: "product-1", requestedBoxes: undefined, palletsScanned: ["pallet-a"] }],
+      updatedAt: timestamp,
+    });
+
+    expect(serialized).not.toHaveProperty("cliente");
+    expect(serialized.lines[0]).toEqual({ productId: "product-1", palletsScanned: ["pallet-a"] });
+    expect(serialized.updatedAt).toBe(timestamp);
+  });
+
   it("assigns a scan to the next same-product line with remaining capacity", async () => {
     const service = new ShipmentService({} as never, "org-1");
     const current = shipment();
