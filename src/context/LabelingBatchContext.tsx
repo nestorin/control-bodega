@@ -1,4 +1,5 @@
 import { createContext, useContext, useReducer, useCallback, useMemo, ReactNode } from "react";
+import { useLabelingBatchCallables } from "@/hooks/useLabelingBatchCallables";
 import type {
   LabelingBatch,
   LabelingLine,
@@ -144,7 +145,8 @@ type LabelingBatchAction =
   | { type: "SET_EVIDENCE_REF"; payload: any }
   | { type: "SET_ERROR"; payload: string | null }
   | { type: "SET_LOADING"; payload: boolean }
-  | { type: "RESET_ALL" };
+  | { type: "RESET_ALL" }
+  | { type: "HYDRATE_BATCH"; payload: any };
 
 const defaultInitialState = {
   currentBatch: null,
@@ -569,6 +571,24 @@ function labelingBatchReducer(
         error: null,
       };
 
+    case "HYDRATE_BATCH": {
+      const data = action.payload;
+      if (!data) return state;
+      return {
+        ...state,
+        currentBatch: data.batch || state.currentBatch,
+        status: data.batch?.status || state.status,
+        lines: data.lines ? new Map(data.lines.map((l: any) => [l.trackingKey || l.lineId, l])) : state.lines,
+        assignments: data.assignments ? new Map(data.assignments.map((a: any) => [a.assignmentId || a.id, a])) : state.assignments,
+        returns: data.returns ? new Map(data.returns.map((r: any) => [r.id, r])) : state.returns,
+        outputPallets: data.outputPallets ? new Map(data.outputPallets.map((o: any) => [o.id, o])) : state.outputPallets,
+        discrepancies: data.discrepancies ? new Map(data.discrepancies.map((d: any) => [d.id, d])) : state.discrepancies,
+        evidenceRefs: data.evidenceRefs || state.evidenceRefs,
+        version: data.version !== undefined ? data.version : state.version,
+        error: null,
+      };
+    }
+
     default:
       return state;
   }
@@ -602,6 +622,7 @@ interface LabelingBatchContextValue {
   setError: (error: string | null) => void;
   setLoading: (loading: boolean) => void;
   resetAll: () => void;
+  loadBatchDetail: (batchId: string, pageSize?: number) => Promise<any>;
 }
 
 const LabelingBatchContext = createContext<any>(null);
@@ -684,6 +705,14 @@ export function LabelingBatchProvider({ children, initialState }: any) {
     dispatch({ type: "RESET_ALL" });
   }, []);
 
+  const { getLabelingBatchDetail } = useLabelingBatchCallables();
+
+  const loadBatchDetail = useCallback(async (batchId: string, pageSize?: number) => {
+    const data = await getLabelingBatchDetail({ batchId, pageSize: pageSize || 20 });
+    dispatch({ type: "HYDRATE_BATCH", payload: data });
+    return data;
+  }, [getLabelingBatchDetail]);
+
   const value = useMemo(
     () => ({
       ...state,
@@ -703,6 +732,7 @@ export function LabelingBatchProvider({ children, initialState }: any) {
       setError,
       setLoading,
       resetAll,
+      loadBatchDetail,
     }),
     [
       state,

@@ -184,3 +184,51 @@ export function buildConversionTable(
       };
     });
 }
+
+/**
+ * Divides a total into standard pallets with a remainder pallet.
+ * Returns an array where each element is the boxes count for each pallet.
+ * Last pallet always contains the remainder (could be 0 if total is exact multiple).
+ *
+ * Examples:
+ * - planStandardPlusRemainder(95, 40) → [40, 40, 15]
+ * - planStandardPlusRemainder(80, 40) → [40, 40]
+ * - planStandardPlusRemainder(15, 40) → [15]
+ *
+ * @param totalBoxes - Total boxes to distribute
+ * @param standardBoxesPerPallet - Boxes per standard pallet
+ * @returns Array of pallet counts (standard pallets + remainder pallet if needed)
+ */
+export function planStandardPlusRemainder(
+  totalBoxes: number,
+  standardBoxesPerPallet: number,
+): number[] {
+  // Validation - fail-closed behavior
+  if (standardBoxesPerPallet <= 0) {
+    throw new Error("standardBoxesPerPallet must be > 0");
+  }
+
+  // Empty or negative totals return empty array
+  if (totalBoxes <= 0) {
+    return [];
+  }
+
+  // If total fits in one pallet
+  if (totalBoxes <= standardBoxesPerPallet) {
+    return [totalBoxes];
+  }
+
+  // Calculate number of full standard pallets
+  const fullPallets = Math.floor(totalBoxes / standardBoxesPerPallet);
+  const remainder = totalBoxes % standardBoxesPerPallet;
+
+  // Build result: full standard pallets + remainder pallet
+  const result: number[] = Array(fullPallets).fill(standardBoxesPerPallet);
+
+  // Always include remainder pallet (even if 0, but we don't add it if zero)
+  if (remainder > 0) {
+    result.push(remainder);
+  }
+
+  return result;
+}
