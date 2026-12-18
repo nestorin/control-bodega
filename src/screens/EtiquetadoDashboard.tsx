@@ -6,8 +6,9 @@
  * Muestra progreso: asignado/devuelto/salida/pendiente por lote
  */
 
-import React, { useState, useCallback, useMemo } from "react";
-import { useLabelingBatch } from "@/hooks/useLabelingBatch";
+import React, { useState, useMemo, useEffect } from "react";
+import { useGetLabelingBatchDashboard } from "@/hooks/useLabelingBatchCallables";
+import { useWarehouseScope } from "@/hooks/useWarehouseScope";
 
 const STATUS_OPTIONS = [
   { value: "", label: "Todos los estados" },
@@ -63,11 +64,11 @@ function formatStatus(status: string): string {
   return labels[status] || status;
 }
 
-function ProgressCell({ batch }: { batch: any }) {
-  const progress = batch.progress;
-  const total = progress.assigned || 0;
+function ProgressBar({ batch }: { batch: any }) {
+  const progress = batch.actualTotals || {};
+  const assigned = progress.assigned || 0;
   const completed = (progress.returned || 0) + (progress.output || 0);
-  const pct = total > 0 ? (completed / total) * 100 : 0;
+  const pct = assigned > 0 ? (completed / assigned) * 100 : 0;
 
   return (
     <td className="p-3 text-right">
@@ -77,14 +78,7 @@ function ProgressCell({ batch }: { batch: any }) {
           style={{ width: `${pct}%` }}
         />
       </div>
-      <div className="text-xs text-gray-500 mt-1">
-        {Math.round(
-          (((batch.progress?.returned || 0) + (batch.progress?.output || 0)) /
-            (batch.progress?.assigned || 1)) *
-            100,
-        )}
-        % completado
-      </div>
+      <div className="text-xs text-gray-500 mt-1">{Math.round(pct)}% completado</div>
     </td>
   );
 }
@@ -96,149 +90,81 @@ const handleViewBatch = (batchId: string) => {
 };
 
 export function EtiquetadoDashboard() {
-  const {
-    currentBatch,
-    status,
-    lines,
-    assignments,
-    returns,
-    outputPallets,
-    discrepancies,
-    evidenceRefs,
-    version,
-    isLoading,
-    error,
-    createBatch,
-    planBatch,
-    cancelBatch,
-    addLine,
-    updateLine,
-    removeLine,
-    confirmHandoff,
-    registerReturn,
-    createOutputPallets,
-    reconcileBatch,
-    closeBatch,
-    cancelBatchWithReversal,
-    setEvidenceRef,
-    setError,
-    setLoading,
-    resetAll,
-  } = useLabelingBatch();
+  const { primaryWarehouseId: warehouseId } = useWarehouseScope();
+  const getBatches = useGetLabelingBatchDashboard();
 
-  const [batches, setBatches] = useState<Array<any>>([]);
+  const [batches, setBatches] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState("");
   const [companyFilter, setCompanyFilter] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
   const [currentPage, setCurrentPage] = useState(0);
-  const [isLoadingData, setIsLoadingData] = useState(false);
 
-  const mockBatches = useMemo(() => {
-    const mock: Array<any> = [
-      {
-        batchId: "batch-2024-001",
-        warehouseId: "wh_exepa_001",
-        labelingCompanyId: "comp_etiquetas_001",
-        labelingCompanyName: "Etiquetas Express SA",
-        receiverName: "Juan Pérez",
-        deliveredByName: "Carlos López",
-        status: "closed_reconciled",
-        estimatedTotals: { boxes: 500, pallets: 10 },
-        actualTotals: { assigned: 500, returned: 480, loss: 10, pending: 10, output: 490 },
-        openedAt: "2024-01-15T08:00:00Z",
-        closedAt: "2024-01-20T14:30:00Z",
-        version: 5,
-        evidenceRefs: [],
-        progress: { assigned: 500, returned: 480, output: 490, pending: 10 },
-      },
-      {
-        batchId: "batch-2024-002",
-        warehouseId: "wh_exepa_001",
-        labelingCompanyId: "comp_etiquetas_002",
-        labelingCompanyName: "Etiquetas del Norte",
-        receiverName: "María García",
-        deliveredByName: "Pedro Ruiz",
-        status: "in_progress",
-        estimatedTotals: { boxes: 300, pallets: 6 },
-        actualTotals: { assigned: 200, returned: 50, loss: 5, pending: 145, output: 150 },
-        openedAt: "2024-01-22T09:00:00Z",
-        closedAt: null,
-        version: 3,
-        evidenceRefs: [],
-        progress: { assigned: 200, returned: 50, output: 150, pending: 145 },
-      },
-      {
-        batchId: "batch-2024-003",
-        warehouseId: "wh_exepa_001",
-        labelingCompanyId: "comp_etiquetas_001",
-        labelingCompanyName: "Etiquetas Express SA",
-        receiverName: "Ana Martín",
-        deliveredByName: "Luis Gómez",
-        status: "planned",
-        estimatedTotals: { boxes: 800, pallets: 16 },
-        actualTotals: { assigned: 0, returned: 0, loss: 0, pending: 0, output: 0 },
-        openedAt: "2024-01-25T10:00:00Z",
-        closedAt: null,
-        version: 1,
-        evidenceRefs: [],
-        progress: { assigned: 0, returned: 0, output: 0, pending: 0 },
-      },
-      {
-        batchId: "batch-2024-004",
-        warehouseId: "wh_exepa_001",
-        labelingCompanyId: "comp_etiquetas_003",
-        labelingCompanyName: "Etiquetas Central",
-        receiverName: "Roberto Silva",
-        deliveredByName: "Jorge Herrera",
-        status: "reconciling",
-        estimatedTotals: { boxes: 450, pallets: 9 },
-        actualTotals: { assigned: 450, returned: 400, loss: 20, pending: 30, output: 420 },
-        openedAt: "2024-01-18T08:30:00Z",
-        closedAt: null,
-        version: 4,
-        evidenceRefs: [],
-        progress: { assigned: 450, returned: 400, output: 420, pending: 30 },
-      },
-      {
-        batchId: "batch-2024-005",
-        warehouseId: "wh_exepa_001",
-        labelingCompanyId: "comp_etiquetas_002",
-        labelingCompanyName: "Etiquetas del Norte",
-        receiverName: "Carmen Vega",
-        deliveredByName: "Andrés Torres",
-        status: "closed_with_discrepancy",
-        estimatedTotals: { boxes: 600, pallets: 12 },
-        actualTotals: { assigned: 600, returned: 550, loss: 30, pending: 20, output: 580 },
-        openedAt: "2024-01-10T07:00:00Z",
-        closedAt: "2024-01-15T16:00:00Z",
-        version: 6,
-        evidenceRefs: [],
-        progress: { assigned: 600, returned: 550, output: 580, pending: 20 },
-      },
-    ];
-    return mock;
-  }, []);
+  useEffect(() => {
+    if (!warehouseId) {
+      setLoading(false);
+      setError("No se ha seleccionado un almacén");
+      return;
+    }
+
+    const fetchBatches = async () => {
+      setLoading(true);
+      setError(null);
+      try {
+        const result = await getBatches({
+          warehouseId,
+          status: statusFilter || undefined,
+        });
+        setBatches(result.batches || []);
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Error al cargar los lotes");
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    fetchBatches();
+  }, [warehouseId, statusFilter]);
 
   const filteredBatches = useMemo(() => {
-    return mockBatches.filter((batch) => {
-      if (statusFilter && batch.status !== statusFilter) return false;
+    return batches.filter((batch) => {
       if (companyFilter && batch.labelingCompanyId !== companyFilter) return false;
-      if (dateFrom && batch.openedAt && batch.openedAt < dateFrom) return false;
-      if (dateTo && batch.openedAt && batch.openedAt > dateTo) return false;
       return true;
     });
-  }, [mockBatches, statusFilter, companyFilter, dateFrom, dateTo]);
+  }, [batches, companyFilter]);
 
-  const totalPages = Math.ceil(filteredBatches.length / 10);
-  const paginatedBatches = filteredBatches.slice(currentPage * 10, (currentPage + 1) * 10);
+  const ITEMS_PER_PAGE = 10;
+  const totalPages = Math.ceil(filteredBatches.length / ITEMS_PER_PAGE);
+  const paginatedBatches = filteredBatches.slice(
+    currentPage * ITEMS_PER_PAGE,
+    (currentPage + 1) * ITEMS_PER_PAGE,
+  );
 
-  if (isLoading) {
+  if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="text-center">
           <div className="animate-spin rounded-full h-12 w-12 border-4 border-blue-600 border-t-transparent mx-auto"></div>
-          <p className="mt-4 text-gray-600">Cargando...</p>
+          <p className="mt-4 text-gray-600">Cargando lotes...</p>
+        </div>
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-gray-50">
+        <div className="text-center max-w-md">
+          <h3 className="text-lg font-medium text-gray-900 mb-2">Error</h3>
+          <p className="text-gray-600 mb-4">{error}</p>
+          <button
+            onClick={() => window.location.reload()}
+            className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+          >
+            Reintentar
+          </button>
         </div>
       </div>
     );
@@ -296,17 +222,11 @@ export function EtiquetadoDashboard() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-        {isLoading && (
-          <div className="mb-6 p-3 bg-red-50 border border-red-200 text-red-700 rounded-lg text-sm">
-            {isLoading}
-          </div>
-        )}
-
         {/* Filters */}
         <section className="mb-6">
           <div className="bg-white rounded-xl border border-gray-200 p-4">
             <h2 className="text-lg font-semibold text-gray-900 mb-4">Filtros</h2>
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <div>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Estado</label>
                 <select
@@ -337,9 +257,12 @@ export function EtiquetadoDashboard() {
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                 >
                   <option value="">Todas</option>
-                  <option value="comp_etiquetas_001">Etiquetas Express SA</option>
-                  <option value="comp_etiquetas_002">Etiquetas del Norte</option>
-                  <option value="comp_etiquetas_003">Etiquetas Central</option>
+                  {Array.from(new Set(batches.map((b) => b.labelingCompanyId))).map((companyId) => (
+                    <option key={companyId} value={companyId}>
+                      {batches.find((b) => b.labelingCompanyId === companyId)
+                        ?.labelingCompanyName || companyId}
+                    </option>
+                  ))}
                 </select>
               </div>
               <div>
@@ -366,20 +289,20 @@ export function EtiquetadoDashboard() {
                   className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
                 />
               </div>
-              <div className="lg:col-span-5 flex justify-end">
-                <button
-                  onClick={() => {
-                    setStatusFilter("");
-                    setCompanyFilter("");
-                    setDateFrom("");
-                    setDateTo("");
-                    setCurrentPage(0);
-                  }}
-                  className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
-                >
-                  Limpiar filtros
-                </button>
-              </div>
+            </div>
+            <div className="mt-4 flex justify-end">
+              <button
+                onClick={() => {
+                  setStatusFilter("");
+                  setCompanyFilter("");
+                  setDateFrom("");
+                  setDateTo("");
+                  setCurrentPage(0);
+                }}
+                className="px-4 py-2 text-sm font-medium text-gray-700 bg-white border border-gray-300 rounded-lg hover:bg-gray-50"
+              >
+                Limpiar filtros
+              </button>
             </div>
           </div>
         </section>
@@ -470,11 +393,11 @@ export function EtiquetadoDashboard() {
                           <div className="text-xs text-gray-500">Est. / Asignadas</div>
                         </td>
                         <td className="p-3 text-right">
-                          <ProgressCell batch={batch} />
+                          <ProgressBar batch={batch} />
                         </td>
                         <td className="p-3">
                           <div className="text-xs text-gray-500">
-                            Creado: {formatDate(batch.openedAt)}
+                            Creado: {formatDate(batch.createdAt)}
                           </div>
                           <div className="text-xs text-gray-500">
                             Cerrado: {formatDate(batch.closedAt)}

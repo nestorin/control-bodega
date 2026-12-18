@@ -267,7 +267,7 @@ async function cleanupFixture(fixture: Fixture) {
   paths.push(...splitOperations.docs.map((document) => document.ref.path));
   const confirmationMovements = await db
     .collection(`organizations/${ORG_ID}/inventory_movements`)
-    .where("operationId", "==", fixture.operationId)
+    .where("shipmentId", "==", fixture.shipmentId)
     .get();
   paths.push(...confirmationMovements.docs.map((document) => document.ref.path));
   const confirmationOperations = await db
@@ -674,7 +674,7 @@ describe("confirm_shipment against Firebase emulators", () => {
 
     const movements = await db
       .collection(`organizations/${ORG_ID}/inventory_movements`)
-      .where("productId", "==", "product-emulator-fixture")
+      .where("shipmentId", "==", fixture.shipmentId)
       .get();
     const outbound = movements.docs.filter((document) => document.get("direction") === "OUT");
     expect(outbound).toHaveLength(1);
