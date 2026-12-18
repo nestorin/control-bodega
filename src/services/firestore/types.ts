@@ -190,6 +190,8 @@ export interface PlannedReceptionPalletDraft {
 }
 
 export interface PlannedReceptionPallet extends PlannedReceptionPalletDraft {
+  /** Total pallets in the stable reception plan; display metadata only. */
+  palletCount?: number;
   receivedQuantity?: number;
   palletId?: string;
   receptionId?: string;

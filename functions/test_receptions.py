@@ -511,6 +511,31 @@ class ReceptionCommandContractTests(unittest.TestCase):
         self.assertEqual(result[0]["receptionId"], "reception-1")
         self.assertEqual(result[0]["palletId"], "pallet-20261024-001")
 
+    def test_qr_uses_human_reference_and_total_pallet_metadata(self):
+        result = _normalize_planned_pallets(
+            "reception-op-20261024",
+            "reception-1",
+            [{"productId": "prod-1", "quantity": 25, "unit": "cajas"}],
+            [{
+                "palletNumber": 1,
+                "lineIndex": 0,
+                "productId": "prod-1",
+                "productName": "Agua mineral",
+                "quantity": 20,
+                "unit": "cajas",
+            }, {
+                "palletNumber": 2,
+                "lineIndex": 0,
+                "productId": "prod-1",
+                "productName": "Agua mineral",
+                "quantity": 5,
+                "unit": "cajas",
+            }],
+            "OC123/2026",
+        )
+        self.assertEqual([pallet["qrIdentifier"] for pallet in result], ["TQR-OC123-2026-001", "TQR-OC123-2026-002"])
+        self.assertEqual([pallet["palletCount"] for pallet in result], [2, 2])
+
     def test_scan_accepts_only_planned_or_in_capture_qr_for_this_reception(self):
         planned = {"qrIdentifier": "TQR-reception-1-001", "status": "PLANNED", "activated": False}
         reception = {"status": "IN_PROGRESS", "plannedPallets": [planned]}
