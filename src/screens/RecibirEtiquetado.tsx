@@ -31,6 +31,7 @@ export function RecibirEtiquetado() {
   const { availablePallets, catalogosLoading } = useLabelingCatalog();
 
   const [showQRScanner, setShowQRScanner] = useState(false);
+  const [manualQrCode, setManualQrCode] = useState("");
   const [scannedAssignment, setScannedAssignment] = useState<LabelingAssignment | null>(null);
   const [receivedBoxes, setReceivedBoxes] = useState<number>(0);
   const [shortageBoxes, setShortageBoxes] = useState<number>(0);
@@ -427,6 +428,34 @@ export function RecibirEtiquetado() {
                 <p className="mt-2 text-sm text-gray-400">
                   Formato: <code className="px-2 py-1 bg-gray-100 rounded">TQR-OC123-1</code>
                 </p>
+                <div className="mx-auto mt-6 max-w-md text-left">
+                  <label
+                    htmlFor="manual-return-qr"
+                    className="mb-1 block text-sm font-medium text-gray-700"
+                  >
+                    Código QR manual
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      id="manual-return-qr"
+                      value={manualQrCode}
+                      onChange={(event) => setManualQrCode(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") handleQRScan(manualQrCode);
+                      }}
+                      placeholder="Escribí o pegá el código"
+                      className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 font-mono"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => handleQRScan(manualQrCode)}
+                      disabled={!manualQrCode.trim()}
+                      className="rounded-lg bg-gray-800 px-4 py-2 text-sm font-medium text-white disabled:opacity-50"
+                    >
+                      Validar código
+                    </button>
+                  </div>
+                </div>
               </div>
             )}
           </div>
