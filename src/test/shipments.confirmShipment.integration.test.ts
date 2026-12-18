@@ -28,6 +28,7 @@ type Fixture = {
   receptionId: string;
   movementId: string;
   lotProjectionId: string;
+  planId: string;
 };
 type CallableResponse = {
   ok: boolean;
@@ -86,6 +87,7 @@ async function seedFixture(
     receptionId: uniqueId("reception"),
     movementId: uniqueId("opening-stock"),
     lotProjectionId: lotProjectionId("product-emulator-fixture", uniqueId("lot"), "2027-01-01"),
+    planId: uniqueId("plan"),
   };
   // The pallet's traceability lot must match the deterministic projection ID.
   const lot = fixture.lotProjectionId.slice(0, 20);
@@ -103,6 +105,8 @@ async function seedFixture(
     organizationId: ORG_ID,
     warehouseId: WAREHOUSE_ID,
     status: "IN_PROGRESS",
+    approvedPlanId: fixture.planId,
+    planStatus: "APPROVED",
     lines: [
       {
         productId: "product-emulator-fixture",
@@ -157,6 +161,37 @@ async function seedFixture(
     lot,
     expiryDate: "2027-01-01",
     cajas: 100,
+  });
+  await db.doc(`organizations/${ORG_ID}/shipmentPlans/${fixture.planId}`).set({
+    organizationId: ORG_ID,
+    shipmentId: fixture.shipmentId,
+    status: "APPROVED",
+    proposedOutboundPallets: [{
+      sequence: 1,
+      productId: "product-emulator-fixture",
+      plannedBoxes: requestedBoxes,
+      sourceAllocations: [{
+        sourceQrIdentifier: fixture.palletQr,
+        productId: "product-emulator-fixture",
+        lot,
+        expiryDate: "2027-01-01",
+        boxes: requestedBoxes,
+      }],
+    }],
+  });
+  await db.doc(`organizations/${ORG_ID}/shipmentReservations/res-${fixture.planId}`).set({
+    organizationId: ORG_ID,
+    shipmentId: fixture.shipmentId,
+    planId: fixture.planId,
+    warehouseId: WAREHOUSE_ID,
+    productId: "product-emulator-fixture",
+    sourcePalletId: fixture.palletId,
+    sourceQrIdentifier: fixture.palletQr,
+    reservedBoxes: requestedBoxes,
+    lot,
+    expiryDate: "2027-01-01",
+    status: "ACTIVE",
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
   });
   return fixture;
 }
@@ -217,6 +252,9 @@ async function cleanupFixture(fixture: Fixture) {
     palletPath,
     `organizations/${ORG_ID}/inventory_locks/${WAREHOUSE_ID}_product-emulator-fixture`,
     `organizations/${ORG_ID}/shipment_cancellations/${fixture.shipmentId}`,
+    `organizations/${ORG_ID}/shipment_confirmation_claims/${fixture.shipmentId}`,
+    `organizations/${ORG_ID}/shipmentPlans/${fixture.planId}`,
+    `organizations/${ORG_ID}/shipmentReservations/res-${fixture.planId}`,
   ];
   const splitOperations = await db
     .collection(`organizations/${ORG_ID}/shipment_split_operations`)
@@ -228,6 +266,11 @@ async function cleanupFixture(fixture: Fixture) {
     .where("operationId", "==", fixture.operationId)
     .get();
   paths.push(...confirmationMovements.docs.map((document) => document.ref.path));
+  const confirmationOperations = await db
+    .collection(`organizations/${ORG_ID}/shipment_confirm_operations`)
+    .where("shipmentId", "==", fixture.shipmentId)
+    .get();
+  paths.push(...confirmationOperations.docs.map((document) => document.ref.path));
   for (const collection of ["audit_events"]) {
     const audit = await db
       .collection(`organizations/${ORG_ID}/${collection}`)
@@ -248,6 +291,7 @@ async function cleanupFixture(fixture: Fixture) {
   await db.recursiveDelete(
     db.doc(`organizations/${ORG_ID}/lotes_caducidades/${fixture.lotProjectionId}`),
   );
+  for (const path of paths) await db.doc(path).delete();
   await db.recursiveDelete(
     db.doc(`organizations/${ORG_ID}/inventory_locks/${WAREHOUSE_ID}_product-emulator-fixture`),
   );
@@ -591,5 +635,47 @@ describe("confirm_shipment against Firebase emulators", () => {
       (await db.doc(`organizations/${ORG_ID}/shipment_confirmations/${fixture.shipmentId}`).get())
         .exists,
     ).toBe(true);
+  });
+
+  it("serializes distinct confirmation operations without duplicate inventory effects", async () => {
+    const fixture = await seedFixture(48);
+    const operationIds = [uniqueId("confirm-race-a"), uniqueId("confirm-race-b")];
+
+    const results = await Promise.all(
+      operationIds.map((operationId) =>
+        invokeCallable(FUNCTIONS_URL, fixture, {
+          shipmentId: fixture.shipmentId,
+          operationId,
+        }),
+      ),
+    );
+
+    expect(results.filter((result) => result.ok), JSON.stringify(results)).toHaveLength(1);
+    expect(results.filter((result) => !result.ok), JSON.stringify(results)).toHaveLength(1);
+    const failed = results.find((result) => !result.ok);
+    expect(failed?.status, JSON.stringify(results)).not.toBe(500);
+    expect(failed?.error?.status, JSON.stringify(results)).toBe("FAILED_PRECONDITION");
+
+    const confirmation = await db.doc(
+      `organizations/${ORG_ID}/shipment_confirmations/${fixture.shipmentId}`,
+    ).get();
+    expect(confirmation.exists).toBe(true);
+    expect(operationIds).toContain(confirmation.get("operationId"));
+
+    const movements = await db
+      .collection(`organizations/${ORG_ID}/inventory_movements`)
+      .where("productId", "==", "product-emulator-fixture")
+      .get();
+    const outbound = movements.docs.filter((document) => document.get("direction") === "OUT");
+    expect(outbound).toHaveLength(1);
+    expect(outbound[0].data()).toMatchObject({
+      movementType: "SHIPMENT",
+      direction: "OUT",
+      quantity: 48,
+    });
+
+    expect(
+      (await db.doc(`organizations/${ORG_ID}/shipments/${fixture.shipmentId}`).get()).get("status"),
+    ).toBe("COMPLETED");
   });
 });

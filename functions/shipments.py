@@ -577,9 +577,6 @@ def cancel_shipment(req: https_fn.CallableRequest):
     return _transaction(db.transaction())
 
 
-    return _transaction(db.transaction())
-
-
 # ============================================================
 # MIXED PALLET PLANNING — plan_shipment & approve_shipment_plan
 # ============================================================
@@ -1734,15 +1731,21 @@ def confirm_shipment(req: https_fn.CallableRequest):
             owner_operation_key, fencing_token
         )
 
-        # Write the durable operation record
-        db.run_transaction(lambda txn: txn.set(confirm_op_ref, {
-            "organizationId": ORG_ID,
-            "shipmentId": shipment_id,
-            "operationId": operation_id,
-            "status": "COMPLETED",
-            "result": result,
-            "completedAt": firestore.SERVER_TIMESTAMP,
-        }, merge=True))
+        # Write the durable operation record using the Admin SDK transaction
+        # API. Firestore.Client has no run_transaction method; the callable
+        # transactional decorator is the supported primitive here.
+        @firestore.transactional
+        def _persist_operation(transaction):
+            transaction.set(confirm_op_ref, {
+                "organizationId": ORG_ID,
+                "shipmentId": shipment_id,
+                "operationId": operation_id,
+                "status": "COMPLETED",
+                "result": result,
+                "completedAt": firestore.SERVER_TIMESTAMP,
+            }, merge=True)
+
+        _persist_operation(db.transaction())
 
         return result
 
