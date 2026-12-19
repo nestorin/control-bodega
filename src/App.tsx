@@ -187,8 +187,9 @@ export default function App() {
 function LabelingRoute({ children }: { children: ReactNode }) {
   const { canQuery, profile } = useAuthorization();
   const { warehouseId: workingWarehouseId } = useWorkingWarehouseSelection();
+  const { primaryWarehouseId } = useWarehouseScope();
   const isLabelingEnabled = isLabelingUiEnabledForWarehouse(
-    workingWarehouseId ?? profile?.warehouseId,
+    workingWarehouseId ?? profile?.warehouseId ?? primaryWarehouseId,
   );
 
   return (
@@ -242,7 +243,7 @@ function AppLayout() {
   const [editId, setEditId] = useState<string>("OC-24891");
   const [tarimaActual, setTarimaActual] = useState(3);
   const isLabelingEnabled = isLabelingUiEnabledForWarehouse(
-    workingWarehouseId ?? profile?.warehouseId,
+    workingWarehouseId ?? profile?.warehouseId ?? primaryWarehouseId,
   );
   const routerNavigate = useNavigate();
 
