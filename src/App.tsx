@@ -186,7 +186,10 @@ export default function App() {
 
 function LabelingRoute({ children }: { children: ReactNode }) {
   const { canQuery, profile } = useAuthorization();
-  const isLabelingEnabled = isLabelingUiEnabledForWarehouse(profile?.warehouseId);
+  const { warehouseId: workingWarehouseId } = useWorkingWarehouseSelection();
+  const isLabelingEnabled = isLabelingUiEnabledForWarehouse(
+    workingWarehouseId ?? profile?.warehouseId,
+  );
 
   return (
     <ProtectedRoute>
@@ -238,7 +241,9 @@ function AppLayout() {
   const [activeNav, setActiveNav] = useState<NavItem>("home");
   const [editId, setEditId] = useState<string>("OC-24891");
   const [tarimaActual, setTarimaActual] = useState(3);
-  const isLabelingEnabled = isLabelingUiEnabledForWarehouse(profile?.warehouseId);
+  const isLabelingEnabled = isLabelingUiEnabledForWarehouse(
+    workingWarehouseId ?? profile?.warehouseId,
+  );
   const routerNavigate = useNavigate();
 
   // Screens navigate through useReceptionFlow, which dispatches NAVIGATE on
