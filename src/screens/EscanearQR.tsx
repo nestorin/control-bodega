@@ -79,7 +79,7 @@ export default function EscanearQR() {
   const { canQuery, warehouseIds } = useAuthorization();
   const services = useMemo(() => (db ? createFirestoreServices(db, ORG_ID) : null), []);
   const { navigate, setCurrentReception, setScannedQrCode } = useReceptionFlow();
-  const { qrReaderRef, isScanning, scanError, startScanning, stopScanning } = useQrScanner();
+  const { qrReaderRef, isScanning, scanError, startScanning, stopScanning, setScanError } = useQrScanner();
   const [manualId, setManualId] = useState("");
   const [readOnly, setReadOnly] = useState(false);
   const [outcome, setOutcome] = useState<ScanOutcome | null>(null);
@@ -397,7 +397,23 @@ export default function EscanearQR() {
         Solo lectura: consultar detalle e historial
       </label>
       <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-[#172126]">
-        <video ref={qrReaderRef} className="size-full object-cover" muted playsInline autoPlay />
+        <video
+          ref={qrReaderRef}
+          className="size-full object-cover"
+          muted
+          playsInline
+          autoPlay
+          onError={(e) => {
+            // Handle video element "Unable to play media" error
+            console.error("[QR Scanner] Video element error:", e);
+            stopScanning();
+            if (!scanError) {
+              setScanError(
+                "No se pudo iniciar la cámara. Verifica que el dispositivo tenga cámara disponible y no esté bloqueada por otra aplicación.",
+              );
+            }
+          }}
+        />
         {scanError && (
           <p
             role="alert"

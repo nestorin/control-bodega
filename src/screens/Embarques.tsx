@@ -490,12 +490,14 @@ function Input({
   placeholder,
   type = "text",
   className = "",
+  min,
 }: {
   value: string | number;
   onChange: (v: string) => void;
   placeholder?: string;
   type?: string;
   className?: string;
+  min?: number;
 }) {
   return (
     <input
@@ -503,6 +505,7 @@ function Input({
       value={value}
       onChange={(e) => onChange(e.target.value)}
       placeholder={placeholder}
+      min={min}
       className={`border border-[#dce4e7] rounded-[10px] px-3 py-2 text-[14px] text-[#172126] w-full outline-none focus:border-[#3276a8] transition-colors bg-white ${className}`}
       style={{ fontFamily: "'Inter', sans-serif" }}
     />
@@ -849,6 +852,10 @@ export function Paso1({
     const ps = embarque.productos.map((p, i) => {
       if (i !== idx) return p;
       const updated = { ...p, [field]: val };
+      // Reject negative quantities - they are invalid for shipment planning
+      if (field === "cantidad" && typeof val === "number" && val < 0) {
+        updated.cantidad = 0; // Reset to 0 on invalid input
+      }
       // Auto-sync cantidad <-> tarimasDeclaradas when conversion data is available
       if (field === "cantidad" && typeof val === "number" && val >= 0) {
         const tarimasAuto = calcTarimasAuto({ ...updated, cantidad: val }, catalogoConversiones);
@@ -1189,6 +1196,7 @@ export function Paso1({
                       onChange={(v) => updateProducto(idx, "cantidad", Number(v))}
                       type="number"
                       placeholder="0"
+                      min={0}
                     />
                   </div>
                   <div>

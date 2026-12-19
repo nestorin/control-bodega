@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { Paso1 } from "@/screens/Embarques";
 import { uploadShipmentEvidence } from "@/services/shipmentEvidence";
@@ -326,5 +326,66 @@ describe("Embarques shipment preparation", () => {
     view.rerender(paso1(current));
     expect(screen.getByRole("button", { name: /Continuar a carga/ })).not.toBeDisabled();
     consoleError.mockRestore();
+  });
+
+  it("has min=0 on quantity input to prevent negative values", () => {
+    let current = embarque({
+      productos: [{ ...state() }],
+    });
+    const onChange = vi.fn();
+    const onNext = vi.fn();
+
+    // Need product name for product to resolve
+    current = {
+      ...current,
+      productos: [{ ...state(), nombre: "Producto test", productId: "prod-1" }],
+    };
+
+    render(
+      <Paso1
+        embarque={current}
+        onChange={onChange}
+        onNext={onNext}
+        catalogoProductos={catalog}
+        catalogoConversiones={[]}
+        conversionSource="fallback"
+      />,
+    );
+
+    // Find the quantity input - it has placeholder "0"
+    const cantInput = screen.getByPlaceholderText("0");
+    expect(cantInput).toHaveAttribute("type", "number");
+    expect(cantInput).toHaveAttribute("min", "0");
+  });
+
+  it("shows zero total for zero quantity, not negative", () => {
+    // Create product with quantity=0 but still having a name for validation
+    let current = embarque({
+      productos: [{ ...state(), nombre: "producto-test", productId: "prod-1", cantidad: 0, precioUnitario: 100 }],
+    });
+    const onChange = vi.fn();
+    const onNext = vi.fn();
+
+    render(
+      <Paso1
+        embarque={current}
+        onChange={onChange}
+        onNext={onNext}
+        catalogoProductos={catalog}
+        catalogoConversiones={[]}
+        conversionSource="fallback"
+      />,
+    );
+
+    // The total should show $0.00
+    const totalLabel = screen.getByText("Precio total");
+    expect(totalLabel).toBeInTheDocument();
+    const totalContainer = totalLabel.closest('div');
+    expect(totalContainer).toBeInTheDocument();
+
+    // The total should show 0.00, not negative
+    const totalText = totalContainer!.textContent || "";
+    expect(totalText).toContain("0.00");
+    expect(totalText).not.toMatch(/-\$/);
   });
 });

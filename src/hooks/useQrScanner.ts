@@ -27,6 +27,7 @@ export interface UseQrScannerReturn {
   stopScanning: () => void;
   onScanSuccess: (result: string) => void;
   clearError: () => void;
+  setScanError: (error: string | null) => void;
 }
 
 interface ScannerState {
@@ -144,8 +145,17 @@ export function useQrScanner(): UseQrScannerReturn {
             setIsScanning(false);
           });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Error al iniciar escáner";
-        setScanError(msg);
+        // Handle video element "Unable to play media" error (media failure)
+        const errMsg = err instanceof Error ? err.message : "";
+        const lowerMsg = errMsg.toLowerCase();
+        if (lowerMsg.includes("unable to play") || lowerMsg.includes("play media")) {
+          setScanError(
+            "No se pudo iniciar la cámara. Verifica que el dispositivo tenga cámara disponible y no esté bloqueada por otra aplicación.",
+          );
+        } else {
+          const msg = err instanceof Error ? err.message : "Error al iniciar escáner";
+          setScanError(msg);
+        }
         setIsScanning(false);
       }
     },
@@ -207,6 +217,7 @@ export function useQrScanner(): UseQrScannerReturn {
     stopScanning,
     onScanSuccess: handleScanSuccess,
     clearError,
+    setScanError,
   };
 }
 
