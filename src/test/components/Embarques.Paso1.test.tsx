@@ -388,4 +388,90 @@ describe("Embarques shipment preparation", () => {
     expect(totalText).toContain("0.00");
     expect(totalText).not.toMatch(/-\$/);
   });
+
+  it("does NOT create shipment in Firestore when form is opened, only on continue", () => {
+    // This is a regression test for the bug where opening "Nuevo embarque"
+    // immediately created a draft shipment in Firestore, appearing as a real
+    // Programado shipment in the list.
+
+    const createShipment = vi.fn().mockResolvedValue({ id: "shipment-created" });
+    const onChange = vi.fn();
+    const onNext = vi.fn();
+
+    // Start with all required fields filled
+    let current = embarque({
+      folio: "FAC-TEST-001",
+      cliente: "Cliente Test",
+      evidencePhotos: {
+        invoice: "invoice.jpg",
+      },
+      productos: [{ ...state(), nombre: "Producto test", productId: "prod-1" }],
+    });
+
+    render(
+      <Paso1
+        embarque={current}
+        onChange={onChange}
+        onNext={onNext}
+        catalogoProductos={catalog}
+        catalogoConversiones={[]}
+        conversionSource="fallback"
+        useFirestore={true}
+        fsServices={{
+          shipments: {
+            createShipment,
+          },
+        }}
+      />,
+    );
+
+    // Form is loaded - createShipment should NOT have been called yet
+    expect(createShipment).not.toHaveBeenCalled();
+
+    // Click "Continuar a carga de mercancía"
+    fireEvent.click(screen.getByRole("button", { name: /Continuar a carga/ }));
+
+    // Now createShipment should have been called
+    expect(createShipment).toHaveBeenCalledTimes(1);
+    const callArgs = createShipment.mock.calls[0][0];
+    expect(callArgs.paso).toBe(2);
+    // Note: status is set by the backend in createShipment(), not passed in data
+
+    // operationId should be a valid string starting with "op-"
+    const operationId = createShipment.mock.calls[0][2];
+    expect(operationId).toMatch(/^op-\d+$/);
+  });
+
+  it("does NOT increase shipment count when form opens without Firestore", () => {
+    // When Firestore is not available, the form should work purely locally
+    // and not create any persistent records
+
+    const onChange = vi.fn();
+    const onNext = vi.fn();
+
+    let current = embarque({
+      productos: [{ ...state(), nombre: "producto-test", productId: "prod-1" }],
+    });
+
+    render(
+      <Paso1
+        embarque={current}
+        onChange={onChange}
+        onNext={onNext}
+        catalogoProductos={catalog}
+        catalogoConversiones={[]}
+        conversionSource="fallback"
+        // No useFirestore prop - works in local-only mode
+      />,
+    );
+
+    // Form is loaded without Firestore
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Click continue should just call onNext with the local draft
+    fireEvent.click(screen.getByRole("button", { name: /Continuar a carga/ }));
+
+    // onNext should be called but no Firestore write should happen
+    expect(onNext).toHaveBeenCalledTimes(1);
+  });
 });

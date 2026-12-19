@@ -815,6 +815,8 @@ export function Paso1({
   catalogoConversiones,
   conversionSource,
   onInvoiceUpload,
+  useFirestore,
+  fsServices,
 }: {
   embarque: Embarque;
   onChange: (e: Embarque) => void;
@@ -823,6 +825,8 @@ export function Paso1({
   catalogoConversiones: EmbarqueConversion[];
   conversionSource: "loading" | "firestore" | "fallback";
   onInvoiceUpload: (file: File) => Promise<void>;
+  useFirestore?: boolean;
+  fsServices?: any;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
   const { runOcr, loading, result, error, clear } = useOcr();
@@ -1366,7 +1370,7 @@ export function Paso1({
         <div className="flex justify-end gap-3">
           <Btn
             variant="primary"
-            onClick={() => {
+            onClick={async () => {
               const withTarimas = {
                 ...embarque,
                 productos: embarque.productos.map((p) => {
@@ -1376,6 +1380,38 @@ export function Paso1({
                     : p;
                 }),
               };
+              // If using Firestore, create the shipment document now
+              // This ensures no draft is created until the user explicitly clicks "Continuar"
+              if (useFirestore && fsServices && embarque.id.startsWith("EMB-")) {
+                try {
+                  const lines = toShipmentLines(withTarimas.productos);
+                  const created = await fsServices.shipments.createShipment(
+                    {
+                      warehouseId: embarque.warehouseId,
+                      lines,
+                      folio: withTarimas.folio,
+                      cliente: withTarimas.cliente,
+                      bodega: withTarimas.bodega,
+                      tarimasEscaneadas: [],
+                      evidencePhotos: {},
+                      paso: 2 as Paso,
+                      fechaCreacion: withTarimas.fechaCreacion,
+                      fechaProgramada: withTarimas.fechaProgramada,
+                      // Stock validation happens at completion, not at creation
+                      validateStock: false,
+                    } as any,
+                    "user",
+                    "op-" + Date.now(),
+                  );
+                  // Replace local ID with Firestore ID
+                  const withFirestoreId = { ...withTarimas, id: created.id };
+                  onNext(withFirestoreId);
+                  return;
+                } catch (err) {
+                  console.error("Error creating shipment draft:", err);
+                  // Continue locally even if Firestore creation fails
+                }
+              }
               onNext(withTarimas);
             }}
             disabled={!canContinue}
@@ -4065,6 +4101,8 @@ export default function Embarques({
             catalogoConversiones={effectiveConversiones}
             conversionSource={conversionSource}
             onInvoiceUpload={(file) => uploadAndPersistShipmentEvidence("invoice", file)}
+            useFirestore={useFirestore}
+            fsServices={fsServices}
             onNext={(withTarimas) => {
               const canonicalProducts =
                 normalizeShipmentProducts(withTarimas.productos, catalogoProductos) ??
@@ -4143,6 +4181,8 @@ export default function Embarques({
                 catalogoConversiones={effectiveConversiones}
                 conversionSource={conversionSource}
                 onInvoiceUpload={(file) => uploadAndPersistShipmentEvidence("invoice", file)}
+                useFirestore={useFirestore}
+                fsServices={fsServices}
                 onNext={(withTarimas) => {
                   const canonicalProducts =
                     normalizeShipmentProducts(withTarimas.productos, catalogoProductos) ??
