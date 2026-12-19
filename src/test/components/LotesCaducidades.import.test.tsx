@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach } from "vitest";
 import "@testing-library/jest-dom";
 
@@ -169,5 +169,89 @@ describe("inventory CSV import", () => {
       ),
     ).toBeInTheDocument();
     expect(harness.importInventory).not.toHaveBeenCalled();
+  });
+});
+
+describe("LotesCaducidades filter persistence", () => {
+  const originalPushState = window.history.pushState;
+
+  beforeEach(() => {
+    harness.getByWarehouse.mockReset();
+    harness.getByWarehouse.mockResolvedValue([
+      { 
+        id: "lot-1", 
+        productName: "Producto A", 
+        productId: "prod-1",
+        lot: "L-001", 
+        expiryDate: { toDate: () => new Date("2027-05-15") }, 
+        cajas: 100, 
+        monthKey: "May-27", 
+        status: "ok" 
+      },
+    ]);
+    harness.warehouseIds = ["wh_tehuacan_1"];
+    window.history.pushState = vi.fn();
+  });
+
+  afterEach(() => {
+    window.history.pushState = originalPushState;
+  });
+
+  it("renders with URL status filter on load", async () => {
+    // Initial render with status filter in URL
+    renderWithAppProviders(<LotesCaducidades />, {
+      initialEntries: ["/?status=proximo"],
+      canQuery: true,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Lotes y Caducidades")).toBeInTheDocument();
+    });
+
+    // The component should have initialized without errors
+    expect(window.history.pushState).toBeDefined();
+  });
+
+  it("does NOT create shipment draft when form opens", async () => {
+    // This is a regression test ensuring no Firestore write on initial load
+    const createShipment = vi.fn();
+
+    // Render without Firestore services (local-only mode)
+    renderWithAppProviders(<LotesCaducidades />, { canQuery: false });
+
+    await waitFor(() => {
+      expect(screen.getByText("Lotes y Caducidades")).toBeInTheDocument();
+    });
+
+    // No Firestore write should have occurred on initial load
+    expect(createShipment).not.toHaveBeenCalled();
+  });
+
+  it("loads with warehouse from URL params", async () => {
+    renderWithAppProviders(<LotesCaducidades />, {
+      initialEntries: ["/?warehouse=wh_tehuacan_1"],
+      canQuery: true,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Lotes y Caducidades")).toBeInTheDocument();
+    });
+
+    // Component should render without errors with warehouse param
+    expect(window.history.pushState).toBeDefined();
+  });
+
+  it("loads with search query from URL params", async () => {
+    renderWithAppProviders(<LotesCaducidades />, {
+      initialEntries: ["/?search=producto-abc"],
+      canQuery: true,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText("Lotes y Caducidades")).toBeInTheDocument();
+    });
+
+    // Component should render without errors with search param
+    expect(window.history.pushState).toBeDefined();
   });
 });

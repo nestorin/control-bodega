@@ -8,6 +8,7 @@
  */
 
 import { useState, useEffect, useCallback, useRef, useMemo } from "react";
+import { useSearchParams, useNavigate } from "react-router-dom";
 import { isFeatureEnabled } from "@/config/featureFlags";
 import { db } from "@/lib/firebase";
 import { createFirestoreServices } from "@/services/firestore";
@@ -101,7 +102,31 @@ export default function LotesCaducidades() {
   const { closeSidebarOnMobile } = useUIContext();
 
   // The selector lives at screen level so it is visible on both tabs.
-  const [selectedWarehouse, setSelectedWarehouse] = useState<string>("all");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const navigate = useNavigate();
+
+  // Filter state persisted in URL for reload resilience
+  const getUrlFilterStatus = () => {
+    const status = searchParams.get("status");
+    if (status === "ok" || status === "proximo" || status === "vencido") return status;
+    return "all";
+  };
+  const getUrlFilterMonth = () => {
+    const month = searchParams.get("month");
+    return month || "all";
+  };
+  const getUrlSearch = () => {
+    return searchParams.get("search") || "";
+  };
+  const getUrlWarehouse = () => {
+    const wh = searchParams.get("warehouse");
+    return wh || "all";
+  };
+
+  const [selectedWarehouse, setSelectedWarehouse] = useState<string>(getUrlWarehouse());
+  const [search, setSearch] = useState<string>(getUrlSearch());
+  const [filterStatus, setFilterStatus] = useState<"all" | "ok" | "proximo" | "vencido">(getUrlFilterStatus());
+  const [filterMonth, setFilterMonth] = useState<MesKey>(getUrlFilterMonth() as MesKey);
 
   const scopedSelection =
     selectedWarehouse !== "all" && accessibleWarehouseIds.includes(selectedWarehouse)
@@ -136,11 +161,8 @@ export default function LotesCaducidades() {
   const [lotes, setLotes] = useState<LoteRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [search, setSearch] = useState("");
   const [view, setView] = useState<"lots" | "monthly">("lots");
   const [selectedYear, setSelectedYear] = useState<number | null>(null);
-  const [filterStatus, setFilterStatus] = useState<"all" | "ok" | "proximo" | "vencido">("all");
-  const [filterMonth, setFilterMonth] = useState<MesKey>("all");
   const [sortField, setSortField] = useState<SortField>("expiryDate");
   const [sortDir, setSortDir] = useState<SortDir>("asc");
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -157,6 +179,31 @@ export default function LotesCaducidades() {
 
   // Tab state
   const [activeTab, setActiveTab] = useState<"lotes" | "grid">("lotes");
+
+  // Sync local state to URL when filters change (prevents reset on reload)
+  useEffect(() => {
+    const params: Record<string, string> = {};
+    if (filterStatus !== "all") params.status = filterStatus;
+    if (filterMonth !== "all" && filterMonth) params.month = filterMonth;
+    if (search.trim()) params.search = search.trim();
+    if (selectedWarehouse !== "all") params.warehouse = selectedWarehouse;
+    setSearchParams(params, { replace: true });
+  }, [filterStatus, filterMonth, search, selectedWarehouse, setSearchParams]);
+
+  // Restore from URL on initial load (handles reload case)
+  useEffect(() => {
+    const urlStatus = getUrlFilterStatus();
+    const urlMonth = getUrlFilterMonth();
+    const urlSearch = getUrlSearch();
+    const urlWarehouse = getUrlWarehouse();
+
+    setFilterStatus(urlStatus);
+    setFilterMonth(urlMonth as MesKey);
+    setSearch(urlSearch);
+    setSelectedWarehouse(urlWarehouse);
+    // Only set if not already initialized from URL params
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const useFirestore = isFeatureEnabled("USE_FIRESTORE_LOTES") && !!db && canQuery;
   const [fsServices, setFsServices] = useState<ReturnType<typeof createFirestoreServices> | null>(
