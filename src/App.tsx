@@ -1536,6 +1536,14 @@ function AppLayout() {
               onActivarAlmacen={handleActivarAlmacen}
             />
           )}
+          {screen === "etiquetado" && isLabelingEnabled && (
+            <LabelingBatchProvider>
+              <LabelingCatalogProvider canQuery={canQuery}>
+                <EtiquetadoDashboard />
+              </LabelingCatalogProvider>
+            </LabelingBatchProvider>
+          )}
+          {screen === "etiquetado" && !isLabelingEnabled && <LabelingUnavailable />}
         </div>
       </main>
 
