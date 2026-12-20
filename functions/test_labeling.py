@@ -656,12 +656,28 @@ class ScanSourcePalletCallableTests(unittest.TestCase):
                 "expiryKey": "2027-01-01",
             }],
         }
+        # Also add the pallet document in the pallets subcollection (collection group query)
+        self.documents[f"organizations/{labeling.ORG_ID}/receptions/rec-001/pallets/pallet-1"] = {
+            "palletId": "pallet-1",
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "qrIdentifier": "TQR-001",
+            "productId": "prod-agua-mineral",
+            "productName": "AGUA MINERAL 355 ML C/24 PZS S",
+            "quantity": 24,
+            "unit": "cajas",
+            "cajasPorTarima": 48,
+            "lotKey": "LOT-1",
+            "expiryKey": "2027-01-01",
+            "status": "IN_LABELING",
+        }
+
 
         result = self.invoke(self.payload())
 
         self.assertEqual(result, {
             "found": True,
-            "palletId": "rec-001",
+            "palletId": "pallet-1",
             "qrCode": "TQR-001",
             "productId": "prod-agua-mineral",
             "productName": "AGUA MINERAL 355 ML C/24 PZS S",
@@ -670,7 +686,7 @@ class ScanSourcePalletCallableTests(unittest.TestCase):
             "quantity": 24,
             "unit": "cajas",
             "cajasPorTarima": 48,
-            "status": "COMPLETED",
+            "status": "IN_LABELING",
             "sourceBoxes": 24,
             "eligibleForHandoff": True,
             "idempotent": False,
@@ -707,6 +723,22 @@ class ScanSourcePalletCallableTests(unittest.TestCase):
                 "expiryKey": "2027-01-01",
             }],
         }
+        # Also add the pallet document in the pallets subcollection (collection group query)
+        self.documents[f"organizations/{labeling.ORG_ID}/receptions/rec-001/pallets/pallet-1"] = {
+            "palletId": "pallet-1",
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "qrIdentifier": "TQR-001",
+            "productId": "prod-agua-mineral",
+            "productName": "AGUA MINERAL 355 ML C/24 PZS S",
+            "quantity": 24,
+            "unit": "cajas",
+            "cajasPorTarima": 48,
+            "lotKey": "LOT-1",
+            "expiryKey": "2027-01-01",
+            "status": "IN_LABELING",
+        }
+
         # First, add an existing assignment with this QR in the SAME batch
         self.documents[f"organizations/{labeling.ORG_ID}/labelingBatches/{self.batch_id}/assignments/assignment-1"] = {
             "assignmentId": "assignment-1",
@@ -749,6 +781,21 @@ class ScanSourcePalletCallableTests(unittest.TestCase):
                 "expiryKey": "2027-01-01",
             }],
         }
+        # Also add the pallet document in the pallets subcollection (collection group query)
+        self.documents[f"organizations/{labeling.ORG_ID}/receptions/rec-wh2/pallets/pallet-wh2"] = {
+            "palletId": "pallet-wh2",
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": "wh_tehuacan_1",
+            "qrIdentifier": "TQR-WH2",
+            "productId": "prod-other",
+            "productName": "OTRO PRODUCTO",
+            "quantity": 10,
+            "unit": "cajas",
+            "lotKey": "LOT-1",
+            "expiryKey": "2027-01-01",
+            "status": "IN_LABELING",
+        }
+
 
         with self.assertRaises(https_fn.HttpsError) as raised:
             self.invoke(self.payload(qrCode="TQR-WH2"))

@@ -28,6 +28,7 @@ from labeling import (
     planLabelingBatch,
     scanSourcePallet,
     confirmHandoff,
+    submitLabelingBatchToLabeling,
     registerReturn,
     createOutputPallets,
     reconcileLabelingBatch,
@@ -35,5 +36,6 @@ from labeling import (
     cancelLabelingBatch,
     getLabelingBatchDashboard,
     getLabelingBatchDetail,
+    resolveDiscrepancy,
 )
 from pallet_lifecycle import transition_pallet_lifecycle

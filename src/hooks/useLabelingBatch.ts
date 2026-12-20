@@ -50,6 +50,7 @@ export function useLabelingBatch() {
     setError,
     setLoading,
     resetAll,
+    loadBatchDetail,
   } = useLabelingBatchContext();
 
   // Derived state
@@ -127,6 +128,7 @@ export function useLabelingBatch() {
     setError,
     setLoading,
     resetAll,
+    loadBatchDetail,
   };
 }
 
@@ -360,8 +362,18 @@ export function useLabelingOutput() {
 // ============================================
 
 export function useLabelingReconcile() {
-  const { currentBatch, status, lines, discrepancies, reconcileBatch, closeBatch, setError } =
-    useLabelingBatchContext();
+  const {
+    currentBatch,
+    status,
+    lines,
+    discrepancies,
+    evidenceRefs,
+    reconcileBatch,
+    closeBatch,
+    isLoading,
+    setError,
+    resolveDiscrepancy,
+  } = useLabelingBatchContext();
 
   const getPendingLines = useCallback(() => {
     const pending: any[] = [];
@@ -416,17 +428,48 @@ export function useLabelingReconcile() {
     [discrepancies],
   );
 
+  const approveDiscrepancy = useCallback(
+    (
+      discrepancyId: string,
+      resolution: string,
+      approvedLoss: number,
+      evidenceRefs: EvidenceRef[],
+      actor: string,
+    ) => {
+      resolveDiscrepancy(discrepancyId, "approve", {
+        resolution,
+        approvedBoxes: approvedLoss,
+        evidenceRefs,
+        actor,
+      });
+    },
+    [resolveDiscrepancy],
+  );
+
+  const rejectDiscrepancy = useCallback(
+    (discrepancyId: string, reason: string, actor: string) => {
+      resolveDiscrepancy(discrepancyId, "reject", { rejectionReason: reason, actor });
+    },
+    [resolveDiscrepancy],
+  );
+
   return {
     currentBatch,
     status,
     lines,
     discrepancies,
+    evidenceRefs,
+    reconcileBatch,
+    closeBatch,
+    isLoading,
     getPendingLines,
     hasPending: hasPending(),
     startReconciliation,
     closeReconciled,
     closeWithDiscrepancy,
     getDiscrepanciesByTrackingKey,
+    approveDiscrepancy,
+    rejectDiscrepancy,
   };
 }
 

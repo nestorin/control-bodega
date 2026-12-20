@@ -361,3 +361,55 @@ export interface LabelingEligibleProduct {
   lotControlled: boolean;
   expiryControlled: boolean;
 }
+
+// ============================================
+// Scanner Capture Types (for batch creation)
+// ============================================
+
+/** Captured pallet data from QR scan */
+export interface CapturedPallet {
+  qr: string; // QR identifier (TQR-...)
+  palletId: string; // Source pallet ID
+  productId: string;
+  productName: string;
+  /** Canonical product SKU required when persisting a batch draft. */
+  sku?: string;
+  lot: string;
+  expiryDate: string | null; // YYYY-MM-DD
+  boxes: number;
+  warehouseId: string;
+  status: string;
+  isDuplicate: boolean; // True if already in current accumulation
+}
+
+/** Summary of accumulated pallets for batch creation */
+export interface PalletAccumulationSummary {
+  totalPallets: number;
+  totalBoxes: number;
+  products: {
+    trackingKey: string; // productId|lote|expiry
+    productId: string;
+    productName: string;
+    boxes: number;
+    pallets: number;
+  }[];
+}
+
+/** FEFO notification for same product with earlier expiry */
+export interface FefoNotification {
+  productId: string;
+  productName: string;
+  comparedPallets: {
+    qr: string;
+    lot: string;
+    expiryDate: string;
+  }[];
+  earliestExpiry: string;
+  latestExpiry: string;
+}
+
+/** Scan result from QR scanner in batch creation mode */
+export type ScannerScanResult =
+  | { kind: "error"; message: string; qr?: string }
+  | { kind: "success"; pallet: CapturedPallet }
+  | { kind: "duplicate"; pallet: CapturedPallet; message: string };

@@ -6,7 +6,7 @@
  */
 
 import { useState, useCallback, useMemo } from "react";
-import { useLabelingBatch } from "@/hooks/useLabelingBatch";
+import { useLabelingReconcile } from "@/hooks/useLabelingBatch";
 import { DiscrepancyDialog } from "@/components/labeling/DiscrepancyDialog";
 import type { LabelingDiscrepancy, EvidenceRef } from "@/types/labeling";
 
@@ -20,7 +20,9 @@ export function ConciliarEtiquetado() {
     reconcileBatch,
     closeBatch,
     isLoading,
-  } = useLabelingBatch();
+    approveDiscrepancy,
+    rejectDiscrepancy,
+  } = useLabelingReconcile();
 
   const [selectedDiscrepancy, setSelectedDiscrepancy] = useState<any>(null);
   const [closeMode, setCloseMode] = useState<"reconciled" | "with_discrepancy">("reconciled");
@@ -120,18 +122,31 @@ export function ConciliarEtiquetado() {
   }, []);
 
   const handleApproveDiscrepancy = useCallback(
-    (discrepancyId: string, resolution: string, approvedLoss: number) => {
-      // In real app, would call approveDiscrepancy
-      console.log("Approve discrepancy", discrepancyId, resolution, approvedLoss);
+    (
+      discrepancyId: string,
+      resolution: string,
+      approvedLoss: number,
+      evidenceRefs: EvidenceRef[],
+    ) => {
+      approveDiscrepancy(
+        discrepancyId,
+        resolution,
+        approvedLoss,
+        evidenceRefs,
+        currentBatch?.deliveredByName || "current-user",
+      );
       setSelectedDiscrepancy(null);
     },
-    [],
+    [approveDiscrepancy, currentBatch],
   );
 
-  const handleRejectDiscrepancy = useCallback((discrepancyId: string, reason: string) => {
-    console.log("Reject discrepancy", discrepancyId, reason);
-    setSelectedDiscrepancy(null);
-  }, []);
+  const handleRejectDiscrepancy = useCallback(
+    (discrepancyId: string, reason: string) => {
+      rejectDiscrepancy(discrepancyId, reason, currentBatch?.deliveredByName || "current-user");
+      setSelectedDiscrepancy(null);
+    },
+    [rejectDiscrepancy, currentBatch],
+  );
 
   if (!currentBatch) {
     return (

@@ -12,15 +12,17 @@
 import { useState, useCallback } from "react";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
+import { useScanSourcePallet } from "@/hooks/useLabelingBatchCallables";
 import { QRScanner } from "@/components/labeling/QRScanner";
 import { EvidencePreview } from "@/components/labeling/EvidencePreview";
-import type { LabelingAssignment, LabelingAvailablePallet } from "@/types/labeling";
+import type { LabelingAssignment } from "@/types/labeling";
 
 export function EntregarEtiquetado() {
   const { currentBatch, status, lines, assignments, isLoading, confirmHandoff, setError } =
     useLabelingBatch();
 
-  const { availablePallets, catalogosLoading } = useLabelingCatalog();
+  const { catalogosLoading, availablePallets, activatePalletForLabeling } = useLabelingCatalog();
+  const scanSourcePallet = useScanSourcePallet();
 
   const [showQRScanner, setShowQRScanner] = useState(false);
   const [manualQrCode, setManualQrCode] = useState("");
@@ -39,7 +41,7 @@ export function EntregarEtiquetado() {
   }, []);
 
   const handleQRScan = useCallback(
-    (qrCode: string) => {
+    async (qrCode: string) => {
       const normalizedQr = qrCode.trim();
       setScanError("");
       if (!normalizedQr) {
@@ -47,54 +49,54 @@ export function EntregarEtiquetado() {
         return;
       }
       try {
-        // Buscar en availablePallets.sourcePallets por qrIdentifier
-        let foundPallet: LabelingAvailablePallet | null = null;
-        let foundSource: { palletId: string; qrIdentifier: string; boxes: number } | null = null;
-
-        for (const pallet of availablePallets) {
-          const source = pallet.sourcePallets.find((s) => normalizedQr.includes(s.qrIdentifier));
-          if (source) {
-            foundPallet = pallet;
-            foundSource = source;
-            break;
-          }
+        if (!currentBatch?.batchId) {
+          setScanError("Seleccioná y planificá un lote de etiquetado antes de entregar tarimas.");
+          return;
         }
 
-        if (foundPallet && foundSource) {
-          // lines is Map<string, LabelingLine> - cast values to access trackingKey
-          const line = Array.from(lines.values()).find(
-            (l) => (l as any).trackingKey === foundPallet!.trackingKey,
-          );
-
-          if (line) {
-            const assignment: LabelingAssignment = {
-              assignmentId: `assign-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-              batchId: currentBatch?.batchId || "",
-              sourcePalletId: foundSource!.palletId,
-              sourceQr: foundSource!.qrIdentifier,
-              trackingKey: (line as any).trackingKey,
-              sourceBoxes: foundSource!.boxes,
-              confirmedBoxes: foundSource!.boxes,
-              status: "active",
-              actor: "current_user",
-              createdAt: new Date().toISOString(),
-              idempotencyKey: `idem-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`,
-            };
-            setScannedAssignment(assignment);
-            setConfirmedBoxes(foundSource!.boxes);
-            setShowQRScanner(false);
-          } else {
-            setScanError("No se encontró línea en el lote para el producto escaneado.");
-          }
-        } else {
-          setScanError(`No se encontró tarima en IN_LABELING para QR: ${normalizedQr}`);
+        await activatePalletForLabeling(normalizedQr);
+        const source = await scanSourcePallet({
+          batchId: currentBatch.batchId,
+          qrCode: normalizedQr,
+        });
+        if (!source.found || !source.eligibleForHandoff || source.status !== "IN_LABELING") {
+          setScanError(`La tarima ${normalizedQr} no está habilitada para entrega a etiquetado.`);
+          return;
         }
+
+        const trackingKey = `${source.productId}|${source.lotKey}|${source.expiryKey}`;
+        const line = Array.from(lines.values()).find(
+          (candidate) => (candidate as any).trackingKey === trackingKey,
+        );
+        if (!line) {
+          setScanError("No se encontró línea en el lote para el producto escaneado.");
+          return;
+        }
+
+        const assignment: LabelingAssignment = {
+          assignmentId: `assign-${crypto.randomUUID()}`,
+          batchId: currentBatch.batchId,
+          sourcePalletId: source.palletId,
+          sourceQr: source.qrCode,
+          trackingKey,
+          sourceBoxes: source.sourceBoxes,
+          confirmedBoxes: source.sourceBoxes,
+          status: "active",
+          actor: "current_user",
+          createdAt: new Date().toISOString(),
+          idempotencyKey: crypto.randomUUID(),
+        };
+        setScannedAssignment(assignment);
+        setConfirmedBoxes(source.sourceBoxes);
+        setShowQRScanner(false);
       } catch (error) {
         console.error("Error validando QR de entrega", error);
-        setScanError("No se pudo validar el código QR. Revisá el formato e intentá nuevamente.");
+        setScanError(
+          "No se pudo activar o validar la tarima en el almacén actual. Revisá su estado e intentá nuevamente.",
+        );
       }
     },
-    [lines, availablePallets, currentBatch, setError],
+    [activatePalletForLabeling, currentBatch, lines, scanSourcePallet],
   );
 
   const handleConfirmHandoff = useCallback(async () => {

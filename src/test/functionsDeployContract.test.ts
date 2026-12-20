@@ -41,6 +41,7 @@ describe("Cloud Functions deployment contract", () => {
       "planLabelingBatch",
       "scanSourcePallet",
       "confirmHandoff",
+      "submitLabelingBatchToLabeling",
       "registerReturn",
       "createOutputPallets",
       "reconcileLabelingBatch",
@@ -48,6 +49,7 @@ describe("Cloud Functions deployment contract", () => {
       "cancelLabelingBatch",
       "getLabelingBatchDashboard",
       "getLabelingBatchDetail",
+      "resolveDiscrepancy",
       "transition_pallet_lifecycle",
     ]);
   });

@@ -12,8 +12,14 @@ interface DiscrepancyDialogProps {
   discrepancy: LabelingDiscrepancy | null;
   evidenceRefs: EvidenceRef[];
   onClose: () => void;
-  onApprove: (discrepancyId: string, resolution: string, approvedLoss: number) => void;
-  onReject: (discrepancyId: string, reason: string) => void;
+  onApprove: (
+    discrepancyId: string,
+    resolution: string,
+    approvedLoss: number,
+    evidenceRefs: EvidenceRef[],
+    actor: string,
+  ) => void;
+  onReject: (discrepancyId: string, reason: string, actor: string) => void;
   isLoading?: boolean;
 }
 
@@ -57,12 +63,13 @@ function DiscrepancyDialogInner({
       typeof approvedLoss === "number" ? approvedLoss : parseInt(approvedLoss as string, 10);
     if (isNaN(lossNum) || lossNum < 0) return;
     if (lossNum > discrepancy.boxes) return;
-    onApprove(discrepancy.discrepancyId, resolution, lossNum);
-  }, [discrepancy, approvedLoss, resolution, onApprove]);
+    // evidenceRefs and actor need to come from parent
+    onApprove(discrepancy.discrepancyId, resolution, lossNum, evidenceRefs, "current-user");
+  }, [discrepancy, approvedLoss, resolution, onApprove, evidenceRefs]);
 
   const handleReject = useCallback(() => {
     if (!discrepancy || !rejectReason.trim()) return;
-    onReject(discrepancy.discrepancyId, rejectReason.trim());
+    onReject(discrepancy.discrepancyId, rejectReason.trim(), "current-user");
   }, [discrepancy, rejectReason, onReject]);
 
   if (!discrepancy) return null;

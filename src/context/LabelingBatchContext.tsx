@@ -102,8 +102,10 @@ interface LabelingDiscrepancyInternal {
   reportedAt: string;
   approvedBy: string | null;
   approvedAt: string | null;
+  approvedBoxes: number;
   resolution: string | null;
   status: "pending" | "approved" | "rejected";
+  updatedAt: string;
 }
 
 interface EvidenceRefInternal {
@@ -146,7 +148,19 @@ type LabelingBatchAction =
   | { type: "SET_ERROR"; payload: string | null }
   | { type: "SET_LOADING"; payload: boolean }
   | { type: "RESET_ALL" }
-  | { type: "HYDRATE_BATCH"; payload: any };
+  | { type: "HYDRATE_BATCH"; payload: any }
+  | {
+      type: "RESOLVE_DISCREPANCY";
+      payload: {
+        discrepancyId: string;
+        action: "approve" | "reject";
+        resolution?: string;
+        approvedBoxes?: number;
+        evidenceRefs?: any[];
+        actor?: string;
+        rejectionReason?: string;
+      };
+    };
 
 const defaultInitialState = {
   currentBatch: null,
@@ -377,8 +391,10 @@ function labelingBatchReducer(
           reportedAt: new Date().toISOString(),
           approvedBy: null,
           approvedAt: null,
+          approvedBoxes: 0,
           resolution: null,
           status: "pending",
+          updatedAt: new Date().toISOString(),
         });
       }
 
@@ -545,6 +561,60 @@ function labelingBatchReducer(
       };
     }
 
+    case "RESOLVE_DISCREPANCY": {
+      const { discrepancyId, action: resolveAction, resolution, approvedBoxes } = action.payload;
+      const newDiscrepancies = new Map(state.discrepancies);
+      const discrepancy = newDiscrepancies.get(discrepancyId);
+      if (!discrepancy) {
+        return { ...state, error: "Discrepancy not found" };
+      }
+
+      if (resolveAction === "approve") {
+        newDiscrepancies.set(discrepancyId, {
+          ...discrepancy,
+          status: "approved",
+          approvedBy: action.payload.actor || "unknown",
+          approvedAt: new Date().toISOString(),
+          approvedBoxes: approvedBoxes || 0,
+          resolution: resolution || "",
+          evidenceRefs: action.payload.evidenceRefs || [],
+          updatedAt: new Date().toISOString(),
+        });
+
+        // Update line approvedLossBoxes
+        const newLines = new Map(state.lines);
+        const line = newLines.get(discrepancy.trackingKey);
+        if (line) {
+          line.approvedLossBoxes = (line.approvedLossBoxes || 0) + (approvedBoxes || 0);
+        }
+
+        return {
+          ...state,
+          discrepancies: newDiscrepancies,
+          lines: newLines,
+          version: state.version + 1,
+        };
+      } else {
+        // reject
+        newDiscrepancies.set(discrepancyId, {
+          ...discrepancy,
+          status: "rejected",
+          approvedBy: action.payload.actor || "unknown",
+          approvedAt: new Date().toISOString(),
+          approvedBoxes: 0,
+          resolution: "Rejected: " + (action.payload.rejectionReason || ""),
+          evidenceRefs: [],
+          updatedAt: new Date().toISOString(),
+        });
+
+        return {
+          ...state,
+          discrepancies: newDiscrepancies,
+          version: state.version + 1,
+        };
+      }
+    }
+
     case "SET_EVIDENCE_REF": {
       const newEvidenceRefs = [...state.evidenceRefs, action.payload];
       return { ...state, evidenceRefs: newEvidenceRefs };
@@ -697,6 +767,13 @@ export function LabelingBatchProvider({ children, initialState }: any) {
     dispatch({ type: "CANCEL_BATCH_WITH_REVERSAL", payload: { reason, expectedVersion } });
   }, []);
 
+  const resolveDiscrepancy = useCallback(
+    (discrepancyId: string, action: "approve" | "reject", data: any) => {
+      dispatch({ type: "RESOLVE_DISCREPANCY", payload: { discrepancyId, action, ...data } });
+    },
+    [],
+  );
+
   const setEvidenceRef = useCallback((evidenceRef: any) => {
     dispatch({ type: "SET_EVIDENCE_REF", payload: evidenceRef });
   }, []);
@@ -739,6 +816,7 @@ export function LabelingBatchProvider({ children, initialState }: any) {
       reconcileBatch,
       closeBatch,
       cancelBatchWithReversal,
+      resolveDiscrepancy,
       setEvidenceRef,
       setError,
       setLoading,
@@ -759,6 +837,7 @@ export function LabelingBatchProvider({ children, initialState }: any) {
       reconcileBatch,
       closeBatch,
       cancelBatchWithReversal,
+      resolveDiscrepancy,
       setEvidenceRef,
       setError,
       setLoading,
