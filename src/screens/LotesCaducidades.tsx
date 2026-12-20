@@ -125,7 +125,9 @@ export default function LotesCaducidades() {
 
   const [selectedWarehouse, setSelectedWarehouse] = useState<string>(getUrlWarehouse());
   const [search, setSearch] = useState<string>(getUrlSearch());
-  const [filterStatus, setFilterStatus] = useState<"all" | "ok" | "proximo" | "vencido">(getUrlFilterStatus());
+  const [filterStatus, setFilterStatus] = useState<"all" | "ok" | "proximo" | "vencido">(
+    getUrlFilterStatus(),
+  );
   const [filterMonth, setFilterMonth] = useState<MesKey>(getUrlFilterMonth() as MesKey);
 
   const scopedSelection =

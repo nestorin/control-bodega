@@ -1,12 +1,16 @@
-import { useMemo, useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
+import { PalletCapture } from "@/components/labeling/PalletCapture";
 import { createFirestoreServices } from "@/services/firestore";
 import { db } from "@/lib/firebase";
 import { useAuthorization } from "@/hooks/useAuthorization";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
 import { useQrScanner } from "@/hooks/useQrScanner";
+import { useWarehouseScope } from "@/hooks/useWarehouseScope";
 import type { ReceptionData } from "@/types";
+import type { CapturedPallet } from "@/types/labeling";
 
 const ORG_ID = "org_exepa_001";
+type ScanMode = "history" | "batch-labelling" | "transfer";
 type ScanOutcome = {
   kind: "error" | "notice" | "validated" | "success";
   message: string;
@@ -75,13 +79,29 @@ function validationErrorMessage(error: unknown): string {
   return "No se pudo validar el QR con la recepción. Revisá la conexión e intentá nuevamente; no se realizó ningún cambio.";
 }
 
+function toDateOnly(value: unknown): string | null {
+  if (!value) return null;
+  if (typeof value === "string") return value.split("T")[0] || null;
+  if (value instanceof Date) return value.toISOString().split("T")[0];
+  if (typeof value === "object" && "toDate" in value) {
+    return (value as { toDate: () => Date }).toDate().toISOString().split("T")[0];
+  }
+  return null;
+}
+
 export default function EscanearQR() {
   const { canQuery, warehouseIds } = useAuthorization();
   const services = useMemo(() => (db ? createFirestoreServices(db, ORG_ID) : null), []);
   const { navigate, setCurrentReception, setScannedQrCode } = useReceptionFlow();
-  const { qrReaderRef, isScanning, scanError, startScanning, stopScanning, setScanError } = useQrScanner();
+  const { primaryWarehouseId } = useWarehouseScope();
+  const { qrReaderRef, isScanning, scanError, startScanning, stopScanning, setScanError } =
+    useQrScanner();
   const [manualId, setManualId] = useState("");
-  const [readOnly, setReadOnly] = useState(false);
+  const [scanMode, setScanMode] = useState<ScanMode>("history");
+  const [capturedPallets, setCapturedPallets] = useState<CapturedPallet[]>([]);
+  const [labelingCompanyName, setLabelingCompanyName] = useState("");
+  const [receiverName, setReceiverName] = useState("");
+  const [deliveredByName, setDeliveredByName] = useState("");
   const [outcome, setOutcome] = useState<ScanOutcome | null>(null);
   const [pendingTransition, setPendingTransition] = useState<PendingPalletTransition | null>(null);
   const [working, setWorking] = useState(false);
@@ -95,11 +115,6 @@ export default function EscanearQR() {
   async function classify(qrValue: string) {
     const qr = qrValue.trim();
     if (!qr || lock.current) return;
-    if (readOnly) {
-      stopScanning();
-      showDetail(qr);
-      return;
-    }
     lock.current = true;
     setWorking(true);
     setOutcome(null);
@@ -380,6 +395,101 @@ export default function EscanearQR() {
     void startScanning((code) => void classify(code));
   }
 
+  const validateDraftPallet = useCallback(
+    async (qrValue: string): Promise<CapturedPallet | null> => {
+      const qr = qrValue.trim();
+      if (!qr || !canQuery || warehouseIds.length === 0 || !services) return null;
+
+      try {
+        const matches = await services.pallets.getByQRMatches(qr, warehouseIds);
+        if (matches.length !== 1) return null;
+
+        const pallet = matches[0];
+        if (!warehouseIds.includes(pallet.warehouseId)) return null;
+
+        const product =
+          pallet.productId && services.products?.getById
+            ? await services.products.getById(pallet.productId).catch(() => null)
+            : null;
+        return {
+          qr: pallet.qrIdentifier,
+          palletId: pallet.id,
+          productId: pallet.productId,
+          productName: (pallet as any).productName || pallet.productId,
+          sku: (pallet as any).sku || product?.sku,
+          lot: pallet.lot || "",
+          expiryDate: toDateOnly(pallet.expiryDate),
+          boxes: Number(pallet.quantity) || 0,
+          warehouseId: pallet.warehouseId,
+          status: "VALID",
+          isDuplicate: false,
+        };
+      } catch {
+        return null;
+      }
+    },
+    [canQuery, services, warehouseIds],
+  );
+
+  function buildDraftLines() {
+    const grouped = new Map<string, CapturedPallet[]>();
+    for (const pallet of capturedPallets) {
+      const key = `${pallet.productId}|${pallet.lot}|${pallet.expiryDate || ""}`;
+      grouped.set(key, [...(grouped.get(key) || []), pallet]);
+    }
+    return [...grouped.entries()].map(([trackingKey, pallets]) => {
+      const first = pallets[0];
+      if (!first.sku || !first.expiryDate) {
+        throw new Error(`Falta SKU o caducidad para ${first.productName}`);
+      }
+      return {
+        trackingKey,
+        productId: first.productId,
+        productSnapshot: { id: first.productId, sku: first.sku, name: first.productName },
+        lotKey: first.lot,
+        lotSnapshot: first.lot,
+        expiryKey: first.expiryDate,
+        expiryDate: first.expiryDate,
+        estimatedBoxes: pallets.reduce((sum, pallet) => sum + pallet.boxes, 0),
+        estimatedPallets: pallets.length,
+      };
+    });
+  }
+
+  async function saveLabelingDraft() {
+    if (!primaryWarehouseId || capturedPallets.length === 0) {
+      setOutcome({
+        kind: "error",
+        qr: "",
+        message: "Seleccioná un almacén activo y capturá al menos una tarima.",
+      });
+      return;
+    }
+    if (!labelingCompanyName.trim() || !receiverName.trim() || !deliveredByName.trim()) {
+      setOutcome({
+        kind: "error",
+        qr: "",
+        message: "Completá empresa etiquetadora, responsable que recibe y responsable que entrega.",
+      });
+      return;
+    }
+    try {
+      buildDraftLines();
+      setOutcome({
+        kind: "success",
+        qr: "",
+        message:
+          "Borrador conservado localmente. No se modificó el inventario ni el estado de las tarimas.",
+      });
+    } catch (error) {
+      setOutcome({
+        kind: "error",
+        qr: "",
+        message: error instanceof Error ? error.message : "No se pudo validar el borrador.",
+      });
+    }
+  }
+
   return (
     <main className="mx-auto flex w-full max-w-lg flex-col gap-5 p-6" aria-busy={working}>
       <header>
@@ -388,155 +498,238 @@ export default function EscanearQR() {
           Escaneá una tarima para consultar su estado y abrir solo acciones habilitadas.
         </p>
       </header>
-      <label className="flex items-center gap-3 rounded-lg border border-[#dce4e7] p-3 text-sm font-semibold text-[#172126]">
-        <input
-          type="checkbox"
-          checked={readOnly}
-          onChange={(event) => setReadOnly(event.target.checked)}
-        />
-        Solo lectura: consultar detalle e historial
-      </label>
-      <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-[#172126]">
-        <video
-          ref={qrReaderRef}
-          className="size-full object-cover"
-          muted
-          playsInline
-          autoPlay
-          onError={(e) => {
-            // Handle video element "Unable to play media" error
-            console.error("[QR Scanner] Video element error:", e);
+      <label className="flex flex-col gap-1 rounded-lg border border-[#dce4e7] p-3 text-sm font-semibold text-[#172126]">
+        Modo de escaneo
+        <select
+          aria-label="Modo de escaneo"
+          value={scanMode}
+          onChange={(event) => {
             stopScanning();
-            if (!scanError) {
-              setScanError(
-                "No se pudo iniciar la cámara. Verifica que el dispositivo tenga cámara disponible y no esté bloqueada por otra aplicación.",
-              );
-            }
+            setOutcome(null);
+            setPendingTransition(null);
+            setScanMode(event.target.value as ScanMode);
           }}
-        />
-        {scanError && (
-          <p
-            role="alert"
-            className="absolute inset-0 grid place-items-center p-6 text-center text-white"
-          >
-            {scanError}
-          </p>
-        )}
-      </div>
-      <button
-        type="button"
-        disabled={isScanning || working}
-        onClick={startCamera}
-        className="rounded-xl bg-[#16343f] px-5 py-3 font-bold text-white disabled:opacity-60"
-      >
-        {isScanning ? "Cámara activa" : "Iniciar cámara"}
-      </button>
-      <form onSubmit={handleManualSubmit} className="flex gap-2">
-        <input
-          aria-label="Código QR"
-          value={manualId}
-          onChange={(event) => setManualId(event.target.value)}
-          placeholder="TQR-24891-003"
-          className="min-w-0 flex-1 rounded-lg border border-[#dce4e7] px-3"
-        />
-        <button
-          type="submit"
-          disabled={working || !manualId.trim()}
-          className="rounded-lg bg-[#f2b84b] px-4 font-bold text-[#16343f] disabled:opacity-60"
+          className="rounded-lg border border-[#dce4e7] bg-white px-3 py-2 text-sm font-medium"
         >
-          Buscar
-        </button>
-      </form>
-      {working && (
-        <p role="status" className="text-sm text-[#3276a8]">
-          Verificando tarima y QR con la recepción…
-        </p>
-      )}
-      {outcome && (
-        <section className="rounded-xl border border-[#dce4e7] bg-white p-4" aria-live="polite">
-          <p
-            role={outcome.kind === "error" ? "alert" : "status"}
-            className="text-sm text-[#172126]"
-          >
-            {outcome.message}
-          </p>
-          {outcome.kind === "validated" && (
-            <p className="mt-3 text-sm font-semibold text-[#3276a8]">
-              Validación de solo lectura en curso…
-            </p>
-          )}
-          {outcome.kind === "notice" && ["RECEIVED", "STORED"].includes(outcome.pallet?.status) && (
-            <div className="mt-3 flex flex-col gap-2">
-              <button
-                type="button"
-                disabled={working}
-                onClick={() => outcome.pallet && requestTransition(outcome.pallet, "IN_LABELING")}
-                className="rounded-lg bg-[#16343f] px-4 py-2 font-bold text-white"
+          <option value="history">Consultar historial</option>
+          <option value="batch-labelling">Crear lote para etiquetado</option>
+          <option value="transfer">Transferir mercancía entre almacenes</option>
+        </select>
+      </label>
+      {scanMode === "history" && (
+        <>
+          <div className="relative aspect-square w-full overflow-hidden rounded-2xl bg-[#172126]">
+            <video
+              ref={qrReaderRef}
+              className="size-full object-cover"
+              muted
+              playsInline
+              autoPlay
+              onError={(e) => {
+                // Handle video element "Unable to play media" error
+                console.error("[QR Scanner] Video element error:", e);
+                stopScanning();
+                if (!scanError) {
+                  setScanError(
+                    "No se pudo iniciar la cámara. Verifica que el dispositivo tenga cámara disponible y no esté bloqueada por otra aplicación.",
+                  );
+                }
+              }}
+            />
+            {scanError && (
+              <p
+                role="alert"
+                className="absolute inset-0 grid place-items-center p-6 text-center text-white"
               >
-                Iniciar etiquetado
-              </button>
-              <button
-                type="button"
-                disabled={working}
-                onClick={() => outcome.pallet && requestTransition(outcome.pallet, "DAMAGED")}
-                className="rounded-lg border border-[#dce4e7] px-4 py-2 font-bold"
-              >
-                Marcar como dañada
-              </button>
-            </div>
-          )}
-          <div className="mt-3 flex gap-2">
-            <button
-              type="button"
-              onClick={() => showDetail(outcome.qr)}
-              className="flex-1 rounded-lg border border-[#dce4e7] px-3 py-2 text-sm font-semibold"
-            >
-              Ver detalle / historial
-            </button>
-            {outcome.kind !== "validated" && (
-              <button
-                type="button"
-                onClick={() => setOutcome(null)}
-                className="rounded-lg border border-[#dce4e7] px-3 py-2 text-sm font-semibold"
-              >
-                Cerrar aviso
-              </button>
+                {scanError}
+              </p>
             )}
           </div>
+          <button
+            type="button"
+            disabled={isScanning || working}
+            onClick={startCamera}
+            className="rounded-xl bg-[#16343f] px-5 py-3 font-bold text-white disabled:opacity-60"
+          >
+            {isScanning ? "Cámara activa" : "Iniciar cámara"}
+          </button>
+          <form onSubmit={handleManualSubmit} className="flex gap-2">
+            <input
+              aria-label="Código QR"
+              value={manualId}
+              onChange={(event) => setManualId(event.target.value)}
+              placeholder="TQR-24891-003"
+              className="min-w-0 flex-1 rounded-lg border border-[#dce4e7] px-3"
+            />
+            <button
+              type="submit"
+              disabled={working || !manualId.trim()}
+              className="rounded-lg bg-[#f2b84b] px-4 font-bold text-[#16343f] disabled:opacity-60"
+            >
+              Buscar
+            </button>
+          </form>
+          {working && (
+            <p role="status" className="text-sm text-[#3276a8]">
+              Verificando tarima y QR con la recepción…
+            </p>
+          )}
+          {outcome && (
+            <section className="rounded-xl border border-[#dce4e7] bg-white p-4" aria-live="polite">
+              <p
+                role={outcome.kind === "error" ? "alert" : "status"}
+                className="text-sm text-[#172126]"
+              >
+                {outcome.message}
+              </p>
+              {outcome.kind === "validated" && (
+                <p className="mt-3 text-sm font-semibold text-[#3276a8]">
+                  Validación de solo lectura en curso…
+                </p>
+              )}
+              {outcome.kind === "notice" &&
+                ["RECEIVED", "STORED"].includes(outcome.pallet?.status) && (
+                  <div className="mt-3 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      disabled={working}
+                      onClick={() =>
+                        outcome.pallet && requestTransition(outcome.pallet, "IN_LABELING")
+                      }
+                      className="rounded-lg bg-[#16343f] px-4 py-2 font-bold text-white"
+                    >
+                      Iniciar etiquetado
+                    </button>
+                    <button
+                      type="button"
+                      disabled={working}
+                      onClick={() => outcome.pallet && requestTransition(outcome.pallet, "DAMAGED")}
+                      className="rounded-lg border border-[#dce4e7] px-4 py-2 font-bold"
+                    >
+                      Marcar como dañada
+                    </button>
+                  </div>
+                )}
+              <div className="mt-3 flex gap-2">
+                <button
+                  type="button"
+                  onClick={() => showDetail(outcome.qr)}
+                  className="flex-1 rounded-lg border border-[#dce4e7] px-3 py-2 text-sm font-semibold"
+                >
+                  Ver detalle / historial
+                </button>
+                {outcome.kind !== "validated" && (
+                  <button
+                    type="button"
+                    onClick={() => setOutcome(null)}
+                    className="rounded-lg border border-[#dce4e7] px-3 py-2 text-sm font-semibold"
+                  >
+                    Cerrar aviso
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
+          {pendingTransition && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="pallet-transition-title"
+              className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
+            >
+              <section className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl">
+                <h2 id="pallet-transition-title" className="text-lg font-bold text-[#172126]">
+                  Confirmar cambio de estado
+                </h2>
+                <p className="mt-2 text-sm text-[#40545c]">{pendingTransitionMessage}</p>
+                <div className="mt-5 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={working}
+                    onClick={cancelPendingTransition}
+                    className="rounded-lg border border-[#dce4e7] px-4 py-2 font-semibold"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={working}
+                    onClick={confirmPendingTransition}
+                    className="rounded-lg bg-[#16343f] px-4 py-2 font-bold text-white disabled:opacity-60"
+                  >
+                    {working ? "Guardando…" : "OK"}
+                  </button>
+                </div>
+              </section>
+            </div>
+          )}
+        </>
+      )}
+      {scanMode === "batch-labelling" && (
+        <section className="rounded-xl border border-[#dce4e7] bg-white p-4">
+          <h2 className="text-lg font-bold text-[#172126]">Crear lote para etiquetado</h2>
+          <p className="mt-1 text-sm text-[#607078]">
+            La captura se conserva solo en este borrador. No cambia inventario ni estado de las
+            tarimas.
+          </p>
+          <div className="mt-4 grid gap-3">
+            <input
+              aria-label="Empresa etiquetadora"
+              value={labelingCompanyName}
+              onChange={(event) => setLabelingCompanyName(event.target.value)}
+              placeholder="Empresa etiquetadora"
+              className="rounded-lg border border-[#dce4e7] px-3 py-2"
+            />
+            <input
+              aria-label="Responsable que recibe"
+              value={receiverName}
+              onChange={(event) => setReceiverName(event.target.value)}
+              placeholder="Responsable que recibe"
+              className="rounded-lg border border-[#dce4e7] px-3 py-2"
+            />
+            <input
+              aria-label="Responsable que entrega"
+              value={deliveredByName}
+              onChange={(event) => setDeliveredByName(event.target.value)}
+              placeholder="Responsable que entrega"
+              className="rounded-lg border border-[#dce4e7] px-3 py-2"
+            />
+          </div>
+          <div className="mt-4">
+            <PalletCapture onChange={setCapturedPallets} onScanSuccess={validateDraftPallet} />
+          </div>
+          {capturedPallets.length > 0 && (
+            <p className="mt-3 text-sm text-[#40545c]">
+              {capturedPallets.length} tarima(s) en el borrador local.
+            </p>
+          )}
+          <div className="mt-4 grid gap-2">
+            <button
+              type="button"
+              onClick={saveLabelingDraft}
+              className="rounded-lg bg-[#16343f] px-4 py-3 font-bold text-white"
+            >
+              Guardar borrador
+            </button>
+          </div>
+          {outcome && (
+            <p
+              role={outcome.kind === "error" ? "alert" : "status"}
+              className="mt-3 text-sm text-[#172126]"
+            >
+              {outcome.message}
+            </p>
+          )}
         </section>
       )}
-      {pendingTransition && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="pallet-transition-title"
-          className="fixed inset-0 z-50 grid place-items-center bg-black/50 p-4"
-        >
-          <section className="w-full max-w-sm rounded-xl bg-white p-5 shadow-xl">
-            <h2 id="pallet-transition-title" className="text-lg font-bold text-[#172126]">
-              Confirmar cambio de estado
-            </h2>
-            <p className="mt-2 text-sm text-[#40545c]">{pendingTransitionMessage}</p>
-            <div className="mt-5 flex justify-end gap-2">
-              <button
-                type="button"
-                disabled={working}
-                onClick={cancelPendingTransition}
-                className="rounded-lg border border-[#dce4e7] px-4 py-2 font-semibold"
-              >
-                Cancelar
-              </button>
-              <button
-                type="button"
-                disabled={working}
-                onClick={confirmPendingTransition}
-                className="rounded-lg bg-[#16343f] px-4 py-2 font-bold text-white disabled:opacity-60"
-              >
-                {working ? "Guardando…" : "OK"}
-              </button>
-            </div>
-          </section>
-        </div>
+      {scanMode === "transfer" && (
+        <section className="rounded-xl border border-[#dce4e7] bg-white p-4" role="status">
+          <h2 className="text-lg font-bold text-[#172126]">Transferir mercancía entre almacenes</h2>
+          <p className="mt-1 text-sm text-[#607078]">
+            Transferir mercancía entre almacenes estará disponible próximamente. Esta opción no
+            realiza cambios en esta entrega.
+          </p>
+        </section>
       )}
       <button
         type="button"

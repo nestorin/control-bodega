@@ -361,7 +361,15 @@ describe("Embarques shipment preparation", () => {
   it("shows zero total for zero quantity, not negative", () => {
     // Create product with quantity=0 but still having a name for validation
     let current = embarque({
-      productos: [{ ...state(), nombre: "producto-test", productId: "prod-1", cantidad: 0, precioUnitario: 100 }],
+      productos: [
+        {
+          ...state(),
+          nombre: "producto-test",
+          productId: "prod-1",
+          cantidad: 0,
+          precioUnitario: 100,
+        },
+      ],
     });
     const onChange = vi.fn();
     const onNext = vi.fn();
@@ -380,7 +388,7 @@ describe("Embarques shipment preparation", () => {
     // The total should show $0.00
     const totalLabel = screen.getByText("Precio total");
     expect(totalLabel).toBeInTheDocument();
-    const totalContainer = totalLabel.closest('div');
+    const totalContainer = totalLabel.closest("div");
     expect(totalContainer).toBeInTheDocument();
 
     // The total should show 0.00, not negative

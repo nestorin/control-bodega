@@ -17,6 +17,7 @@ export function useLabelingCatalog() {
     catalogosError,
     loadCatalogs,
     refreshCatalogs,
+    activatePalletForLabeling,
   } = useLabelingCatalogContext();
 
   return {
@@ -24,8 +25,9 @@ export function useLabelingCatalog() {
     availablePallets: availablePallets as LabelingAvailablePallet[],
     catalogosLoading,
     catalogosError,
-    loadCatalogs: useCallback((warehouseId: string) => loadCatalogs(warehouseId), [loadCatalogs]),
+    loadCatalogs: useCallback((warehouseId?: string) => loadCatalogs(warehouseId), [loadCatalogs]),
     refreshCatalogs,
+    activatePalletForLabeling,
   };
 }
 

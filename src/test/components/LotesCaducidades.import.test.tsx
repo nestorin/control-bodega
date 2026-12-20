@@ -178,15 +178,15 @@ describe("LotesCaducidades filter persistence", () => {
   beforeEach(() => {
     harness.getByWarehouse.mockReset();
     harness.getByWarehouse.mockResolvedValue([
-      { 
-        id: "lot-1", 
-        productName: "Producto A", 
+      {
+        id: "lot-1",
+        productName: "Producto A",
         productId: "prod-1",
-        lot: "L-001", 
-        expiryDate: { toDate: () => new Date("2027-05-15") }, 
-        cajas: 100, 
-        monthKey: "May-27", 
-        status: "ok" 
+        lot: "L-001",
+        expiryDate: { toDate: () => new Date("2027-05-15") },
+        cajas: 100,
+        monthKey: "May-27",
+        status: "ok",
       },
     ]);
     harness.warehouseIds = ["wh_tehuacan_1"];

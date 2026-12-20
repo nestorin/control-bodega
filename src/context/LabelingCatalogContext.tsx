@@ -73,8 +73,9 @@ function labelingCatalogReducer(
 // ============================================
 
 interface LabelingCatalogContextValue extends LabelingCatalogState {
-  loadCatalogs: (warehouseId: string) => Promise<void>;
+  loadCatalogs: (warehouseId?: string) => Promise<void>;
   refreshCatalogs: () => Promise<void>;
+  activatePalletForLabeling: (qrIdentifier: string) => Promise<any>;
 }
 
 const LabelingCatalogContext = createContext<LabelingCatalogContextValue | null>(null);
@@ -82,11 +83,17 @@ const LabelingCatalogContext = createContext<LabelingCatalogContextValue | null>
 interface LabelingCatalogProviderProps {
   children: ReactNode;
   canQuery: boolean;
+  warehouseId?: string | null;
 }
 
-export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogProviderProps) {
+export function LabelingCatalogProvider({
+  children,
+  canQuery,
+  warehouseId,
+}: LabelingCatalogProviderProps) {
   const [state, dispatch] = useReducer(labelingCatalogReducer, initialState);
   const loadingRequestRef = useRef<Promise<void> | null>(null);
+  const activeWarehouseId = warehouseId?.trim() || "piloto-1";
 
   // Helper: timeout wrapper for promises
   function withTimeout<T>(promise: Promise<T>, ms: number, timeoutError: string): Promise<T> {
@@ -129,7 +136,7 @@ export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogP
         return;
       }
 
-      const targetWarehouseId = warehouseId ?? "piloto-1";
+      const targetWarehouseId = warehouseId?.trim() || activeWarehouseId;
 
       const request = (async () => {
         dispatch({ type: "SET_LOADING", payload: true });
@@ -244,15 +251,49 @@ export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogP
         loadingRequestRef.current = null;
       }
     },
-    [canQuery],
+    [activeWarehouseId, canQuery],
   );
 
   const refreshCatalogs = useCallback(async () => {
-    await loadCatalogs("");
+    await loadCatalogs();
   }, [loadCatalogs]);
 
+  const activatePalletForLabeling = useCallback(
+    async (rawQrIdentifier: string) => {
+      const qrIdentifier = rawQrIdentifier.trim();
+      if (!qrIdentifier) throw new Error("Pallet QR is required");
+      if (!canQuery || !db) throw new Error("Pallet catalog is not available");
+
+      const services = createFirestoreServices(db, ORGANIZATION_ID);
+      const matches = await services.pallets.getByQRMatches(qrIdentifier, [activeWarehouseId]);
+      if (matches.length !== 1) {
+        throw new Error(
+          matches.length === 0
+            ? "Pallet not found in the active warehouse"
+            : "Pallet QR is ambiguous in the active warehouse",
+        );
+      }
+
+      const pallet = matches[0];
+      if (pallet.status === "RECEIVED" || pallet.status === "STORED") {
+        await services.pallets.transitionLifecycle(
+          qrIdentifier,
+          activeWarehouseId,
+          pallet.status,
+          "IN_LABELING",
+        );
+      } else if (pallet.status !== "IN_LABELING") {
+        throw new Error(`Pallet status ${pallet.status} is not eligible for labeling`);
+      }
+
+      await loadCatalogs(activeWarehouseId);
+      return { ...pallet, status: "IN_LABELING" };
+    },
+    [activeWarehouseId, canQuery, loadCatalogs],
+  );
+
   useEffect(() => {
-    loadCatalogs("");
+    loadCatalogs();
   }, [loadCatalogs]);
 
   const value = useMemo<LabelingCatalogContextValue>(
@@ -260,8 +301,9 @@ export function LabelingCatalogProvider({ children, canQuery }: LabelingCatalogP
       ...state,
       loadCatalogs,
       refreshCatalogs,
+      activatePalletForLabeling,
     }),
-    [state, loadCatalogs, refreshCatalogs],
+    [state, loadCatalogs, refreshCatalogs, activatePalletForLabeling],
   );
 
   return (

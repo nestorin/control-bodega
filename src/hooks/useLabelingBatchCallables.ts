@@ -46,7 +46,7 @@ interface CallableResult<T> {
 
 // Idempotency key generator
 function generateIdempotencyKey(): string {
-  return `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
+  return globalThis.crypto.randomUUID();
 }
 
 // ============================================
@@ -257,6 +257,49 @@ export function useConfirmHandoff() {
       return result.data;
     },
     [],
+  );
+}
+
+// ============================================
+// 5b. submitLabelingBatchToLabeling
+// ============================================
+export interface SubmitLabelingBatchPayload {
+  batchId: string;
+  warehouseId: string;
+  expectedVersion: number;
+  operationId?: string;
+  pallets: Array<{
+    palletId: string;
+    sourceQr: string;
+    confirmedBoxes: number;
+  }>;
+}
+
+export interface SubmitLabelingBatchResult {
+  batchId: string;
+  assignmentIds: string[];
+  version: number;
+  status: string;
+  idempotent: boolean;
+}
+
+export function useSubmitLabelingBatchToLabeling() {
+  const callable = useMemo(
+    () =>
+      httpsCallable<SubmitLabelingBatchPayload, SubmitLabelingBatchResult>(
+        getFunctionsForCallable(),
+        "submitLabelingBatchToLabeling",
+      ),
+    [],
+  );
+
+  return useCallback(
+    async (payload: SubmitLabelingBatchPayload): Promise<SubmitLabelingBatchResult> => {
+      const operationId = payload.operationId || generateIdempotencyKey();
+      const result = await callable({ ...payload, operationId });
+      return result.data;
+    },
+    [callable],
   );
 }
 

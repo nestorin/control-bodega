@@ -62,8 +62,8 @@ def transition_pallet_lifecycle(req: https_fn.CallableRequest):
 
     matches_query = (
         db.collection_group("pallets")
-        .where("qrIdentifier", "==", qr_identifier)
-        .where("warehouseId", "==", warehouse_id)
+        .where(filter=firestore.FieldFilter("qrIdentifier", "==", qr_identifier))
+        .where(filter=firestore.FieldFilter("warehouseId", "==", warehouse_id))
         .limit(2)
     )
 

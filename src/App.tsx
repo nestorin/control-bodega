@@ -188,9 +188,8 @@ function LabelingRoute({ children }: { children: ReactNode }) {
   const { canQuery, profile } = useAuthorization();
   const { warehouseId: workingWarehouseId } = useWorkingWarehouseSelection();
   const { primaryWarehouseId } = useWarehouseScope();
-  const isLabelingEnabled = isLabelingUiEnabledForWarehouse(
-    workingWarehouseId ?? profile?.warehouseId ?? primaryWarehouseId,
-  );
+  const labelingWarehouseId = workingWarehouseId ?? profile?.warehouseId ?? primaryWarehouseId;
+  const isLabelingEnabled = isLabelingUiEnabledForWarehouse(labelingWarehouseId);
 
   return (
     <ProtectedRoute>
@@ -198,7 +197,9 @@ function LabelingRoute({ children }: { children: ReactNode }) {
         <LabelingUnavailable />
       ) : (
         <LabelingBatchProvider>
-          <LabelingCatalogProvider canQuery={canQuery}>{children}</LabelingCatalogProvider>
+          <LabelingCatalogProvider canQuery={canQuery} warehouseId={labelingWarehouseId}>
+            {children}
+          </LabelingCatalogProvider>
         </LabelingBatchProvider>
       )}
     </ProtectedRoute>
@@ -1544,7 +1545,10 @@ function AppLayout() {
           )}
           {screen === "etiquetado" && isLabelingEnabled && (
             <LabelingBatchProvider>
-              <LabelingCatalogProvider canQuery={canQuery}>
+              <LabelingCatalogProvider
+                canQuery={canQuery}
+                warehouseId={workingWarehouseId ?? profile?.warehouseId ?? primaryWarehouseId}
+              >
                 <EtiquetadoDashboard />
               </LabelingCatalogProvider>
             </LabelingBatchProvider>

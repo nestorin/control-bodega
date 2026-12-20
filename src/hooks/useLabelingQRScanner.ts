@@ -123,7 +123,7 @@ export function useLabelingQRScanner(): UseLabelingQRScannerReturn {
   }, [stopScanning]);
 
   return {
-    qrReaderRef: { current: null } as React.RefObject<HTMLVideoElement | null>,
+    qrReaderRef: undefined as unknown as React.RefObject<HTMLVideoElement | null>,
     isScanning,
     scanError,
     lastResult,

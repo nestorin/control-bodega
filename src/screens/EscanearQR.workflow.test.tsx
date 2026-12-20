@@ -18,7 +18,14 @@ const mocks = vi.hoisted(() => ({
   warehouseIds: ["warehouse-1"] as string[],
 }));
 
-vi.mock("@/lib/firebase", () => ({ db: {} }));
+vi.mock("@/lib/firebase", () => ({ db: {}, app: {} }));
+vi.mock("@/hooks/useWarehouseScope", () => ({
+  useWarehouseScope: () => ({ primaryWarehouseId: "warehouse-1" }),
+}));
+vi.mock("@/hooks/useLabelingBatchCallables", () => ({
+  useCreateBatch: () => vi.fn(),
+  useSubmitLabelingBatchToLabeling: () => vi.fn(),
+}));
 vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({ canQuery: mocks.canQuery, warehouseIds: mocks.warehouseIds }),
 }));
@@ -38,6 +45,9 @@ vi.mock("@/hooks/useQrScanner", () => ({
     startScanning: mocks.startScanning,
     stopScanning: mocks.stopScanning,
   }),
+}));
+vi.mock("@/components/labeling/PalletCapture", () => ({
+  PalletCapture: () => <div data-testid="pallet-capture">Captura de tarimas</div>,
 }));
 vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
@@ -268,14 +278,10 @@ describe("EscanearQR workflow routing", () => {
     expect(mocks.validatePalletScan).not.toHaveBeenCalled();
   });
 
-  it("read-only mode only opens detail and never enters workflow actions", async () => {
+  it("starts in history mode with the existing QR controls available", () => {
     render(<EscanearQR />);
-    fireEvent.click(screen.getByRole("checkbox", { name: /Solo lectura/i }));
-    scan();
-    await waitFor(() => expect(mocks.setScannedQrCode).toHaveBeenCalledWith("TQR-OC-1-001"));
-    expect(mocks.navigate).toHaveBeenCalledWith("tarima-detalle", "qr");
-    expect(mocks.getByQRMatches).not.toHaveBeenCalled();
-    expect(mocks.setCurrentReception).not.toHaveBeenCalled();
+    expect(screen.getByRole("combobox", { name: "Modo de escaneo" })).toHaveValue("history");
+    expect(screen.getByPlaceholderText("TQR-24891-003")).toBeInTheDocument();
   });
 
   it("offers trusted lifecycle transitions for received pallets", async () => {
@@ -431,5 +437,28 @@ describe("EscanearQR workflow routing", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/ya está asociada a un embarque/);
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(mocks.validatePalletScan).not.toHaveBeenCalled();
+  });
+});
+
+describe("EscanearQR scan modes", () => {
+  it("defaults to history and isolates batch and transfer modes from the history workflow", () => {
+    render(<EscanearQR />);
+
+    const mode = screen.getByRole("combobox", { name: "Modo de escaneo" });
+    expect(mode).toHaveValue("history");
+    expect(screen.getByPlaceholderText("TQR-24891-003")).toBeInTheDocument();
+
+    fireEvent.change(mode, { target: { value: "batch-labelling" } });
+    expect(screen.queryByPlaceholderText("TQR-24891-003")).not.toBeInTheDocument();
+    expect(screen.getByTestId("pallet-capture")).toBeInTheDocument();
+    expect(mocks.getByQRMatches).not.toHaveBeenCalled();
+    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
+
+    fireEvent.change(mode, { target: { value: "transfer" } });
+    expect(
+      screen.getByText(/Transferir mercancía entre almacenes estará disponible próximamente/i),
+    ).toBeInTheDocument();
+    expect(mocks.getByQRMatches).not.toHaveBeenCalled();
+    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
   });
 });
