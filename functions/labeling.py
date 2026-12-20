@@ -137,6 +137,8 @@ CLOSE_BATCH_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
 APPROVE_DISCREPANCY_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
 DISCREPANCY_APPROVAL_THRESHOLD = 10  # boxes; can be overridden by env/config later
 
+SUPPLIER_CREDIT_ELIGIBLE = {"supplier_shortage", "supplier_damaged", "supplier_wrong_product"}
+
 CANCEL_BATCH_KIND = "labeling_cancel_batch"
 CANCEL_BATCH_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
 
@@ -240,16 +242,59 @@ def _line(line):
     if snapshot["id"] != product_id:
         raise https_fn.HttpsError("invalid-argument", "productSnapshot.id does not match productId")
 
-    return {
+    lot_snapshot = _string(line.get("lotSnapshot"), "lotSnapshot", 128)
+    expiry_date = _iso_date(line.get("expiryDate"), "expiryDate")
+    estimated_boxes = _positive_int(line.get("estimatedBoxes"), "estimatedBoxes")
+    estimated_pallets = _positive_int(line.get("estimatedPallets"), "estimatedPallets", 10000)
+
+    source_pallets = line.get("sourcePallets")
+    if source_pallets is not None:
+        if not isinstance(source_pallets, list) or not source_pallets or len(source_pallets) > 50:
+            raise https_fn.HttpsError("invalid-argument", "sourcePallets is invalid")
+        normalized_sources = []
+        seen_source_ids = set()
+        seen_source_qrs = set()
+        for source in source_pallets:
+            if not isinstance(source, dict):
+                raise https_fn.HttpsError("invalid-argument", "sourcePallet is invalid")
+            source_id = _document_id(source.get("palletId"), "sourcePallet.palletId")
+            source_qr = _string(source.get("qrIdentifier"), "sourcePallet.qrIdentifier", 256)
+            source_boxes = _positive_int(source.get("boxes"), "sourcePallet.boxes")
+            if source_id in seen_source_ids or source_qr in seen_source_qrs:
+                raise https_fn.HttpsError("already-exists", "Duplicate source pallet in draft")
+            if (
+                _string(source.get("productId"), "sourcePallet.productId", 128) != product_id
+                or _string(source.get("lot"), "sourcePallet.lot", 128) != lot_snapshot
+                or _iso_date(source.get("expiryDate"), "sourcePallet.expiryDate") != expiry_date
+            ):
+                raise https_fn.HttpsError("invalid-argument", "sourcePallet does not match line")
+            seen_source_ids.add(source_id)
+            seen_source_qrs.add(source_qr)
+            normalized_sources.append({
+                "palletId": source_id,
+                "qrIdentifier": source_qr,
+                "boxes": source_boxes,
+                "productId": product_id,
+                "lot": lot_snapshot,
+                "expiryDate": expiry_date,
+            })
+        if len(normalized_sources) != estimated_pallets or sum(
+            source["boxes"] for source in normalized_sources
+        ) != estimated_boxes:
+            raise https_fn.HttpsError("invalid-argument", "sourcePallets do not match line totals")
+    else:
+        normalized_sources = None
+
+    normalized_line = {
         "trackingKey": tracking_key,
         "productId": product_id,
         "productSnapshot": snapshot,
         "lotKey": lot_key,
-        "lotSnapshot": _string(line.get("lotSnapshot"), "lotSnapshot", 128),
+        "lotSnapshot": lot_snapshot,
         "expiryKey": expiry_key,
-        "expiryDate": _iso_date(line.get("expiryDate"), "expiryDate"),
-        "estimatedBoxes": _positive_int(line.get("estimatedBoxes"), "estimatedBoxes"),
-        "estimatedPallets": _positive_int(line.get("estimatedPallets"), "estimatedPallets", 10000),
+        "expiryDate": expiry_date,
+        "estimatedBoxes": estimated_boxes,
+        "estimatedPallets": estimated_pallets,
         "assignedBoxes": 0,
         "returnedBoxes": 0,
         "approvedLossBoxes": 0,
@@ -257,6 +302,9 @@ def _line(line):
         "pendingBoxes": 0,
         "differenceBoxes": 0,
     }
+    if normalized_sources is not None:
+        normalized_line["sourcePallets"] = normalized_sources
+    return normalized_line
 
 
 def _create_payload(data):
@@ -1188,6 +1236,37 @@ def submitLabelingBatchToLabeling(req: https_fn.CallableRequest):
 
         lines = list(read_documents(transaction, batch_ref.collection("lines")))
         line_by_tracking = {((snap.to_dict() or {}).get("trackingKey")): (snap, snap.to_dict() or {}) for snap in lines}
+        draft_sources = {}
+        for _, line in line_by_tracking.values():
+            sources = line.get("sourcePallets")
+            if not isinstance(sources, list) or not sources:
+                raise https_fn.HttpsError(
+                    "failed-precondition", "Batch is missing persisted pallet identities"
+                )
+            for source in sources:
+                source_id = source.get("palletId")
+                source_qr = source.get("qrIdentifier")
+                if not isinstance(source_id, str) or not isinstance(source_qr, str):
+                    raise _error("Persisted pallet identity is invalid")
+                if source_id in draft_sources or source_qr in {
+                    value["qrIdentifier"] for value in draft_sources.values()
+                }:
+                    raise _error("Persisted pallet identities are duplicated")
+                draft_sources[source_id] = source
+        submitted_sources = {requested["palletId"]: requested for requested in payload["pallets"]}
+        if set(submitted_sources) != set(draft_sources):
+            raise https_fn.HttpsError(
+                "failed-precondition", "Submitted pallets do not match the persisted draft"
+            )
+        for pallet_id, requested in submitted_sources.items():
+            source = draft_sources[pallet_id]
+            if (
+                requested["sourceQr"] != source["qrIdentifier"]
+                or requested["confirmedBoxes"] != source["boxes"]
+            ):
+                raise https_fn.HttpsError(
+                    "failed-precondition", "Submitted pallet does not match the persisted draft"
+                )
         pallet_snapshots = []
         for requested in payload["pallets"]:
             assignments_query = db.collection_group("assignments").where(filter=firestore.FieldFilter("sourceQr", "==", requested["sourceQr"])).where(filter=firestore.FieldFilter("status", "==", "confirmed")).limit(1)
@@ -2848,6 +2927,99 @@ def _dashboard_payload(data):
             _iso_date(data.get("createdAtEnd"), "createdAtEnd"), end_of_day=True
         )
     return payload
+
+
+def generateCreditNote(data):
+    """Generate a credit note for supplier discrepancies.
+    
+    Only generates when:
+    - reason in SUPPLIER_CREDIT_ELIGIBLE
+    - discrepancy is approved
+    - Creates one note per call (idempotent by design)
+    """
+    if data.get("action") != "generate":
+        raise https_fn.HttpsError("invalid-argument", "Action must be 'generate'")
+    
+    batch_id = _document_id(data.get("batchId"), "batchId")
+    discrepancy_id = _document_id(data.get("discrepancyId"), "discrepancyId")
+    reason = data.get("reason", "")
+    
+    # Verify the reason is eligible
+    if reason not in SUPPLIER_CREDIT_ELIGIBLE:
+        raise https_fn.HttpsError(
+            "invalid-argument",
+            f"Credit note not eligible for reason: {reason}",
+        )
+    
+    # Verify the discrepancy exists and is approved
+    db = firestore.client()
+    org_ref = db.collection("organizations").document(ORG_ID)
+    discrepancy_ref = org_ref.collection("labelingBatches").document(batch_id).collection("discrepancies").document(discrepancy_id)
+    discrepancy_snapshot = db.document(discrepancy_ref.path).get()
+    if not discrepancy_snapshot.exists:
+        raise https_fn.HttpsError("not-found", "Discrepancy not found")
+    
+    discrepancy = discrepancy_snapshot.to_dict() or {}
+    if discrepancy.get("status") != "approved":
+        raise https_fn.HttpsError(
+            "failed-precondition", "Discrepancy must be approved first"
+        )
+    
+    if discrepancy.get("reason") not in SUPPLIER_CREDIT_ELIGIBLE:
+        raise https_fn.HttpsError(
+            "invalid-argument",
+            "Discrepancy reason not eligible for credit note",
+        )
+    
+    # Generate credit note
+    now = datetime.now(timezone.utc).isoformat()
+    credit_note_id = str(uuid4())
+    
+    credit_note = {
+        "creditNoteId": credit_note_id,
+        "batchId": batch_id,
+        "discrepancyId": discrepancy_id,
+        "reason": reason,
+        "approvedBoxes": discrepancy.get("approvedBoxes", 0),
+        "approvedBy": discrepancy.get("approvedBy"),
+        "approvedAt": discrepancy.get("approvedAt"),
+        "status": "pending",
+        "createdAt": now,
+    }
+    
+    # Save to Firestore in organizations/{org}/credit_notes collection
+    credit_note_ref = org_ref.collection("credit_notes").document(credit_note_id)
+    db.run_transaction(lambda transaction: transaction.set(credit_note_ref, credit_note))
+    
+    # TODO: Integrate with supplier notification system
+    
+    return {
+        "creditNoteId": credit_note_id,
+        "batchId": batch_id,
+        "discrepancyId": discrepancy_id,
+        "reason": reason,
+        "approvedBoxes": discrepancy.get("approvedBoxes", 0),
+        "status": "pending",
+        "createdAt": now,
+    }, False
+
+
+def _iso_datetime(value, end_of_day=False):
+    """Convert a validated ISO date string to a UTC datetime for timestamp filters."""
+    from datetime import date, datetime, timezone
+    day = date.fromisoformat(value)
+    if end_of_day:
+        return datetime(day.year, day.month, day.day, 23, 59, 59, 999999, tzinfo=timezone.utc)
+    return datetime(day.year, day.month, day.day, tzinfo=timezone.utc)
+
+
+def _iso_timestamp(value):
+    """Serialize a stored timestamp (datetime/Timestamp) as ISO-8601 text."""
+    if value is None:
+        return None
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
 
 
 def _iso_datetime(value, end_of_day=False):

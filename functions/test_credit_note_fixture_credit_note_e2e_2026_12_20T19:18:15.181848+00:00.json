@@ -1,0 +1,61 @@
+{
+  "unique_id": "credit-note-e2e-2026-12-20T19:18:15.181848+00:00",
+  "timestamp": "2026-12-20T19:18:15.181848+00:00",
+  "test_name": "credit_note_e2e_test",
+  "auth_user": {
+    "uid": "test-user-a1e79eaf",
+    "role": "auditor",
+    "isAuthorized": true
+  },
+  "batch_data": {
+    "batch_id": "batch-test-2c97c625",
+    "folio": "OC-E2E-TEST",
+    "warehouseId": "wh_tehuacan_1",
+    "status": "PLANNED",
+    "createdAt": "2026-12-20T19:18:15.181933+00:00",
+    "supplierName": "Proveedor Test",
+    "logisticsProvider": "Log\u00edstica Test"
+  },
+  "line_data": {
+    "productId": "prod-agua-mineral",
+    "productName": "AGUA MINERAL 355 ML C/24 PZS S",
+    "trackingKey": "prod-agua-mineral|LOT-1|2027-01-01",
+    "lotKey": "LOT-1",
+    "expiryKey": "2027-01-01",
+    "quantity": 24,
+    "unit": "cajas",
+    "piecesPerBox": 24,
+    "cajasPorTarima": 48
+  },
+  "assignment_data": {
+    "assignmentId": "assignment-616084",
+    "batchId": "batch-test-placeholder",
+    "sourcePalletId": "rec-test-001",
+    "sourceQr": "TQR-E2E-001",
+    "trackingKey": "prod-agua-mineral|LOT-1|2027-01-01",
+    "sourceBoxes": 24,
+    "confirmedBoxes": 24,
+    "status": "confirmed"
+  },
+  "return_data": {
+    "returnId": "return-1507f5",
+    "batchId": "batch-test-placeholder",
+    "originalQr": "TQR-E2E-001",
+    "confirmedBoxes": 24,
+    "missingBoxes": 5,
+    "shortageReason": "supplier_shortage",
+    "status": "approved"
+  },
+  "discrepancy_data": {
+    "discrepancyId": "disc-0db05752",
+    "batchId": "batch-test-placeholder",
+    "trackingKey": "prod-agua-mineral|LOT-1|2027-01-01",
+    "type": "SHORTAGE",
+    "reason": "supplier_shortage",
+    "boxes": 5,
+    "approved": true,
+    "approvedBy": "user-bdfa",
+    "approvedAt": "2026-12-20T19:18:15.181943+00:00",
+    "resolution": null
+  }
+}

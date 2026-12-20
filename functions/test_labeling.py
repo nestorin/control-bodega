@@ -1308,6 +1308,108 @@ class AddBatchLineCallableTests(unittest.TestCase):
         self.assertEqual(self.database.transaction_value.updates, [])
 
 
+class SubmitLabelingBatchCallableTests(unittest.TestCase):
+    """Final submission must use exactly the source identities persisted in the draft."""
+
+    def setUp(self):
+        self.uid = "pilot-supervisor"
+        self.batch_id = "batch-submit-test"
+        self.batch_path = f"organizations/{labeling.ORG_ID}/labelingBatches/{self.batch_id}"
+        self.pallet_path = f"organizations/{labeling.ORG_ID}/receptions/receipt-1/pallets/pallet-1"
+        self.documents = {
+            f"organizations/{labeling.ORG_ID}/users/{self.uid}": {
+                "userId": self.uid,
+                "organizationId": labeling.ORG_ID,
+                "status": "ACTIVE",
+                "role": "SUPERVISOR",
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            },
+            self.batch_path: {
+                "organizationId": labeling.ORG_ID,
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+                "status": "draft",
+                "version": 1,
+                "actualTotals": {"assigned": 0, "returned": 0, "loss": 0, "pending": 0, "output": 0},
+            },
+            f"organizations/{labeling.ORG_ID}/receptions/receipt-1": {
+                "organizationId": labeling.ORG_ID,
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            },
+            f"{self.batch_path}/lines/line-1": {
+                "trackingKey": "product-1|LOT-1|2027-01-01",
+                "productId": "product-1",
+                "estimatedBoxes": 10,
+                "estimatedPallets": 1,
+                "assignedBoxes": 0,
+                "sourcePallets": [{
+                    "palletId": "pallet-1",
+                    "qrIdentifier": "TQR-1",
+                    "boxes": 10,
+                    "productId": "product-1",
+                    "lot": "LOT-1",
+                    "expiryDate": "2027-01-01",
+                }],
+            },
+            self.pallet_path: {
+                "organizationId": labeling.ORG_ID,
+                "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+                "qrIdentifier": "TQR-1",
+                "productId": "product-1",
+                "lot": "LOT-1",
+                "expiryDate": "2027-01-01",
+                "quantity": 10,
+                "status": "RECEIVED",
+            },
+        }
+        self.database = _Database(self.documents)
+
+    def payload(self, **overrides):
+        payload = {
+            "batchId": self.batch_id,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "expectedVersion": 1,
+            "operationId": "123e4567-e89b-12d3-a456-426614174099",
+            "pallets": [{"palletId": "pallet-1", "sourceQr": "TQR-1", "confirmedBoxes": 10}],
+        }
+        payload.update(overrides)
+        return payload
+
+    def invoke(self, payload):
+        request = SimpleNamespace(auth=SimpleNamespace(uid=self.uid, token={}), data=payload)
+        with (
+            patch.object(labeling.firestore, "client", return_value=self.database),
+            patch.object(labeling.firestore, "transactional", side_effect=lambda callback: callback),
+        ):
+            return inspect.unwrap(labeling.submitLabelingBatchToLabeling)(request)
+
+    def test_submits_exact_draft_sources_atomically_and_is_idempotent(self):
+        result = self.invoke(self.payload())
+
+        self.assertEqual(result["status"], "in_progress")
+        self.assertEqual(result["version"], 2)
+        updates = {path: data for path, data in self.database.transaction_value.updates}
+        self.assertEqual(updates[self.pallet_path]["status"], "IN_LABELING")
+        self.assertEqual(updates[self.batch_path]["status"], "in_progress")
+
+        repeated = self.invoke(self.payload())
+        self.assertTrue(repeated["idempotent"])
+        self.assertEqual(repeated["assignmentIds"], result["assignmentIds"])
+
+    def test_rejects_a_pallet_that_was_not_captured_in_the_persisted_draft(self):
+        payload = self.payload(pallets=[{
+            "palletId": "pallet-not-captured",
+            "sourceQr": "TQR-NOT-CAPTURED",
+            "confirmedBoxes": 10,
+        }])
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(payload)
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertIn("persisted draft", raised.exception.message)
+        self.assertEqual(self.database.transaction_value.updates, [])
+
+
 class RegisterReturnCallableTests(unittest.TestCase):
     """Tests for registerReturn callable - registers physical return of a source pallet from the labeler."""
 

@@ -52,7 +52,16 @@ function generateIdempotencyKey(): string {
 // ============================================
 // 1. createBatch
 // ============================================
-interface CreateBatchPayload {
+export interface DraftSourcePallet {
+  palletId: string;
+  qrIdentifier: string;
+  boxes: number;
+  productId: string;
+  lot: string;
+  expiryDate: string;
+}
+
+export interface CreateBatchPayload {
   idempotencyKey: string;
   warehouseId: string;
   labelingCompanyId: string;
@@ -69,10 +78,12 @@ interface CreateBatchPayload {
     expiryDate: string;
     estimatedBoxes: number;
     estimatedPallets: number;
+    /** Immutable source identities captured for scanner-created drafts. */
+    sourcePallets?: DraftSourcePallet[];
   }>;
 }
 
-interface CreateBatchResult {
+export interface CreateBatchResult {
   batchId: string;
   correlationId: string;
   version: number;
@@ -90,8 +101,10 @@ export function useCreateBatch() {
   );
 
   return useCallback(
-    async (payload: Omit<CreateBatchPayload, "idempotencyKey">): Promise<CreateBatchResult> => {
-      const idempotencyKey = generateIdempotencyKey();
+    async (
+      payload: Omit<CreateBatchPayload, "idempotencyKey"> & { idempotencyKey?: string },
+    ): Promise<CreateBatchResult> => {
+      const idempotencyKey = payload.idempotencyKey || generateIdempotencyKey();
       const result = await callable({ ...payload, idempotencyKey });
       return result.data;
     },
@@ -716,6 +729,7 @@ export function useLabelingBatchCallables() {
   return useMemo(
     () => ({
       createBatch: useCreateBatch(),
+      submitLabelingBatchToLabeling: useSubmitLabelingBatchToLabeling(),
       addBatchLine: useAddBatchLine(),
       planLabelingBatch: usePlanLabelingBatch(),
       scanSourcePallet: useScanSourcePallet(),
@@ -734,8 +748,6 @@ export function useLabelingBatchCallables() {
 }
 
 export type {
-  CreateBatchPayload,
-  CreateBatchResult,
   AddBatchLinePayload,
   AddBatchLineResult,
   PlanBatchPayload,

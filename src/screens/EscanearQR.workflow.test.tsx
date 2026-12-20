@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   navigate: vi.fn(),
   startScanning: vi.fn(),
   stopScanning: vi.fn(),
+  createBatch: vi.fn(),
+  submitLabelingBatchToLabeling: vi.fn(),
   canQuery: true,
   warehouseIds: ["warehouse-1"] as string[],
 }));
@@ -23,8 +25,8 @@ vi.mock("@/hooks/useWarehouseScope", () => ({
   useWarehouseScope: () => ({ primaryWarehouseId: "warehouse-1" }),
 }));
 vi.mock("@/hooks/useLabelingBatchCallables", () => ({
-  useCreateBatch: () => vi.fn(),
-  useSubmitLabelingBatchToLabeling: () => vi.fn(),
+  useCreateBatch: () => mocks.createBatch,
+  useSubmitLabelingBatchToLabeling: () => mocks.submitLabelingBatchToLabeling,
 }));
 vi.mock("@/hooks/useAuthorization", () => ({
   useAuthorization: () => ({ canQuery: mocks.canQuery, warehouseIds: mocks.warehouseIds }),
@@ -47,7 +49,33 @@ vi.mock("@/hooks/useQrScanner", () => ({
   }),
 }));
 vi.mock("@/components/labeling/PalletCapture", () => ({
-  PalletCapture: () => <div data-testid="pallet-capture">Captura de tarimas</div>,
+  PalletCapture: ({ onChange }: { onChange: (pallets: any[]) => void }) => (
+    <div data-testid="pallet-capture">
+      Captura de tarimas
+      <button
+        type="button"
+        onClick={() =>
+          onChange([
+            {
+              qr: "TQR-OC-1-001",
+              palletId: "pallet-1",
+              productId: "product-1",
+              productName: "Producto uno",
+              sku: "SKU-1",
+              lot: "LOT-1",
+              expiryDate: "2027-01-01",
+              boxes: 10,
+              warehouseId: "warehouse-1",
+              status: "VALID",
+              isDuplicate: false,
+            },
+          ])
+        }
+      >
+        Agregar tarima de prueba
+      </button>
+    </div>
+  ),
 }));
 vi.mock("@/services/firestore", () => ({
   createFirestoreServices: () => ({
@@ -121,6 +149,14 @@ describe("EscanearQR workflow routing", () => {
       warehouseId: "warehouse-1",
       status: target,
     }));
+    mocks.createBatch.mockResolvedValue({ batchId: "batch-1", version: 1 });
+    mocks.submitLabelingBatchToLabeling.mockResolvedValue({
+      batchId: "batch-1",
+      version: 2,
+      assignmentIds: ["assignment-1"],
+      status: "in_progress",
+      idempotent: false,
+    });
   });
 
   it("validates then routes only an exact unique CREATED pallet in its exact IN_PROGRESS reception", async () => {
@@ -243,7 +279,7 @@ describe("EscanearQR workflow routing", () => {
     expect(mocks.navigate).not.toHaveBeenCalled();
   });
 
-  it("offers lifecycle choices for stored pallets without mutating before selection", async () => {
+  it("does not offer direct IN_LABELING transitions for stored pallets", async () => {
     mocks.getByQRMatches.mockResolvedValue([
       {
         id: "pallet-1",
@@ -258,22 +294,10 @@ describe("EscanearQR workflow routing", () => {
     ]);
     render(<EscanearQR />);
     scan();
-    await screen.findByRole("button", { name: "Iniciar etiquetado" });
+    await screen.findByRole("button", { name: "Marcar como dañada" });
     expect(screen.getByRole("button", { name: "Marcar como dañada" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Iniciar etiquetado" })).not.toBeInTheDocument();
     expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
-    expect(mocks.navigate).not.toHaveBeenCalled();
-    expect(mocks.validatePalletScan).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Marcar como dañada" }));
-    expect(await screen.findByRole("dialog")).toHaveTextContent(/será marcada como dañada/i);
-    expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
-    expect(await screen.findByText(/Daño registrado/)).toBeInTheDocument();
-    expect(mocks.transitionLifecycle).toHaveBeenCalledWith(
-      "TQR-OC-1-001",
-      "warehouse-1",
-      "STORED",
-      "DAMAGED",
-    );
     expect(mocks.navigate).not.toHaveBeenCalled();
     expect(mocks.validatePalletScan).not.toHaveBeenCalled();
   });
@@ -284,7 +308,7 @@ describe("EscanearQR workflow routing", () => {
     expect(screen.getByPlaceholderText("TQR-24891-003")).toBeInTheDocument();
   });
 
-  it("offers trusted lifecycle transitions for received pallets", async () => {
+  it("requires batch submission for received pallets", async () => {
     mocks.getByQRMatches.mockResolvedValue([
       {
         id: "pallet-1",
@@ -299,17 +323,9 @@ describe("EscanearQR workflow routing", () => {
     ]);
     render(<EscanearQR />);
     scan();
-    fireEvent.click(await screen.findByRole("button", { name: "Iniciar etiquetado" }));
-    expect(await screen.findByRole("dialog")).toHaveTextContent(/será enviada a Etiquetado/i);
+    await screen.findByRole("status");
     expect(mocks.transitionLifecycle).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "OK" }));
-    expect(await screen.findByText(/Estado IN_LABELING/)).toBeInTheDocument();
-    expect(mocks.transitionLifecycle).toHaveBeenCalledWith(
-      "TQR-OC-1-001",
-      "warehouse-1",
-      "RECEIVED",
-      "IN_LABELING",
-    );
+    expect(screen.queryByRole("button", { name: "Iniciar etiquetado" })).not.toBeInTheDocument();
   });
 
   it("asks before advancing an IN_LABELING scan to LABELED and honors cancel", async () => {
@@ -441,6 +457,55 @@ describe("EscanearQR workflow routing", () => {
 });
 
 describe("EscanearQR scan modes", () => {
+  it("persists scanner captures and submits the same persisted pallet identities", async () => {
+    render(<EscanearQR />);
+
+    fireEvent.change(screen.getByRole("combobox", { name: "Modo de escaneo" }), {
+      target: { value: "batch-labelling" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Agregar tarima de prueba" }));
+    fireEvent.change(screen.getByLabelText("Empresa etiquetadora"), {
+      target: { value: "Etiquetadora Uno" },
+    });
+    fireEvent.change(screen.getByLabelText("Responsable que recibe"), {
+      target: { value: "Receptor Uno" },
+    });
+    fireEvent.change(screen.getByLabelText("Responsable que entrega"), {
+      target: { value: "Entregador Uno" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
+
+    await waitFor(() => expect(mocks.createBatch).toHaveBeenCalledOnce());
+    expect(mocks.createBatch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        warehouseId: "warehouse-1",
+        lines: [
+          expect.objectContaining({
+            sourcePallets: [
+              expect.objectContaining({
+                palletId: "pallet-1",
+                qrIdentifier: "TQR-OC-1-001",
+                boxes: 10,
+                productId: "product-1",
+                lot: "LOT-1",
+                expiryDate: "2027-01-01",
+              }),
+            ],
+          }),
+        ],
+      }),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Enviar lote a Etiquetado" }));
+    await waitFor(() => expect(mocks.submitLabelingBatchToLabeling).toHaveBeenCalledOnce());
+    expect(mocks.submitLabelingBatchToLabeling).toHaveBeenCalledWith(
+      expect.objectContaining({
+        batchId: "batch-1",
+        expectedVersion: 1,
+        pallets: [{ palletId: "pallet-1", sourceQr: "TQR-OC-1-001", confirmedBoxes: 10 }],
+      }),
+    );
+  });
+
   it("defaults to history and isolates batch and transfer modes from the history workflow", () => {
     render(<EscanearQR />);
 

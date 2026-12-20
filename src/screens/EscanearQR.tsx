@@ -6,6 +6,10 @@ import { useAuthorization } from "@/hooks/useAuthorization";
 import { useReceptionFlow } from "@/hooks/useReceptionFlow";
 import { useQrScanner } from "@/hooks/useQrScanner";
 import { useWarehouseScope } from "@/hooks/useWarehouseScope";
+import {
+  useCreateBatch,
+  useSubmitLabelingBatchToLabeling,
+} from "@/hooks/useLabelingBatchCallables";
 import type { ReceptionData } from "@/types";
 import type { CapturedPallet } from "@/types/labeling";
 
@@ -20,7 +24,13 @@ type ScanOutcome = {
 };
 type PendingPalletTransition = {
   pallet: any;
-  targetStatus: "IN_LABELING" | "LABELED" | "DAMAGED";
+  targetStatus: "LABELED" | "DAMAGED";
+};
+type PersistedDraft = {
+  batchId: string;
+  version: number;
+  fingerprint: string;
+  submitOperationId: string;
 };
 
 function toReceptionData(reception: any): ReceptionData {
@@ -94,6 +104,8 @@ export default function EscanearQR() {
   const services = useMemo(() => (db ? createFirestoreServices(db, ORG_ID) : null), []);
   const { navigate, setCurrentReception, setScannedQrCode } = useReceptionFlow();
   const { primaryWarehouseId } = useWarehouseScope();
+  const createBatch = useCreateBatch();
+  const submitLabelingBatchToLabeling = useSubmitLabelingBatchToLabeling();
   const { qrReaderRef, isScanning, scanError, startScanning, stopScanning, setScanError } =
     useQrScanner();
   const [manualId, setManualId] = useState("");
@@ -102,10 +114,12 @@ export default function EscanearQR() {
   const [labelingCompanyName, setLabelingCompanyName] = useState("");
   const [receiverName, setReceiverName] = useState("");
   const [deliveredByName, setDeliveredByName] = useState("");
+  const [persistedDraft, setPersistedDraft] = useState<PersistedDraft | null>(null);
   const [outcome, setOutcome] = useState<ScanOutcome | null>(null);
   const [pendingTransition, setPendingTransition] = useState<PendingPalletTransition | null>(null);
   const [working, setWorking] = useState(false);
   const lock = useRef(false);
+  const draftOperation = useRef<{ fingerprint: string; idempotencyKey: string } | null>(null);
 
   const showDetail = (qr: string) => {
     setScannedQrCode(qr);
@@ -293,7 +307,8 @@ export default function EscanearQR() {
         setOutcome({
           kind: "notice",
           qr,
-          message: "Tarima recibida y autorizada. Elegí iniciar etiquetado o marcarla como dañada.",
+          message:
+            "Tarima recibida y autorizada. Agregala a un lote de Etiquetado para enviarla; este lector no cambia su estado.",
           pallet,
         });
         return;
@@ -379,7 +394,6 @@ export default function EscanearQR() {
 
   const pendingTransitionMessage = pendingTransition
     ? {
-        IN_LABELING: "La tarima será enviada a Etiquetado.",
         LABELED: "La tarima cambiará a Etiquetada.",
         DAMAGED: "La tarima será marcada como dañada.",
       }[pendingTransition.targetStatus]
@@ -452,6 +466,14 @@ export default function EscanearQR() {
         expiryDate: first.expiryDate,
         estimatedBoxes: pallets.reduce((sum, pallet) => sum + pallet.boxes, 0),
         estimatedPallets: pallets.length,
+        sourcePallets: pallets.map((pallet) => ({
+          palletId: pallet.palletId,
+          qrIdentifier: pallet.qr,
+          boxes: pallet.boxes,
+          productId: pallet.productId,
+          lot: pallet.lot,
+          expiryDate: pallet.expiryDate ?? "",
+        })),
       };
     });
   }
@@ -474,12 +496,41 @@ export default function EscanearQR() {
       return;
     }
     try {
-      buildDraftLines();
+      const lines = buildDraftLines();
+      const payload = {
+        warehouseId: primaryWarehouseId,
+        labelingCompanyId: `manual-${labelingCompanyName.trim().toLowerCase().replace(/\s+/g, "-")}`,
+        labelingCompanyName: labelingCompanyName.trim(),
+        receiverName: receiverName.trim(),
+        deliveredByName: deliveredByName.trim(),
+        lines,
+      };
+      const fingerprint = JSON.stringify(payload);
+      if (persistedDraft?.fingerprint === fingerprint) {
+        setOutcome({
+          kind: "success",
+          qr: "",
+          message: `Borrador ${persistedDraft.batchId} ya está guardado en Firebase.`,
+        });
+        return;
+      }
+      if (draftOperation.current?.fingerprint !== fingerprint) {
+        draftOperation.current = { fingerprint, idempotencyKey: globalThis.crypto.randomUUID() };
+      }
+      const result = await createBatch({
+        ...payload,
+        idempotencyKey: draftOperation.current.idempotencyKey,
+      });
+      setPersistedDraft({
+        batchId: result.batchId,
+        version: result.version,
+        fingerprint,
+        submitOperationId: globalThis.crypto.randomUUID(),
+      });
       setOutcome({
         kind: "success",
         qr: "",
-        message:
-          "Borrador conservado localmente. No se modificó el inventario ni el estado de las tarimas.",
+        message: `Borrador ${result.batchId} guardado en Firebase. No se modificó el inventario ni el estado de las tarimas.`,
       });
     } catch (error) {
       setOutcome({
@@ -487,6 +538,62 @@ export default function EscanearQR() {
         qr: "",
         message: error instanceof Error ? error.message : "No se pudo validar el borrador.",
       });
+    }
+  }
+
+  async function submitLabelingDraft() {
+    if (!primaryWarehouseId || !persistedDraft) {
+      setOutcome({
+        kind: "error",
+        qr: "",
+        message: "Guardá el borrador en Firebase antes de enviarlo.",
+      });
+      return;
+    }
+    try {
+      const lines = buildDraftLines();
+      const fingerprint = JSON.stringify({
+        warehouseId: primaryWarehouseId,
+        labelingCompanyId: `manual-${labelingCompanyName.trim().toLowerCase().replace(/\s+/g, "-")}`,
+        labelingCompanyName: labelingCompanyName.trim(),
+        receiverName: receiverName.trim(),
+        deliveredByName: deliveredByName.trim(),
+        lines,
+      });
+      if (fingerprint !== persistedDraft.fingerprint) {
+        setOutcome({
+          kind: "error",
+          qr: "",
+          message: "El borrador cambió. Guardalo nuevamente antes de enviarlo a Etiquetado.",
+        });
+        return;
+      }
+      setWorking(true);
+      const result = await submitLabelingBatchToLabeling({
+        batchId: persistedDraft.batchId,
+        warehouseId: primaryWarehouseId,
+        expectedVersion: persistedDraft.version,
+        operationId: persistedDraft.submitOperationId,
+        pallets: capturedPallets.map((pallet) => ({
+          palletId: pallet.palletId,
+          sourceQr: pallet.qr,
+          confirmedBoxes: pallet.boxes,
+        })),
+      });
+      setPersistedDraft((current) => (current ? { ...current, version: result.version } : current));
+      setOutcome({
+        kind: "success",
+        qr: "",
+        message: `Lote ${result.batchId} enviado a Etiquetado. ${result.assignmentIds.length} tarima(s) quedaron en IN_LABELING.`,
+      });
+    } catch {
+      setOutcome({
+        kind: "error",
+        qr: "",
+        message: "No se pudo enviar el lote. Ninguna tarima fue modificada.",
+      });
+    } finally {
+      setWorking(false);
     }
   }
 
@@ -593,16 +700,6 @@ export default function EscanearQR() {
                     <button
                       type="button"
                       disabled={working}
-                      onClick={() =>
-                        outcome.pallet && requestTransition(outcome.pallet, "IN_LABELING")
-                      }
-                      className="rounded-lg bg-[#16343f] px-4 py-2 font-bold text-white"
-                    >
-                      Iniciar etiquetado
-                    </button>
-                    <button
-                      type="button"
-                      disabled={working}
                       onClick={() => outcome.pallet && requestTransition(outcome.pallet, "DAMAGED")}
                       className="rounded-lg border border-[#dce4e7] px-4 py-2 font-bold"
                     >
@@ -669,8 +766,8 @@ export default function EscanearQR() {
         <section className="rounded-xl border border-[#dce4e7] bg-white p-4">
           <h2 className="text-lg font-bold text-[#172126]">Crear lote para etiquetado</h2>
           <p className="mt-1 text-sm text-[#607078]">
-            La captura se conserva solo en este borrador. No cambia inventario ni estado de las
-            tarimas.
+            La captura se guarda como borrador en Firebase. No cambia inventario ni estado de las
+            tarimas hasta el envío definitivo.
           </p>
           <div className="mt-4 grid gap-3">
             <input
@@ -700,7 +797,7 @@ export default function EscanearQR() {
           </div>
           {capturedPallets.length > 0 && (
             <p className="mt-3 text-sm text-[#40545c]">
-              {capturedPallets.length} tarima(s) en el borrador local.
+              {capturedPallets.length} tarima(s) capturada(s).
             </p>
           )}
           <div className="mt-4 grid gap-2">
@@ -710,6 +807,14 @@ export default function EscanearQR() {
               className="rounded-lg bg-[#16343f] px-4 py-3 font-bold text-white"
             >
               Guardar borrador
+            </button>
+            <button
+              type="button"
+              onClick={submitLabelingDraft}
+              disabled={working || !persistedDraft}
+              className="rounded-lg bg-[#3276a8] px-4 py-3 font-bold text-white disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              Enviar lote a Etiquetado
             </button>
           </div>
           {outcome && (
