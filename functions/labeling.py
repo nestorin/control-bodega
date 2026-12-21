@@ -383,7 +383,7 @@ def _operation_result(snapshot, digest):
     return _operation_result_for(snapshot, CREATE_BATCH_KIND, digest)
 
 
-@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True, memory=1024, cpu=0.5, concurrency=1)
 def createBatch(req: https_fn.CallableRequest):
     """Create one draft batch and lines atomically for the authorized pilot warehouse."""
     if req.auth is None:
@@ -3445,7 +3445,7 @@ def getLabelingBatchDashboard(req: https_fn.CallableRequest):
 
 
 
-@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True)
+@https_fn.on_call(cors=CORS_OPTS, enforce_app_check=True, memory=1024, cpu=0.5, concurrency=1)
 def getLabelingBatchDetail(req: https_fn.CallableRequest):
     """Get detailed labeling batch information with paginated collections.
     
