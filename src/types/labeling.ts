@@ -73,6 +73,8 @@ export interface LabelingBatch {
   warehouseId: string; // canonical
   labelingCompanyId: string; // business identifier (not auth)
   labelingCompanyName: string; // display
+  scheduledDate?: string; // planned labeling delivery date (YYYY-MM-DD)
+  estimatedDeliveryTime?: string; // planned delivery time (HH:mm)
   receiverName: string; // person receiving at labeling
   deliveredByName: string; // person delivering from warehouse
   status: BatchStatus;

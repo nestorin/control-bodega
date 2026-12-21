@@ -66,6 +66,8 @@ export interface CreateBatchPayload {
   warehouseId: string;
   labelingCompanyId: string;
   labelingCompanyName: string;
+  scheduledDate?: string;
+  estimatedDeliveryTime?: string;
   receiverName: string;
   deliveredByName: string;
   lines: Array<{
@@ -618,6 +620,8 @@ interface DashboardResult {
     };
     labelingCompanyId: string;
     labelingCompanyName: string;
+    scheduledDate?: string;
+    estimatedDeliveryTime?: string;
     receiverName: string;
     deliveredByName: string;
     createdAt: string | null;
@@ -670,6 +674,8 @@ interface GetBatchDetailResult {
       pending: number;
       output: number;
     };
+    scheduledDate?: string;
+    estimatedDeliveryTime?: string;
     sourceQr: string;
   } | null;
   version: number;

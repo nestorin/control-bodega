@@ -179,6 +179,14 @@ function EvidencePreviewInner({
             <p className="font-medium">{batch.labelingCompanyName}</p>
           </div>
           <div>
+            <p className="text-gray-500">Fecha de entrega</p>
+            <p className="font-medium">{batch.scheduledDate || "No registrada"}</p>
+          </div>
+          <div>
+            <p className="text-gray-500">Tiempo estimado</p>
+            <p className="font-medium">{batch.estimatedDeliveryTime || "No registrado"}</p>
+          </div>
+          <div>
             <p className="text-gray-500">Receptor</p>
             <p className="font-medium">{batch.receiverName}</p>
           </div>

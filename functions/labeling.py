@@ -163,6 +163,12 @@ def _string(value, name, max_len=256):
     return value.strip()
 
 
+def _optional_string(value, name, max_len=256):
+    if value is None or value == "":
+        return ""
+    return _string(value, name, max_len)
+
+
 def _positive_int(value, name, maximum=100000):
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
         raise https_fn.HttpsError("invalid-argument", f"{name} is invalid")
@@ -342,6 +348,10 @@ def _create_payload(data):
         "idempotencyKey": idempotency_key,
         "labelingCompanyId": _string(data.get("labelingCompanyId"), "labelingCompanyId", 128),
         "labelingCompanyName": _string(data.get("labelingCompanyName"), "labelingCompanyName", 256),
+        "scheduledDate": _optional_string(data.get("scheduledDate"), "scheduledDate", 32),
+        "estimatedDeliveryTime": _optional_string(
+            data.get("estimatedDeliveryTime"), "estimatedDeliveryTime", 16
+        ),
         "receiverName": _string(data.get("receiverName"), "receiverName", 256),
         "deliveredByName": _string(data.get("deliveredByName"), "deliveredByName", 256),
         "lines": normalized_lines,
@@ -404,6 +414,8 @@ def createBatch(req: https_fn.CallableRequest):
             "warehouseId": payload["warehouseId"],
             "labelingCompanyId": payload["labelingCompanyId"],
             "labelingCompanyName": payload["labelingCompanyName"],
+            "scheduledDate": payload["scheduledDate"],
+            "estimatedDeliveryTime": payload["estimatedDeliveryTime"],
             "receiverName": payload["receiverName"],
             "deliveredByName": payload["deliveredByName"],
             "status": "draft",
@@ -3413,6 +3425,8 @@ def getLabelingBatchDashboard(req: https_fn.CallableRequest):
             "actualTotals": data.get("actualTotals"),
             "labelingCompanyId": data.get("labelingCompanyId"),
             "labelingCompanyName": data.get("labelingCompanyName"),
+            "scheduledDate": data.get("scheduledDate"),
+            "estimatedDeliveryTime": data.get("estimatedDeliveryTime"),
             "receiverName": data.get("receiverName"),
             "deliveredByName": data.get("deliveredByName"),
             "createdAt": _iso_timestamp(data.get("createdAt")),
@@ -3517,6 +3531,8 @@ def getLabelingBatchDetail(req: https_fn.CallableRequest):
             'status': batch.get('status'),
             'version': batch.get('version', 0),
             'actualTotals': batch.get('actualTotals', {}),
+            'scheduledDate': batch.get('scheduledDate', ''),
+            'estimatedDeliveryTime': batch.get('estimatedDeliveryTime', ''),
             'sourceQr': batch.get('sourceQr', ''),
         } if batch else None,
         'version': batch.get('version', 0),

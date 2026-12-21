@@ -54,6 +54,10 @@ export function BatchForm({
   // Local form state
   const [companyId, setCompanyId] = useState<string>("");
   const [companyName, setCompanyName] = useState<string>("");
+  const [scheduledDate, setScheduledDate] = useState<string>(
+    () => new Date().toISOString().slice(0, 10),
+  );
+  const [estimatedDeliveryTime, setEstimatedDeliveryTime] = useState<string>("");
   const [receiverName, setReceiverName] = useState<string>("");
   const [deliveredByName, setDeliveredByName] = useState<string>("");
   const [lineForms, setLineForms] = useState<LineFormData[]>([]);
@@ -110,6 +114,8 @@ export function BatchForm({
     const errors: string[] = [];
     if (!companyId && !companyName.trim()) errors.push("Empresa etiquetadora es requerida");
     if (!activeWarehouseId) errors.push("Debe seleccionar un almacén activo antes de guardar");
+    if (!scheduledDate) errors.push("Fecha de entrega es requerida");
+    if (!estimatedDeliveryTime) errors.push("Tiempo estimado de entrega es requerido");
     if (!receiverName.trim()) errors.push("Nombre del receptor es requerido");
     if (!deliveredByName.trim()) errors.push("Nombre de quien entrega es requerido");
     if (draftLineForms.length === 0) errors.push("Debe agregar al menos una línea");
@@ -122,6 +128,8 @@ export function BatchForm({
     activeWarehouseId,
     companyId,
     companyName,
+    scheduledDate,
+    estimatedDeliveryTime,
     receiverName,
     deliveredByName,
     draftLineForms,
@@ -213,6 +221,8 @@ export function BatchForm({
       warehouseId: activeWarehouseId,
       labelingCompanyId: resolvedCompanyId,
       labelingCompanyName: resolvedCompanyName,
+      scheduledDate,
+      estimatedDeliveryTime,
       receiverName,
       deliveredByName,
       lines: buildPersistedLines(),
@@ -232,6 +242,8 @@ export function BatchForm({
     receiverName,
     resolvedCompanyId,
     resolvedCompanyName,
+    scheduledDate,
+    estimatedDeliveryTime,
   ]);
 
   const handleSaveDraft = useCallback(async () => {
@@ -361,6 +373,36 @@ export function BatchForm({
                 required
               />
             )}
+          </div>
+
+          {/* Fecha programada */}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">
+              Fecha de entrega <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="date"
+              aria-label="Fecha de entrega"
+              value={scheduledDate}
+              onChange={(e) => setScheduledDate(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              required
+            />
+          </div>
+
+          {/* Tiempo estimado */}
+          <div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">
+              Tiempo estimado de entrega <span className="text-red-500">*</span>
+            </label>
+            <input
+              type="time"
+              aria-label="Tiempo estimado de entrega"
+              value={estimatedDeliveryTime}
+              onChange={(e) => setEstimatedDeliveryTime(e.target.value)}
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
+              required
+            />
           </div>
 
           {/* Nombre del Receptor */}

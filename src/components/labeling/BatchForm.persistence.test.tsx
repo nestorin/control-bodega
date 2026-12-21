@@ -76,6 +76,12 @@ describe("BatchForm draft persistence", () => {
     fireEvent.change(screen.getByPlaceholderText("Nombre de la empresa etiquetadora"), {
       target: { value: "Etiquetadora Uno" },
     });
+    fireEvent.change(screen.getByLabelText(/Fecha de entrega/), {
+      target: { value: "2026-12-22" },
+    });
+    fireEvent.change(screen.getByLabelText(/Tiempo estimado de entrega/), {
+      target: { value: "14:30" },
+    });
     fireEvent.change(screen.getByPlaceholderText("Nombre de la persona que recibe en etiquetado"), {
       target: { value: "Receptor Uno" },
     });
@@ -90,6 +96,8 @@ describe("BatchForm draft persistence", () => {
       warehouseId: "warehouse-1",
       labelingCompanyId: "manual-etiquetadora-uno",
       labelingCompanyName: "Etiquetadora Uno",
+      scheduledDate: "2026-12-22",
+      estimatedDeliveryTime: "14:30",
       receiverName: "Receptor Uno",
       deliveredByName: "Entregador Uno",
       lines: [
