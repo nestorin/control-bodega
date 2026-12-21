@@ -7,16 +7,34 @@ vi.mock("firebase/functions", () => ({
 }));
 
 describe("PalletService.getByQRMatches", () => {
-  it("queries exact QR identity within the authorized warehouse scope without limit-one ambiguity", async () => {
+  it("sends an explicit page size the deployed rules accept, wide enough to spot duplicates", async () => {
     const service = new PalletService({} as never, "org_exepa_001");
     const queryMatches = vi.spyOn(service as any, "collectionGroupQuery").mockResolvedValue([]);
     await service.getByQRMatches("TQR-1-001", ["warehouse-1", "warehouse-2"]);
-    expect(queryMatches).toHaveBeenCalledWith("pallets", {
-      where: [
-        ["qrIdentifier", "==", "TQR-1-001"],
-        ["warehouseId", "in", ["warehouse-1", "warehouse-2"]],
-      ],
-    });
+
+    expect(queryMatches).toHaveBeenCalledTimes(1);
+    const [collection, options] = queryMatches.mock.calls[0] as [
+      string,
+      { where: Array<[string, string, unknown]>; limit?: number },
+    ];
+    expect(collection).toBe("pallets");
+    expect(options.where).toEqual([
+      ["qrIdentifier", "==", "TQR-1-001"],
+      ["warehouseId", "in", ["warehouse-1", "warehouse-2"]],
+    ]);
+
+    // firestore.rules `isBoundedPalletQuery()` accepts 1..43 on collection-group
+    // pallet lists. An omitted limit falls back to baseService's 500 default and
+    // Firestore denies the whole query with `permission-denied`.
+    expect(options.limit, "an omitted limit falls back to the denied 500 default").toBeTypeOf(
+      "number",
+    );
+    expect(options.limit, "must stay inside the deployed rules bound of 43").toBeLessThanOrEqual(
+      43,
+    );
+    // A limit-one page can never surface a duplicated QR, because every caller
+    // branches on `matches.length !== 1`.
+    expect(options.limit, "a limit-one page hides duplicated QRs").toBeGreaterThanOrEqual(2);
   });
 
   it("does not query when no authorized warehouse exists", async () => {

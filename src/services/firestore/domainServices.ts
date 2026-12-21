@@ -828,7 +828,20 @@ export class PalletService extends BaseService<PalletDoc> {
     return results[0] || null;
   }
 
-  /** Return all exact QR matches within the caller's authorized warehouse scope. */
+  /**
+   * Return all exact QR matches within the caller's authorized warehouse scope.
+   *
+   * The page size must be explicit. `collectionGroupQuery` defaults pallet
+   * queries to 500, but `firestore.rules`' `isBoundedPalletQuery()` only
+   * accepts a limit of 1..43 on collection-group pallet lists, so omitting it
+   * makes Firestore deny the query with `permission-denied` and every QR scan
+   * fails before it can read a single document.
+   *
+   * It must NOT be 1: callers branch on `matches.length !== 1` to reject
+   * ambiguous or duplicated QRs, so a single-result page would silently hide
+   * the duplicate instead of reporting it. 43 is the largest page the deployed
+   * rules allow, which keeps the full duplicate set visible.
+   */
   async getByQRMatches(
     qrIdentifier: string,
     authorizedWarehouseIds: string[],
@@ -843,6 +856,7 @@ export class PalletService extends BaseService<PalletDoc> {
           authorizedWarehouseIds.length === 1 ? authorizedWarehouseIds[0] : authorizedWarehouseIds,
         ],
       ],
+      limit: 43,
     });
   }
 
