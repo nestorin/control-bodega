@@ -43,7 +43,8 @@ describe("PalletCapture", () => {
   it("renders with initial empty state", () => {
     render(<PalletCapture onChange={mockOnChange} onScanSuccess={mockOnScanSuccess} />);
 
-    expect(screen.getByRole("button", { name: /escanear qr/i })).toBeInTheDocument();
+    expect(screen.getByLabelText("Escáner QR")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /iniciar escaneo/i })).toBeInTheDocument();
     expect(screen.getByPlaceholderText(/pegar código qr/i)).toBeInTheDocument();
   });
 

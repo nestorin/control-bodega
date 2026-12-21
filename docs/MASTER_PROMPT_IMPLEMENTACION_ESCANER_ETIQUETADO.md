@@ -132,11 +132,25 @@ El envío definitivo debe ser una operación de servidor atómica que:
 3. Verifique que el lote siga en estado editable.
 4. Cree/actualice `labelingBatches` y sus líneas.
 5. Cree `labelingAssignments` con `sourcePalletId`, `sourceQr`, `sourceBoxes` y `confirmedBoxes`.
-6. Registre el evento en `labelingLedger`.
+6. Registre el evento en `organizations/{orgId}/labelingBatches/{batchId}/ledger`.
 7. Cambie las tarimas elegibles a `IN_LABELING` usando la transición existente.
 8. Guarde actor, timestamp del servidor, versión, correlación e idempotencia.
 
 El cliente no puede escribir directamente estados, ledger, proyecciones ni idempotencia.
+
+### Ledger canónico
+
+El ledger de etiquetado es la subcolección **`organizations/{orgId}/labelingBatches/{batchId}/ledger`**.
+
+- Es la **única** fuente de eventos de asignación, retorno, baja, conciliación y cierre.
+- Cada evento se escribe en la misma transacción que muta `labelingBatches`, por lo que nunca puede quedar desfasado respecto al lote.
+- Está declarada en `firestore.rules` como `match /labelingBatches/{batchId} / ledger/{eventId}`: lectura por bodega, escritura denegada al cliente y reservada a los callables del servidor.
+
+**Compatibilidad con el nombre `labelingLedger`.** La documentación de diseño anterior (SDD, plan de fases, plan de cambio) nombraba este mismo ledger como `labelingLedger`, una colección de primer nivel. Ese nombre es **histórico, no una segunda fuente de verdad**:
+
+- No existe `labelingLedger` en el código ni en `firestore.rules`; no hay que migrar ni renombrar nada, porque nunca hubo dos colecciones.
+- `labelingLedger` y `labelingBatches/{batchId}/ledger` designan el mismo concepto: el primero es el alias de diseño, el segundo es la ruta real.
+- Toda restricción escrita para `labelingLedger` (escritura solo del servidor, inmutabilidad, denegación al cliente) aplica literalmente a la subcolección `ledger`.
 
 ## Reglas de negocio inmutables
 
@@ -212,6 +226,14 @@ Orden obligatorio de módulos:
 - Mostrar transferencia entre almacenes sin funcionalidad.
 - Reutilizar exactamente el componente del Módulo B.
 
+**Estado del modo `transfer`: funcionalidad futura, fuera de alcance.**
+
+- El modo existe en el selector y muestra un aviso `role="status"` con el texto "estará disponible próximamente. Esta opción no realiza cambios en esta entrega."
+- **No está implementado**: no llama a ningún callable, no escribe en Firestore y no cambia estado de tarimas.
+- **No es un bloqueador**: su ausencia no impide cerrar los Módulos A–F ni el ciclo recepción → captura → borrador → envío.
+- **No debe tratarse como implementado** en ninguna verificación ni checklist: cualquier prueba que pretenda ejercitar transferencias reales está fuera de este contrato.
+- Implementarlo (reglas de negocio, transiciones, split/residual) es trabajo futuro con su propio contrato; aquí solo queda documentado.
+
 ### Módulo E — Envío definitivo
 
 - Implementar/reutilizar callable atómico.
@@ -244,7 +266,7 @@ No avances al módulo siguiente si el módulo actual tiene pruebas fallando, cam
 - Agregar selector de modo.
 - Reutilizar el capturador en modo creación de lote.
 - Mantener historial como modo predeterminado.
-- Dejar transferencia entre almacenes sin funcionalidad.
+- Dejar transferencia entre almacenes sin funcionalidad (ver "Estado del modo `transfer`" en el Módulo D).
 
 ### Fase 4 — Envío definitivo
 

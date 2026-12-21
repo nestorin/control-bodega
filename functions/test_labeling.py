@@ -30,6 +30,11 @@ class _Reference:
     def collection(self, collection_id):
         return _Collection(f"{self.path}/{collection_id}", self._documents)
 
+    @property
+    def parent(self):
+        # The Admin SDK exposes `reference.parent` as the containing collection.
+        return _Collection(self.path.rsplit("/", 1)[0], self._documents)
+
     def collection_group(self, group_id):
         # Mirrors the Python Admin SDK: collection groups live on the client.
         return _Query(f"__collectionGroup__/{group_id}", [], self._documents)
@@ -859,6 +864,29 @@ class ConfirmHandoffCallableTests(unittest.TestCase):
         ):
             return inspect.unwrap(labeling.confirmHandoff)(self.request(payload))
 
+    def activate_source_pallet(self, quantity):
+        """Mirror production: `activatePalletForLabeling` persists the canonical
+        pallet document (RECEIVED/STORED -> IN_LABELING) before confirmHandoff
+        runs, so a partial handoff has a real document to split."""
+        reception_path = f"organizations/{labeling.ORG_ID}/receptions/rec-001"
+        planned = self.documents[reception_path]["plannedPallets"][0]
+        pallet_id = planned.setdefault("palletId", "pallet-TQR-001")
+        self.documents[f"{reception_path}/pallets/{pallet_id}"] = {
+            "id": pallet_id,
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "receptionId": "rec-001",
+            "qrIdentifier": planned["qrIdentifier"],
+            "palletNumber": planned.get("palletNumber", 1),
+            "status": "IN_LABELING",
+            "productId": planned["productId"],
+            "quantity": quantity,
+            "unit": planned.get("unit", "cajas"),
+            "lot": planned.get("lot") or planned.get("lotKey"),
+            "expiryDate": planned.get("expiryDate") or planned.get("expiryKey"),
+        }
+        return pallet_id
+
     def test_confirms_handoff_creates_assignment_and_updates_totals(self):
         """Valid handoff creates assignment and updates batch totals."""
         # Setup: reception pallet exists
@@ -887,6 +915,7 @@ class ConfirmHandoffCallableTests(unittest.TestCase):
                 "expiryKey": "2027-01-01",
             }],
         }
+        self.activate_source_pallet(24)
 
         result = self.invoke(self.payload())
 
@@ -902,7 +931,9 @@ class ConfirmHandoffCallableTests(unittest.TestCase):
         # Verify batch updated
         writes = {ref.path: data for ref, data in self.database.transaction_value.sets}
         updates = self.database.transaction_value.updates
-        batch_update = updates[0][1]
+        batch_update = next(
+            data for path, data in updates if path.endswith(f"/labelingBatches/{self.batch_id}")
+        )
         self.assertEqual(batch_update["status"], "in_progress")
         self.assertEqual(batch_update["version"], 2)
         self.assertEqual(batch_update["actualTotals"], {"assigned": 20, "returned": 0, "loss": 0, "pending": 0, "output": 0})
@@ -1085,6 +1116,7 @@ class ConfirmHandoffCallableTests(unittest.TestCase):
                 "expiryKey": "2027-01-01",
             }],
         }
+        self.activate_source_pallet(24)
 
         first = self.invoke(self.payload())
         self.assertFalse(first["idempotent"])
@@ -1092,6 +1124,202 @@ class ConfirmHandoffCallableTests(unittest.TestCase):
         repeated = self.invoke(self.payload())
         self.assertTrue(repeated["idempotent"])
         self.assertEqual(repeated["assignmentId"], first["assignmentId"])
+
+    # --- Residual split (partial handoff) --------------------------------
+
+    def seed_split_scenario(self, quantity=10):
+        """Reception + activated source pallet of `quantity` boxes whose product,
+        lot and expiry match the batch line of this fixture."""
+        self.documents[f"organizations/{labeling.ORG_ID}/receptions/rec-001"] = {
+            "id": "rec-001",
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "status": "COMPLETED",
+            "plannedPallets": [{
+                "palletNumber": 1,
+                "lineIndex": 0,
+                "productId": "prod-agua-mineral",
+                "productName": "AGUA MINERAL 355 ML C/24 PZS S",
+                "quantity": quantity,
+                "unit": "cajas",
+                "qrIdentifier": "TQR-001",
+                "status": "IN_LABELING",
+                "lotKey": "LOT-1",
+                "expiryKey": "2027-01-01",
+            }],
+        }
+        self.activate_source_pallet(quantity)
+
+    @property
+    def source_path(self):
+        return f"organizations/{labeling.ORG_ID}/receptions/rec-001/pallets/pallet-TQR-001"
+
+    def residual_pallets(self):
+        prefix = f"organizations/{labeling.ORG_ID}/receptions/rec-001/pallets/residual-"
+        return [(path, data) for path, data in self.documents.items() if path.startswith(prefix)]
+
+    def ledger_events(self):
+        writes = {ref.path: data for ref, data in self.database.transaction_value.sets}
+        return [data for path, data in writes.items() if "/ledger/" in path]
+
+    def test_partial_handoff_splits_residual_and_conserves_boxes(self):
+        """10 -> 7: the source keeps its identity with 7 boxes and a 3-box residual
+        is created, so 10 = 7 assigned + 3 residual with no box lost or duplicated."""
+        self.seed_split_scenario(quantity=10)
+
+        result = self.invoke(self.payload(confirmedBoxes=7))
+
+        self.assertFalse(result["idempotent"])
+        # Source conserves identity and traceability, now carrying only what left.
+        self.assertEqual(self.documents[self.source_path]["quantity"], 7)
+        self.assertEqual(self.documents[self.source_path]["status"], "IN_LABELING")
+        self.assertEqual(self.documents[self.source_path]["qrIdentifier"], "TQR-001")
+        self.assertEqual(self.documents[self.source_path]["id"], "pallet-TQR-001")
+
+        residuals = self.residual_pallets()
+        self.assertEqual(len(residuals), 1)
+        residual_path, residual = residuals[0]
+        self.assertEqual(residual["quantity"], 3)
+        self.assertEqual(residual["status"], "STORED")
+        self.assertEqual(residual["organizationId"], labeling.ORG_ID)
+        self.assertEqual(residual["warehouseId"], labeling.PILOT_WAREHOUSE_ID)
+        self.assertEqual(residual["productId"], "prod-agua-mineral")
+        self.assertEqual(residual["lot"], "LOT-1")
+        self.assertEqual(residual["expiryDate"], "2027-01-01")
+        self.assertEqual(residual["originPalletId"], "pallet-TQR-001")
+        self.assertEqual(residual["originQrIdentifier"], "TQR-001")
+        self.assertEqual(residual["originBatchId"], self.batch_id)
+        self.assertEqual(residual["originAssignmentId"], result["assignmentId"])
+        self.assertEqual(residual["reason"], labeling.LABELING_RESIDUAL_REASON)
+        self.assertEqual(residual["createdBy"], self.uid)
+        self.assertTrue(residual["qrIdentifier"].startswith("TQR-RES-"))
+        self.assertNotEqual(residual_path, self.source_path)
+
+        # Conservation: 7 on the source + 3 on the residual == the original 10.
+        self.assertEqual(
+            self.documents[self.source_path]["quantity"] + residual["quantity"], 10
+        )
+
+        # Ledger records both halves atomically: 7 assigned + 3 residual_created.
+        by_action = {event["action"]: event for event in self.ledger_events()}
+        self.assertEqual(set(by_action), {"HANDOFF", "RESIDUAL_CREATED"})
+        self.assertEqual(by_action["HANDOFF"]["quantityDelta"], 7)
+        self.assertEqual(by_action["RESIDUAL_CREATED"]["quantityDelta"], 3)
+        self.assertEqual(by_action["RESIDUAL_CREATED"]["entityId"], residual["id"])
+
+        # The assignment still records what the source carried when scanned.
+        writes = {ref.path: data for ref, data in self.database.transaction_value.sets}
+        assignment = writes[
+            f"organizations/{labeling.ORG_ID}/labelingBatches/{self.batch_id}/assignments/generated-1"
+        ]
+        self.assertEqual(assignment["sourceBoxes"], 10)
+        self.assertEqual(assignment["confirmedBoxes"], 7)
+
+    def test_full_handoff_creates_no_residual(self):
+        """10 -> 10 is a whole-pallet handoff: no residual, no source rewrite."""
+        self.seed_split_scenario(quantity=10)
+
+        result = self.invoke(self.payload(confirmedBoxes=10))
+
+        self.assertFalse(result["idempotent"])
+        self.assertEqual(self.residual_pallets(), [])
+        # Nothing was carved, so the source pallet document was never written.
+        updates = dict(self.database.transaction_value.updates)
+        self.assertNotIn(self.source_path, updates)
+        self.assertEqual(self.documents[self.source_path]["quantity"], 10)
+
+        events = self.ledger_events()
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["action"], "HANDOFF")
+        self.assertEqual(events[0]["quantityDelta"], 10)
+
+    def test_rejects_zero_confirmed_boxes(self):
+        """Zero boxes is rejected before any write reaches the transaction."""
+        self.seed_split_scenario(quantity=10)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload(confirmedBoxes=0))
+
+        self.assertEqual(raised.exception.code, "invalid-argument")
+        self.assertIn("confirmedboxes", raised.exception.message.lower())
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
+        self.assertEqual(self.residual_pallets(), [])
+
+    def test_rejects_confirmed_boxes_above_source_for_partial_split(self):
+        """One box over the source is rejected: 10 -> 11 can never be carved."""
+        self.seed_split_scenario(quantity=10)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload(confirmedBoxes=11))
+
+        self.assertEqual(raised.exception.code, "invalid-argument")
+        self.assertIn("cannot exceed", raised.exception.message)
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
+        self.assertEqual(self.residual_pallets(), [])
+        self.assertEqual(self.documents[self.source_path]["quantity"], 10)
+
+    def test_retry_with_same_idempotency_key_does_not_duplicate_residual(self):
+        """A replayed handoff returns the stored receipt instead of carving a
+        second residual or shrinking the source twice."""
+        self.seed_split_scenario(quantity=10)
+
+        first = self.invoke(self.payload(confirmedBoxes=7))
+        second = self.invoke(self.payload(confirmedBoxes=7))
+
+        self.assertFalse(first["idempotent"])
+        self.assertTrue(second["idempotent"])
+        self.assertEqual(second["assignmentId"], first["assignmentId"])
+        self.assertEqual(len(self.residual_pallets()), 1)
+        self.assertEqual(self.documents[self.source_path]["quantity"], 7)
+        self.assertEqual(len(self.ledger_events()), 2)
+
+    def test_residual_is_scannable_after_the_handoff(self):
+        """The residual must resolve through the same collection-group lookup the
+        scanner and the lifecycle transition use, and STORED -> IN_LABELING must
+        be a legal edge so the operator can activate and scan it later."""
+        self.seed_split_scenario(quantity=10)
+        self.invoke(self.payload(confirmedBoxes=7))
+
+        _, residual = self.residual_pallets()[0]
+        matches = [
+            data
+            for path, data in self.documents.items()
+            if "/pallets/" in path
+            and data.get("qrIdentifier") == residual["qrIdentifier"]
+            and data.get("warehouseId") == labeling.PILOT_WAREHOUSE_ID
+        ]
+        # Exactly one match, as transition_pallet_lifecycle and getByQRMatches require.
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches[0]["status"], "STORED")
+        self.assertEqual(matches[0]["quantity"], 3)
+        # Raises if the residual could never leave STORED for the labeling floor.
+        labeling._validate_pallet_transition(
+            matches[0], "STORED", "IN_LABELING", labeling.PILOT_WAREHOUSE_ID
+        )
+
+    def test_rolls_back_handoff_when_residual_cannot_be_created(self):
+        """A residual collision aborts the whole handoff: no assignment, no ledger
+        event, no batch update and no source reduction are written."""
+        self.seed_split_scenario(quantity=10)
+        residual_id, _ = labeling._residual_identity(
+            self.batch_id, self.payload()["idempotencyKey"]
+        )
+        self.documents[
+            f"organizations/{labeling.ORG_ID}/receptions/rec-001/pallets/{residual_id}"
+        ] = {"id": residual_id, "quantity": 3, "status": "STORED"}
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload(confirmedBoxes=7))
+
+        self.assertEqual(raised.exception.code, "already-exists")
+        self.assertEqual(raised.exception.message, "Residual pallet id collision")
+        # The transaction never reached its write phase.
+        self.assertEqual(self.database.transaction_value.sets, [])
+        self.assertEqual(self.database.transaction_value.updates, [])
+        self.assertEqual(self.documents[self.source_path]["quantity"], 10)
+        self.assertEqual(len(self.ledger_events()), 0)
 
 
 class AddBatchLineCallableTests(unittest.TestCase):
@@ -1408,6 +1636,66 @@ class SubmitLabelingBatchCallableTests(unittest.TestCase):
         self.assertEqual(raised.exception.code, "failed-precondition")
         self.assertIn("persisted draft", raised.exception.message)
         self.assertEqual(self.database.transaction_value.updates, [])
+
+    def test_rejects_a_pallet_already_confirmed_to_an_active_batch(self):
+        """A QR that already carries a confirmed assignment must not be submitted twice."""
+        self.documents[f"{self.batch_path}/assignments/assignment-existing"] = {
+            "assignmentId": "assignment-existing",
+            "organizationId": labeling.ORG_ID,
+            "warehouseId": labeling.PILOT_WAREHOUSE_ID,
+            "batchId": self.batch_id,
+            "sourcePalletId": "pallet-1",
+            "sourceQr": "TQR-1",
+            "trackingKey": "product-1|LOT-1|2027-01-01",
+            "sourceBoxes": 10,
+            "confirmedBoxes": 10,
+            "status": "confirmed",
+        }
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "already-exists")
+        self.assertEqual(raised.exception.message, "Pallet already assigned to an active batch")
+        self.assertEqual(self.database.transaction_value.updates, [])
+
+    def test_rejects_a_stale_expected_version(self):
+        """A caller that did not re-read the batch version cannot submit it."""
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload(expectedVersion=99))
+
+        self.assertEqual(raised.exception.code, "aborted")
+        self.assertEqual(raised.exception.message, "VERSION_CONFLICT")
+        self.assertEqual(self.database.transaction_value.updates, [])
+
+    def test_second_concurrent_operator_cannot_submit_the_same_batch_twice(self):
+        """Two operators racing on one draft must produce a single submission."""
+        first = self.invoke(
+            self.payload(operationId="123e4567-e89b-12d3-a456-426614170001")
+        )
+        self.assertFalse(first["idempotent"])
+        self.assertEqual(first["status"], "in_progress")
+        self.assertEqual(first["version"], 2)
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(
+                self.payload(operationId="123e4567-e89b-12d3-a456-426614170002")
+            )
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.message, "Batch is not editable")
+
+        transitions = [
+            data
+            for path, data in self.database.transaction_value.updates
+            if path == self.pallet_path and data.get("status") == "IN_LABELING"
+        ]
+        self.assertEqual(len(transitions), 1)
+        # One assignment + one ledger entry per pallet, plus the idempotency receipt.
+        self.assertEqual(
+            len(self.database.transaction_value.sets),
+            len(first["assignmentIds"]) * 2 + 1,
+        )
 
 
 class RegisterReturnCallableTests(unittest.TestCase):

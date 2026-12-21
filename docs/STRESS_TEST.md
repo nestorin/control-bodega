@@ -48,11 +48,11 @@ node scripts/labeling-integration-emulator.mjs
 
 ## Current Status (2026-12-20)
 
-| Repetitions | Result | Notes                                                    |
-| ----------- | ------ | -------------------------------------------------------- |
-| 1 (smoke)   | PASS   | Single concurrent pair serializes correctly              |
-| 5           | PASS   | Stable on CI                                             |
-| 20          | PASS   | **FIX: claim released after success** prevents dup OUT  |
+| Repetitions | Result | Notes                                                  |
+| ----------- | ------ | ------------------------------------------------------ |
+| 1 (smoke)   | PASS   | Single concurrent pair serializes correctly            |
+| 5           | PASS   | Stable on CI                                           |
+| 20          | PASS   | **FIX: claim released after success** prevents dup OUT |
 
 ### Fix Applied (2026-12-20)
 
@@ -63,6 +63,7 @@ node scripts/labeling-integration-emulator.mjs
 **Root cause**: The claim was released only in error paths (exceptions), but not after successful completion. This allowed subsequent concurrent operations to acquire the same claim and write duplicate OUT movements.
 
 **Fix location**: `functions/shipments.py:1753`
+
 ```python
 # Release the claim after successful completion to allow other operations
 # to take over if needed (lease takeover or idempotent retry)
@@ -82,6 +83,7 @@ _release_claim_if_owned(fencing_token)
 ✅ **CLAIM/LEASE MECHANISM FOR CONFIRM_SHIPMENT: PRODUCTION READY**
 
 The claim/lease mechanism has been verified to prevent concurrent confirmation races:
+
 - Winner gets the claim and completes successfully
 - Loser receives CONCURRENT_CONFIRMATION error and fails gracefully
 - Only one OUT movement is created per shipment
@@ -109,4 +111,5 @@ socket failure by converting the iteration to `skip`; capture the raw error and
 investigate emulator lifecycle or fixture cleanup.
 
 ---
-*Document updated 2026-12-20: After applying fix to release claim after success, 20-repetition stress test now passes consistently.*
+
+_Document updated 2026-12-20: After applying fix to release claim after success, 20-repetition stress test now passes consistently._

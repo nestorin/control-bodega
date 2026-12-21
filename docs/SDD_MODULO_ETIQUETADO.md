@@ -57,14 +57,14 @@ La implementación recomendada usa colecciones nuevas de Firestore, operaciones 
 
 ### Componentes
 
-| Componente             | Responsabilidad                                                                                                |
-| ---------------------- | -------------------------------------------------------------------------------------------------------------- |
-| UI Etiquetado          | Planear, escanear, confirmar, devolver, conciliar y consultar sin escribir documentos de recepción.            |
-| API de Etiquetado      | Autorización, validación, idempotencia, control de concurrencia y operaciones atómicas.                        |
-| Colecciones operativas | Lotes, líneas, entradas, salidas, tarimas de salida y discrepancias.                                           |
-| `labelingLedger`       | Eventos inmutables de asignación, retorno, baja, conciliación y cierre.                                        |
-| Proyecciones           | Disponibilidad por estado y tablero de lotes; se regeneran desde el libro mayor si es necesario.               |
-| Auditoría              | Actor, fecha de servidor, correlación, motivo, versión previa y referencias; sin datos sensibles innecesarios. |
+| Componente                                                             | Responsabilidad                                                                                                |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| UI Etiquetado                                                          | Planear, escanear, confirmar, devolver, conciliar y consultar sin escribir documentos de recepción.            |
+| API de Etiquetado                                                      | Autorización, validación, idempotencia, control de concurrencia y operaciones atómicas.                        |
+| Colecciones operativas                                                 | Lotes, líneas, entradas, salidas, tarimas de salida y discrepancias.                                           |
+| `labelingBatches/{batchId}/ledger` (alias de diseño: `labelingLedger`) | Eventos inmutables de asignación, retorno, baja, conciliación y cierre.                                        |
+| Proyecciones                                                           | Disponibilidad por estado y tablero de lotes; se regeneran desde el libro mayor si es necesario.               |
+| Auditoría                                                              | Actor, fecha de servidor, correlación, motivo, versión previa y referencias; sin datos sensibles innecesarios. |
 
 > **Nota Firestore:** antes de implementar se debe confirmar la edición/instancia Firestore objetivo y sus límites de consulta/índices. El modelo siguiente evita depender de actualizar los documentos de recepción, pero los índices y reglas se definen contra la instancia real.
 
@@ -82,7 +82,7 @@ Los nombres son propuestos; se mantienen separados del esquema actual para reduc
 | `labelingReturns/{returnId}`                    | `batchId`, `assignmentId`, `sourceQr`, `trackingKey`, `receivedBoxes`, `shortageBoxes`, `shortageReason`, `actor`, `receivedAt`, `idempotencyKey`                          | Retorno/recepción de una entrega; no permite exceder su saldo.                       |
 | `labelingOutputPallets/{outputPalletId}`        | `batchId`, `outputQr`, `trackingKey`, `boxes`, `sourceAllocation[]`, `status`, `createdAt`                                                                                 | Tarima ya trabajada. `sourceAllocation` expresa la relación muchos-a-muchos.         |
 | `labelingDiscrepancies/{discrepancyId}`         | `batchId`, `trackingKey`, `type`, `boxes`, `reason`, `evidenceRefs`, `reportedBy`, `approvedBy`, `resolution`, `status`                                                    | Faltantes/bajas y su aprobación de cierre.                                           |
-| `labelingLedger/{eventId}`                      | `eventType`, `batchId`, `trackingKey`, `quantityDelta`, `sourceRefs`, `actor`, `serverTimestamp`, `correlationId`, `idempotencyKey`, `payloadHash`                         | Fuente auditable e inmutable para reconstruir proyecciones.                          |
+| `labelingBatches/{batchId}/ledger/{eventId}`    | `eventType`, `batchId`, `trackingKey`, `quantityDelta`, `sourceRefs`, `actor`, `serverTimestamp`, `correlationId`, `idempotencyKey`, `payloadHash`                         | Fuente auditable e inmutable para reconstruir proyecciones.                          |
 | `labelingProjections/{warehouseId_trackingKey}` | `receivedBoxes`, `inLabelingBoxes`, `workedBoxes`, `updatedAt`, `ledgerCursor`                                                                                             | Lectura rápida por estado; derivada, nunca fuente de verdad.                         |
 | `labelingIdempotency/{key}`                     | `requestHash`, `operation`, `resourceId`, `response`, `expiresAt`                                                                                                          | Devuelve el mismo resultado en reintentos seguros.                                   |
 
@@ -195,7 +195,7 @@ Todas las operaciones requieren usuario autenticado, `idempotencyKey` UUID y `ex
 | `labeling.admin`      | Resolver excepciones, autorizar cancelación con reverso, ejecutar proyecciones/reporte | Borrar historial o modificar recepción                        |
 | `auditor`             | Leer historial, proyecciones y evidencias autorizadas                                  | Crear movimientos                                             |
 
-Las reglas Firestore deben denegar escrituras directas del cliente en `labelingLedger`, proyecciones e idempotencia; las mutaciones pasan por la API de servidor. Se valida pertenencia a almacén, alcance de rol, formato de QR, tamaño/tipo de evidencia y propiedad de `batchId`.
+Las reglas Firestore deben denegar escrituras directas del cliente en `labelingBatches/{batchId}/ledger` (alias de diseño: `labelingLedger`), proyecciones e idempotencia; las mutaciones pasan por la API de servidor. Se valida pertenencia a almacén, alcance de rol, formato de QR, tamaño/tipo de evidencia y propiedad de `batchId`.
 
 ## Escenarios de aceptación
 

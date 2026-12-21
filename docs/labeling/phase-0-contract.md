@@ -430,18 +430,18 @@ mapeo histórico de operador para crear/entregar lotes, pero tampoco sustituye a
 
 ### 4.5 Colecciones Firestore — Modelo SDD vs Rules vs Backend
 
-| Colección (SDD `SDD_MODULO_ETIQUETADO.md:77-87`) | Backend (escritura real)                                                                           | Firestore Rules                                      | Storage Rules         |
-| ------------------------------------------------ | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------- |
-| `labelingBatches`                                | ✅ `createBatch`, `planLabelingBatch`, `addBatchLine`                                              | ✅ lectura por bodega; escrituras directas denegadas | ✅ evidencia por lote |
-| `labelingBatches/{batchId}/lines`                | ✅ `addBatchLine`, `reconcileLabelingBatch`, `closeLabelingBatch`                                  | ✅ lectura por bodega; escrituras directas denegadas | —                     |
-| `labelingAssignments`                            | ✅ `confirmHandoff` (subcolección `labelingBatches/{batchId}/assignments`)                         | ✅ lectura por bodega; escrituras directas denegadas | —                     |
-| `labelingReturns`                                | ✅ `registerReturn` (subcolección `labelingBatches/{batchId}/returns`)                             | ✅ lectura por bodega; escrituras directas denegadas | —                     |
-| `labelingOutputPallets`                          | ✅ `createOutputPallets`, `closeLabelingBatch`                                                     | ✅ lectura por bodega; escrituras directas denegadas | —                     |
-| `labelingDiscrepancies`                          | ✅ `registerReturn`, `closeLabelingBatch` (subcolección `labelingBatches/{batchId}/discrepancies`) | ✅ lectura por bodega; escrituras directas denegadas | —                     |
-| `labelingLedger`                                 | ✅ (escritura interna de callables)                                                                | ✅ lectura por bodega; escritura solo del servidor   | —                     |
-| `labelingBatches/{batchId}/projections`          | ✅ `closeLabelingBatch` (snapshot autoritativo del lote)                                           | ✅ lectura por bodega; escritura solo del servidor   | —                     |
-| `labelingProjections`                            | ✅ `closeLabelingBatch` (proyección plana autoritativa)                                            | ✅ lectura por bodega; escritura solo del servidor   | —                     |
-| `labelingIdempotency`                            | ✅ (recibos internos de callables)                                                                 | ✅ todo acceso cliente denegado                      | —                     |
+| Colección (SDD `SDD_MODULO_ETIQUETADO.md:77-87`)                       | Backend (escritura real)                                                                           | Firestore Rules                                      | Storage Rules         |
+| ---------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ---------------------------------------------------- | --------------------- |
+| `labelingBatches`                                                      | ✅ `createBatch`, `planLabelingBatch`, `addBatchLine`                                              | ✅ lectura por bodega; escrituras directas denegadas | ✅ evidencia por lote |
+| `labelingBatches/{batchId}/lines`                                      | ✅ `addBatchLine`, `reconcileLabelingBatch`, `closeLabelingBatch`                                  | ✅ lectura por bodega; escrituras directas denegadas | —                     |
+| `labelingAssignments`                                                  | ✅ `confirmHandoff` (subcolección `labelingBatches/{batchId}/assignments`)                         | ✅ lectura por bodega; escrituras directas denegadas | —                     |
+| `labelingReturns`                                                      | ✅ `registerReturn` (subcolección `labelingBatches/{batchId}/returns`)                             | ✅ lectura por bodega; escrituras directas denegadas | —                     |
+| `labelingOutputPallets`                                                | ✅ `createOutputPallets`, `closeLabelingBatch`                                                     | ✅ lectura por bodega; escrituras directas denegadas | —                     |
+| `labelingDiscrepancies`                                                | ✅ `registerReturn`, `closeLabelingBatch` (subcolección `labelingBatches/{batchId}/discrepancies`) | ✅ lectura por bodega; escrituras directas denegadas | —                     |
+| `labelingBatches/{batchId}/ledger` (alias de diseño: `labelingLedger`) | ✅ (escritura interna de callables)                                                                | ✅ lectura por bodega; escritura solo del servidor   | —                     |
+| `labelingBatches/{batchId}/projections`                                | ✅ `closeLabelingBatch` (snapshot autoritativo del lote)                                           | ✅ lectura por bodega; escritura solo del servidor   | —                     |
+| `labelingProjections`                                                  | ✅ `closeLabelingBatch` (proyección plana autoritativa)                                            | ✅ lectura por bodega; escritura solo del servidor   | —                     |
+| `labelingIdempotency`                                                  | ✅ (recibos internos de callables)                                                                 | ✅ todo acceso cliente denegado                      | —                     |
 
 **Corrección documental de CORTE 4:** la matriz histórica afirmaba que
 `labelingProjections` ya tenía rules de solo lectura, pero el bloque plano no existía en

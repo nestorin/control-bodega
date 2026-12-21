@@ -147,6 +147,11 @@ RESOLVE_DISCREPANCY_ROLES = {"GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
 
 DASHBOARD_ROLES = {"SUPERVISOR", "GERENTE_ALMACEN", "ADMIN", "SUPER_ADMIN"}
 
+# A partial confirmHandoff carves the boxes that stayed behind into a residual
+# pallet. The reason is stamped on the residual so audits can tell an automatic
+# split from a manual one.
+LABELING_RESIDUAL_REASON = "LABELING_RESIDUAL"
+
 
 def _data(req):
     return req.data if isinstance(req.data, dict) else {}
@@ -206,6 +211,21 @@ def _version(value):
 def _digest(payload):
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
     return sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def _residual_identity(batch_id, idempotency_key):
+    """Deterministic residual pallet id and QR for a partial handoff.
+
+    Mirrors the shipment split child naming (`split-…` / `TQR-SPL-…`) and is
+    derived from the idempotency key, so a retry reproduces the same identity
+    instead of forking a second residual pallet for the same boxes.
+    """
+    key = _digest({
+        "batchId": batch_id,
+        "idempotencyKey": idempotency_key,
+        "reason": LABELING_RESIDUAL_REASON,
+    })
+    return f"residual-{key[:24]}", f"TQR-RES-{key[:20].upper()}"
 
 
 def _iso_date(value, name):
@@ -1053,6 +1073,19 @@ def confirmHandoff(req: https_fn.CallableRequest):
         if assignments_snapshots:
             raise https_fn.HttpsError("already-exists", "QR already assigned")
 
+        # Planned pallets persist `lot`/`expiryDate`; batch lines persist
+        # `lotKey`/`expiryKey`. Resolve both sides exactly like scanSourcePallet
+        # does, otherwise a real reception can never match its batch line.
+        lot_key = pallet_data.get("lotKey") or pallet_data.get("lot") or ""
+        expiry_key = pallet_data.get("expiryKey") or pallet_data.get("expiryDate") or ""
+        if hasattr(expiry_key, "to_datetime"):
+            expiry_key = expiry_key.to_datetime().date().isoformat()
+        elif hasattr(expiry_key, "isoformat"):
+            expiry_key = (
+                expiry_key.date().isoformat() if hasattr(expiry_key, "date") else expiry_key.isoformat()
+            )
+        pallet_tracking_key = f"{pallet_data.get('productId')}|{lot_key}|{expiry_key}"
+
         # Verify the pallet product matches a batch line
         lines_ref = root.collection("labelingBatches").document(payload["batchId"]).collection("lines")
         lines_snapshots = read_documents(transaction, lines_ref)
@@ -1060,7 +1093,6 @@ def confirmHandoff(req: https_fn.CallableRequest):
         for line_snap in lines_snapshots:
             line = line_snap.to_dict() or {}
             tracking_key = f"{line.get('productId')}|{line.get('lotKey')}|{line.get('expiryKey')}"
-            pallet_tracking_key = f"{pallet_data.get('productId')}|{pallet_data.get('lotKey')}|{pallet_data.get('expiryKey')}"
             if tracking_key == pallet_tracking_key:
                 line_match = line
                 break
@@ -1090,9 +1122,72 @@ def confirmHandoff(req: https_fn.CallableRequest):
         now = firestore.SERVER_TIMESTAMP
         next_version = payload["expectedVersion"] + 1
 
-        tracking_key = f"{pallet_data.get('productId')}|{pallet_data.get('lotKey')}|{pallet_data.get('expiryKey')}"
+        tracking_key = pallet_tracking_key
         confirmed_boxes = payload["confirmedBoxes"]
         source_boxes = pallet_data.get("quantity", 0)
+
+        # A partial handoff leaves boxes that are neither on the source pallet nor
+        # in the batch. Carve them into a residual pallet in the SAME transaction so
+        # no box is lost or duplicated: source 10 -> 7 assigned + 3 residual = 10.
+        # Every read below happens before the first write (Firestore forbids
+        # reading after writing inside a transaction).
+        residual_boxes = source_boxes - confirmed_boxes
+        residual_id = None
+        residual_ref = None
+        source_pallet_ref = None
+        if residual_boxes > 0:
+            source_pallet_id = pallet_data.get("palletId")
+            if not isinstance(source_pallet_id, str) or not source_pallet_id:
+                raise https_fn.HttpsError(
+                    "failed-precondition", "Source pallet identity is missing"
+                )
+            source_pallet_ref = (
+                root.collection("receptions")
+                .document(source_pallet_snap.id)
+                .collection("pallets")
+                .document(source_pallet_id)
+            )
+            source_snapshot = read_document(transaction, source_pallet_ref)
+            if source_snapshot is None or not source_snapshot.exists:
+                raise https_fn.HttpsError(
+                    "failed-precondition",
+                    "Source pallet document not found; a partial handoff requires an activated pallet",
+                )
+            canonical = source_snapshot.to_dict() or {}
+            if canonical.get("organizationId") != ORG_ID or canonical.get("warehouseId") != warehouse_id:
+                raise https_fn.HttpsError("permission-denied", "Pallet scope does not match")
+            if canonical.get("status") != "IN_LABELING":
+                raise https_fn.HttpsError(
+                    "failed-precondition", "Pallet is not available for labeling handoff"
+                )
+            canonical_boxes = canonical.get("quantity")
+            if isinstance(canonical_boxes, bool) or not isinstance(canonical_boxes, int):
+                raise https_fn.HttpsError("failed-precondition", "Pallet quantity is invalid")
+            if canonical_boxes != source_boxes:
+                raise https_fn.HttpsError("aborted", "Pallet quantity changed; scan again")
+
+            residual_id, residual_qr = _residual_identity(
+                payload["batchId"], payload["idempotencyKey"]
+            )
+            residual_ref = source_pallet_ref.parent.document(residual_id)
+            residual_snapshot = read_document(transaction, residual_ref)
+            if residual_snapshot is not None and residual_snapshot.exists:
+                raise https_fn.HttpsError("already-exists", "Residual pallet id collision")
+            residual_data = {
+                **canonical,
+                "id": residual_id,
+                "qrIdentifier": residual_qr,
+                "quantity": residual_boxes,
+                "status": "STORED",
+                "originPalletId": source_pallet_id,
+                "originQrIdentifier": payload["qrCode"],
+                "originBatchId": payload["batchId"],
+                "originAssignmentId": assignment_id,
+                "reason": LABELING_RESIDUAL_REASON,
+                "createdBy": req.auth.uid,
+                "createdAt": now,
+                "updatedAt": now,
+            }
 
         transaction.set(assignment_ref, {
             "assignmentId": assignment_id,
@@ -1111,6 +1206,14 @@ def confirmHandoff(req: https_fn.CallableRequest):
             "createdAt": now,
             "updatedAt": now,
         })
+
+        if residual_ref is not None:
+            # The source keeps its identity and QR; only its box count shrinks to
+            # what actually left for labeling. The residual carries the remainder.
+            transaction.update(
+                source_pallet_ref, {"quantity": confirmed_boxes, "updatedAt": now}
+            )
+            transaction.set(residual_ref, residual_data)
 
         # Update batch actual totals
         actual_totals = batch.get("actualTotals", {"assigned": 0, "returned": 0, "loss": 0, "pending": 0, "output": 0})
@@ -1131,7 +1234,8 @@ def confirmHandoff(req: https_fn.CallableRequest):
         }
 
         # Create ledger event
-        ledger_ref = root.collection("labelingBatches").document(payload["batchId"]).collection("ledger").document()
+        ledger_collection = batch_ref.collection("ledger")
+        ledger_ref = ledger_collection.document()
         transaction.set(ledger_ref, {
             "organizationId": ORG_ID,
             "warehouseId": warehouse_id,
@@ -1146,6 +1250,22 @@ def confirmHandoff(req: https_fn.CallableRequest):
             "occurredAt": now,
             "schemaVersion": 1,
         })
+        if residual_ref is not None:
+            residual_ledger_ref = ledger_collection.document()
+            transaction.set(residual_ledger_ref, {
+                "organizationId": ORG_ID,
+                "warehouseId": warehouse_id,
+                "entityType": "pallet_residual",
+                "entityId": residual_id,
+                "action": "RESIDUAL_CREATED",
+                "actorUserId": req.auth.uid,
+                "actorRole": actor["role"],
+                "correlationId": payload["batchId"],
+                "idempotencyKey": payload["idempotencyKey"],
+                "quantityDelta": residual_boxes,
+                "occurredAt": now,
+                "schemaVersion": 1,
+            })
         transaction.set(operation_ref, {
             "key": payload["idempotencyKey"],
             "kind": CONFIRM_HANDOFF_KIND,

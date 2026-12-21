@@ -45,7 +45,7 @@ export function PalletCapture({
 
   const [pallets, setPallets] = useState<CapturedPallet[]>([]);
   const [scanError, setScanError] = useState<string | null>(null);
-  const [showingScanner, setShowingScanner] = useState(false);
+  const [isCameraVisible, setIsCameraVisible] = useState(true);
 
   // Warehouse selection
   const defaultWarehouse = accessibleWarehouseIds[0] ?? "unknown";
@@ -77,7 +77,6 @@ export function PalletCapture({
       } else {
         setScanError(`No se pudo validar QR ${qr}`);
       }
-      setShowingScanner(false);
     },
     [onScanSuccess, handleAddPallet],
   );
@@ -157,35 +156,6 @@ export function PalletCapture({
     };
   }, [pallets]);
 
-  // Products breakdown
-  const productBreakdown = useMemo(() => {
-    const grouped = pallets.reduce<
-      Record<
-        string,
-        {
-          productId: string;
-          productName: string;
-          boxes: number;
-          pallets: number;
-        }
-      >
-    >((acc, pallet) => {
-      const key = `${pallet.productId}|${pallet.lot}|${pallet.expiryDate}`;
-      if (!acc[key]) {
-        acc[key] = {
-          productId: pallet.productId,
-          productName: pallet.productName,
-          boxes: 0,
-          pallets: 0,
-        };
-      }
-      acc[key].boxes += pallet.boxes || 0;
-      acc[key].pallets += 1;
-      return acc;
-    }, {});
-    return Object.values(grouped);
-  }, [pallets]);
-
   return (
     <div className={`flex flex-col gap-4 ${className}`}>
       {/* FEFO Notification */}
@@ -219,53 +189,84 @@ export function PalletCapture({
         </div>
       )}
 
-      {/* Scan Controls */}
-      <div className="flex items-center gap-2">
+      {isCameraVisible ? (
+        <QRScanner onScanSuccess={handleQRScan} onError={(err) => setScanError(err)} />
+      ) : (
         <button
-          onClick={() => setShowingScanner(true)}
-          className="flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
+          type="button"
+          onClick={() => setIsCameraVisible(true)}
+          className="rounded-xl bg-[#16343f] px-5 py-3 font-bold text-white"
         >
-          <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M3 9a2 2 0 012-2h1.93a2 2 0 011.664.89l.812-1.22A2 2 0 0110.07 4h3.86a2 2 0 011.664-.89l.812 1.22A2 2 0 0118.07 7h1a2 2 0 012 2v9a2 2 0 01-2 2H5a2 2 0 01-2-2V9z"
-            />
-            <path
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              strokeWidth={2}
-              d="M15 13a3 3 0 01-6 0 3 3 0 016 0z"
-            />
-          </svg>
-          Escanear QR
+          Iniciar cámara
         </button>
+      )}
 
-        {/* Manual QR Input */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const input = e.currentTarget.elements.namedItem("qr") as HTMLInputElement;
-            handleManualSubmit(input.value);
-            input.value = "";
-          }}
-          className="flex-1 flex gap-2"
-        >
-          <input
-            type="text"
-            name="qr"
-            placeholder="Pegar código QR manualmente (TQR-...)"
-            className="flex-1 px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500"
-          />
-          <button
-            type="submit"
-            className="px-4 py-2 text-sm font-medium text-white bg-gray-600 rounded-lg hover:bg-gray-700 transition-colors"
-          >
-            Agregar
-          </button>
-        </form>
-      </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault();
+          const input = e.currentTarget.elements.namedItem("qr") as HTMLInputElement;
+          void handleManualSubmit(input.value);
+          input.value = "";
+        }}
+        className="flex gap-2"
+      >
+        <input
+          type="text"
+          name="qr"
+          placeholder="Pegar código QR manualmente (TQR-...)"
+          className="min-w-0 flex-1 rounded-lg border border-[#dce4e7] px-3 py-2"
+        />
+        <button type="submit" className="rounded-lg bg-[#f2b84b] px-4 font-bold text-[#16343f]">
+          Agregar
+        </button>
+      </form>
+      <button
+        type="button"
+        onClick={() => setIsCameraVisible(false)}
+        className="rounded-lg border border-[#dce4e7] px-4 py-3 font-bold"
+      >
+        Cancelar
+      </button>
+
+      {pallets.length > 0 && (
+        <div className="overflow-x-auto rounded-lg border border-gray-200 bg-white">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-gray-100 text-left">
+                <th className="px-3 py-2">QR / ID</th>
+                <th className="px-3 py-2">Producto</th>
+                <th className="px-3 py-2">Lote</th>
+                <th className="px-3 py-2">Caducidad</th>
+                <th className="px-3 py-2 text-right">Cajas</th>
+                <th className="px-3 py-2 text-right">Acción</th>
+              </tr>
+            </thead>
+            <tbody>
+              {pallets.map((pallet, index) => (
+                <tr key={`${pallet.palletId}-${pallet.qr}`} className="border-t border-gray-100">
+                  <td className="px-3 py-2">
+                    <div>{pallet.qr}</div>
+                    <div className="text-xs text-gray-500">{pallet.palletId}</div>
+                  </td>
+                  <td className="px-3 py-2">{pallet.productName || pallet.productId}</td>
+                  <td className="px-3 py-2">{pallet.lot || "—"}</td>
+                  <td className="px-3 py-2">{pallet.expiryDate || "—"}</td>
+                  <td className="px-3 py-2 text-right">{pallet.boxes}</td>
+                  <td className="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => handleRemovePallet(index)}
+                      className="font-medium text-red-600 hover:text-red-700"
+                    >
+                      Quitar
+                    </button>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
 
       {/* Scan Error */}
       {scanError && (
@@ -285,57 +286,6 @@ export function PalletCapture({
           </span>
         </div>
       </div>
-
-      {/* Product Breakdown */}
-      {productBreakdown.length > 0 && (
-        <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-          <table className="w-full text-sm">
-            <thead>
-              <tr className="bg-gray-100">
-                <th className="px-3 py-2 text-left">Producto</th>
-                <th className="px-3 py-2 text-right">Cajas</th>
-                <th className="px-3 py-2 text-right">Tarimas</th>
-              </tr>
-            </thead>
-            <tbody>
-              {productBreakdown.map((product, i) => (
-                <tr key={i} className="border-t border-gray-100">
-                  <td className="px-3 py-2">{product.productName || product.productId}</td>
-                  <td className="px-3 py-2 text-right">{product.boxes}</td>
-                  <td className="px-3 py-2 text-right">{product.pallets}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
-
-      {/* QR Scanner Modal */}
-      {showingScanner && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black bg-opacity-50 p-4">
-          <div className="bg-white rounded-xl max-w-md w-full max-h-[90vh] overflow-y-auto">
-            <div className="p-4 border-b border-gray-200 flex items-center justify-between">
-              <h2 className="text-lg font-semibold text-gray-900">Escanear Código QR</h2>
-              <button
-                onClick={() => setShowingScanner(false)}
-                className="p-2 text-gray-500 hover:text-gray-700 rounded-lg hover:bg-gray-100"
-              >
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M6 18L18 6M6 6l12 12"
-                  />
-                </svg>
-              </button>
-            </div>
-            <div className="p-4">
-              <QRScanner onScanSuccess={handleQRScan} onError={(err) => setScanError(err)} />
-            </div>
-          </div>
-        </div>
-      )}
 
       {/* Children (for slots/extension) */}
       {children}

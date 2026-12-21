@@ -110,7 +110,7 @@ El backend debe ejecutar una operación atómica que:
 2. Verifique que la tarima no esté asignada a otro lote activo.
 3. Cree o actualice el `labelingBatch`.
 4. Cree las líneas y asignaciones de entrega.
-5. Registre eventos en `labelingLedger`.
+5. Registre eventos en `organizations/{orgId}/labelingBatches/{batchId}/ledger` (alias de diseño: `labelingLedger`).
 6. Cambie las tarimas elegibles a `IN_LABELING` según la transición válida.
 7. Guarde actor, hora de servidor, versión, correlación e idempotencia.
 
@@ -180,7 +180,7 @@ El diseño reutiliza el modelo documentado en `docs/SDD_MODULO_ETIQUETADO.md`:
 - `labelingReturns`
 - `labelingOutputPallets`
 - `labelingDiscrepancies`
-- `labelingLedger`
+- `labelingBatches/{batchId}/ledger` (alias de diseño: `labelingLedger`)
 - `labelingIdempotency`
 
 Los documentos de recepción no se sobrescriben.

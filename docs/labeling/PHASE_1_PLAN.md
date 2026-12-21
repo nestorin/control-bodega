@@ -91,7 +91,7 @@ CORTE 0: Contrato + Tests base (estado actual)
 
 - `functions/labeling.py` (3 nuevas fns, export en `main.py`)
 - `functions/test_labeling.py` (tests nuevos)
-- `firestore.rules` (extender para `labelingAssignments`, `labelingLedger`)
+- `firestore.rules` (extender para `labelingAssignments` y `labelingBatches/{batchId}/ledger`)
 
 **Criterio de salida:** 3 callables 2xx con Auth+AppCheck; idempotencia verificada; rules permiten create/read assignments/ledger.
 
