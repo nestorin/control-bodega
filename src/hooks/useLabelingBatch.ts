@@ -6,6 +6,7 @@
 
 import { useCallback } from "react";
 import { useLabelingBatchContext } from "@/context/LabelingBatchContext";
+import { useLabelingBatchCallables } from "@/hooks/useLabelingBatchCallables";
 import type {
   LabelingBatch,
   LabelingLine,
@@ -53,6 +54,8 @@ export function useLabelingBatch() {
     loadBatchDetail,
   } = useLabelingBatchContext();
 
+  const { submitLabelingBatchToLabeling } = useLabelingBatchCallables();
+
   // Derived state
   const totalEstimatedBoxes = useCallback(() => {
     let total = 0;
@@ -90,6 +93,34 @@ export function useLabelingBatch() {
   const canClose = useCallback(() => {
     return status === "reconciling";
   }, [status]);
+
+  // Submit batch to labeling (planned -> in_progress)
+  const submitToLabeling = useCallback(async () => {
+    if (!currentBatch || status !== "planned") return;
+    if (lines.size === 0) {
+      setError("El lote no tiene líneas para enviar");
+      return;
+    }
+    try {
+      setError(null);
+      // Build pallets payload from lines
+      const pallets = Array.from(lines.values()).map((line: any) => ({
+        palletId: line.lineId,
+        sourceQr: line.sourceQr || "",
+        confirmedBoxes: line.estimatedBoxes,
+      }));
+      await submitLabelingBatchToLabeling({
+        batchId: currentBatch.batchId,
+        warehouseId: currentBatch.warehouseId,
+        expectedVersion: version,
+        pallets,
+      });
+      // Reload batch detail to get updated status
+      await loadBatchDetail(currentBatch.batchId);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Error al enviar lote a etiquetado");
+    }
+  }, [currentBatch, status, lines, version, submitLabelingBatchToLabeling, loadBatchDetail, setError]);
 
   return {
     // State
@@ -129,6 +160,7 @@ export function useLabelingBatch() {
     setLoading,
     resetAll,
     loadBatchDetail,
+    submitToLabeling,
   };
 }
 
