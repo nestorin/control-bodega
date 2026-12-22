@@ -6,7 +6,8 @@
  * inventory nor change pallet state.
  */
 
-import { useCallback, useState } from "react";
+import { useCallback, useState, useEffect } from "react";
+import { useSearchParams } from "react-router-dom";
 import { BatchForm } from "@/components/labeling/BatchForm";
 import { PalletCapture } from "@/components/labeling/PalletCapture";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
@@ -16,10 +17,19 @@ import { resolveDraftCapturedPallet } from "@/screens/nuevaEtiquetadoCapture";
 import type { CapturedPallet } from "@/types/labeling";
 
 export function NuevaEtiquetado() {
-  const { status, isLoading, error } = useLabelingBatch();
+  const [searchParams] = useSearchParams();
+  const batchIdFromUrl = searchParams.get("batchId");
+  const { status, isLoading, error, loadBatchDetail } = useLabelingBatch();
   const { availablePallets, catalogosLoading } = useLabelingCatalog();
   const { primaryWarehouseId } = useWarehouseScope();
   const [capturedPallets, setCapturedPallets] = useState<CapturedPallet[]>([]);
+
+  // Load existing batch if batchId is provided in URL
+  useEffect(() => {
+    if (batchIdFromUrl) {
+      loadBatchDetail!(batchIdFromUrl);
+    }
+  }, [batchIdFromUrl, loadBatchDetail]);
 
   const handleScanSuccess = useCallback(
     async (qr: string): Promise<CapturedPallet | null> => {
@@ -108,6 +118,7 @@ export function NuevaEtiquetado() {
 
         <BatchForm
           onClose={() => window.history.back()}
+          initialBatchId={batchIdFromUrl || undefined}
           warehouseId={primaryWarehouseId}
           capturedPallets={capturedPallets}
           draftOnly

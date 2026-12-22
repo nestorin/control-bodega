@@ -290,30 +290,22 @@ export function BatchDetail() {
     if (status === "draft") {
       return (
         <button
-          onClick={handleNavigateToEntregar}
+          onClick={() => navigate(`/etiquetado/nuevo?batchId=${currentBatch?.batchId}`)}
           className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
         >
-          Entregar para etiquetado
+          Planificar lote
         </button>
       );
     }
     if (status === "planned") {
       return (
-        <div className="flex gap-2">
-          <button
-            onClick={submitToLabeling}
-            disabled={isLoading}
-            className="px-4 py-2 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 disabled:opacity-50"
-          >
-            {isLoading ? "Enviando..." : "Enviar a Etiquetado"}
-          </button>
-          <button
-            onClick={handleNavigateToEntregar}
-            className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
-          >
-            Entregar tarimas (escanear)
-          </button>
-        </div>
+        <button
+          onClick={submitToLabeling}
+          disabled={isLoading}
+          className="px-4 py-2 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 disabled:opacity-50"
+        >
+          {isLoading ? "Enviando..." : "Enviar a Etiquetado"}
+        </button>
       );
     }
     if (status === "in_progress") {

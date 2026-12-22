@@ -53,6 +53,10 @@ export function EntregarEtiquetado() {
           setScanError("Seleccioná y planificá un lote de etiquetado antes de entregar tarimas.");
           return;
         }
+        if (currentBatch.status !== "in_progress") {
+          setScanError("El lote debe estar en estado 'En progreso' para entregar tarimas. Primero planificá y enviá el lote a etiquetado.");
+          return;
+        }
 
         await activatePalletForLabeling(normalizedQr);
         const source = await scanSourcePallet({

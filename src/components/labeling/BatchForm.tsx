@@ -7,7 +7,7 @@
  * - Guardar borrador o Planificar (valida que todas las líneas tengan campos requeridos)
  */
 
-import { useState, useCallback, useMemo, type ReactNode } from "react";
+import { useState, useCallback, useMemo, useEffect, type ReactNode } from "react";
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useLabelingBatchCallables } from "@/hooks/useLabelingBatchCallables";
@@ -42,6 +42,7 @@ export function BatchForm({
   captureSection,
   capturedPallets = [],
   draftOnly = false,
+  initialBatchId,
 }: BatchFormProps) {
   // Catalog data
   const { labelingCompanies, availablePallets, catalogosLoading } = useLabelingCatalog();
@@ -63,6 +64,13 @@ export function BatchForm({
   const [lineForms, setLineForms] = useState<LineFormData[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const activeWarehouseId = warehouseId?.trim() ?? "";
+
+  // Load existing batch for editing
+  useEffect(() => {
+    if (initialBatchId) {
+      loadBatchDetail!(initialBatchId);
+    }
+  }, [initialBatchId, loadBatchDetail]);
 
   // Computed: available pallets for selection (grouped by trackingKey)
   const availablePalletsForSelect = useMemo(() => availablePallets, [availablePallets]);
