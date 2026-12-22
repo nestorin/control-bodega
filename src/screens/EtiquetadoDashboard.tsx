@@ -6,7 +6,8 @@
  * Muestra progreso: asignado/devuelto/salida/pendiente por lote
  */
 
-import React, { useState, useMemo, useEffect } from "react";
+import React, { useState, useMemo, useEffect, useCallback } from "react";
+import { useNavigate } from "react-router-dom";
 import { useGetLabelingBatchDashboard } from "@/hooks/useLabelingBatchCallables";
 import { useWarehouseScope } from "@/hooks/useWarehouseScope";
 
@@ -83,15 +84,24 @@ function ProgressBar({ batch }: { batch: any }) {
   );
 }
 
-const handleViewBatch = (batchId: string) => {
-  // Navigate to batch detail view
-  console.log("View batch:", batchId);
-  // window.location.href = `/etiquetado/${batchId}`;
-};
+/**
+ * handleViewBatch - Navega al detalle del lote
+ * Nota: El warehouseId del lote se valida desde Firestore, no del URL.
+ */
+function useBatchNavigation() {
+  const navigate = useNavigate();
+
+  const handleViewBatch = (batchId: string) => {
+    navigate(`/etiquetado/${batchId}`);
+  };
+
+  return { handleViewBatch };
+}
 
 export function EtiquetadoDashboard() {
   const { primaryWarehouseId: warehouseId } = useWarehouseScope();
   const getBatches = useGetLabelingBatchDashboard();
+  const { handleViewBatch } = useBatchNavigation();
 
   const [batches, setBatches] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);

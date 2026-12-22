@@ -51,6 +51,7 @@ import NuevaEtiquetado from "./screens/NuevaEtiquetado";
 import EntregarEtiquetado from "./screens/EntregarEtiquetado";
 import RecibirEtiquetado from "./screens/RecibirEtiquetado";
 import ConciliarEtiquetado from "./screens/ConciliarEtiquetado";
+import { BatchDetail } from "./screens/BatchDetail";
 import { ProtectedRoute } from "@/components/ProtectedRoute";
 import { programacionToAppReception } from "@/services/domain/programacionToApp";
 import { isFeatureEnabled, isLabelingUiEnabledForWarehouse } from "@/config/featureFlags";
@@ -98,7 +99,8 @@ type Screen =
   | "etiquetado-nuevo"
   | "etiquetado-entregar"
   | "etiquetado-recibir"
-  | "etiquetado-conciliar";
+  | "etiquetado-conciliar"
+  | "etiquetado-detail";
 type NavItem =
   | "home"
   | "recepciones"
@@ -171,6 +173,14 @@ export default function App() {
                     element={
                       <LabelingRoute>
                         <ConciliarEtiquetado />
+                      </LabelingRoute>
+                    }
+                  />
+                  <Route
+                    path="/etiquetado/:batchId"
+                    element={
+                      <LabelingRoute>
+                        <BatchDetail />
                       </LabelingRoute>
                     }
                   />
@@ -890,6 +900,10 @@ function AppLayout() {
     "etiquetado-conciliar": {
       subtitle: "ETIQUETADO",
       title: "Conciliar",
+    },
+    "etiquetado-detail": {
+      subtitle: "ETIQUETADO",
+      title: "Detalle del Lote",
     },
     etiquetado: {
       subtitle: "ETIQUETADO",
