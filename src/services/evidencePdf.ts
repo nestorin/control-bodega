@@ -337,19 +337,86 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
   y += 4;
   section("Fotos de evidencia");
   for (const photo of photoEntries) {
-    ensureSpace(photo.kind === "image" ? 66 : 18);
-    pdf.setFontSize(9);
-    pdf.setTextColor(...primary);
-    pdf.text(photo.label, margin, y);
-    y += 3;
     if (photo.kind === "image") {
-      const imgWidth = Math.min(contentWidth, 110);
-      const imgHeight = 58;
-      pdf.addImage(photo.data, photo.format, margin, y, imgWidth, imgHeight, undefined, "FAST");
-      y += imgHeight + 8;
+      // Load image to get actual dimensions for proper aspect ratio
+      const imgDataUrl = photo.data;
+      const img = new Image();
+      const imgLoaded = new Promise<void>((resolve) => {
+        img.onload = () => resolve();
+        img.onerror = () => resolve();
+        img.src = imgDataUrl;
+      });
+      await imgLoaded;
+
+      const imgNaturalWidth = img.naturalWidth;
+      const imgNaturalHeight = img.naturalHeight;
+      const aspectRatio = imgNaturalWidth / imgNaturalHeight;
+
+      // Determine layout: portrait or landscape based on image orientation
+      const isLandscape = imgNaturalWidth > imgNaturalHeight;
+      
+      // Start new page for each photo to use full page
+      newPage();
+      
+      // Add title
+      pdf.setFontSize(12);
+      pdf.setTextColor(...navy);
+      pdf.setFont("helvetica", "bold");
+      pdf.text(photo.label.toUpperCase(), margin, y);
+      y += 6;
+
+      // Calculate image dimensions to fit page while maintaining aspect ratio
+      const maxContentWidth = width - margin * 2;
+      const maxContentHeight = height - y - margin - 20; // leave space for footer
+      
+      let imgWidth, imgHeight;
+      
+      if (isLandscape) {
+        // Landscape image - use full page width
+        imgWidth = width - margin * 2;
+        imgHeight = imgWidth / aspectRatio;
+        
+        // If still too tall, scale down
+        if (imgHeight > maxContentHeight) {
+          imgHeight = maxContentHeight;
+          imgWidth = imgHeight * aspectRatio;
+        }
+      } else {
+        // Portrait image - use full page height
+        imgHeight = maxContentHeight;
+        imgWidth = imgHeight * aspectRatio;
+        
+        // If still too wide, scale down
+        if (imgWidth > maxContentWidth) {
+          imgWidth = maxContentWidth;
+          imgHeight = imgWidth / aspectRatio;
+        }
+      }
+      
+      // Center the image horizontally
+      const xOffset = (width - imgWidth) / 2;
+      
+      // Add the image
+      pdf.addImage(photo.data, photo.format, xOffset, y, imgWidth, imgHeight, undefined, "SLOW");
+      y += imgHeight + 4;
+      
+      // Add caption with original resolution info
+      pdf.setFontSize(7);
+      pdf.setTextColor(...muted);
+      pdf.setFont("helvetica", "italic");
+      pdf.text(
+        `Resolución original: ${imgNaturalWidth} × ${imgNaturalHeight} px`,
+        margin,
+        y
+      );
+      y += 4;
     } else {
-      // A document that could not be rasterized is named in the report
-      // instead of being silently dropped.
+      // Text entry (PDF fallback)
+      ensureSpace(18);
+      pdf.setFontSize(9);
+      pdf.setTextColor(...primary);
+      pdf.text(photo.label, margin, y);
+      y += 3;
       pdf.setFont("helvetica", "normal");
       pdf.setFontSize(8);
       pdf.setTextColor(...muted);
