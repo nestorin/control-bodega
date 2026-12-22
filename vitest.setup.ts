@@ -26,8 +26,10 @@ vi.mock("@/config/featureFlags", () => ({
     USE_FIRESTORE_OFFLINE_QUEUE: false,
   },
   isFeatureEnabled: () => false,
+  // Pilot exclusivity removed: the feature is now available to all warehouses
+  // when the global ENABLE_LABELING_UI flag is true
   isLabelingUiEnabledForWarehouse: (warehouseId: string | null | undefined, enabled = false) =>
-    enabled && warehouseId === "piloto-1",
+    enabled,
   getEnabledFlags: () => [],
 }));
 

@@ -111,11 +111,10 @@ export function getVisibleNavItems(
   warehouseId: string | null | undefined,
   labelingFeatureEnabled?: boolean,
 ): readonly NavEntry[] {
-  return navItems.filter(
-    (item) =>
-      item.id !== "etiquetado" ||
-      isLabelingUiEnabledForWarehouse(warehouseId, labelingFeatureEnabled),
-  );
+  return navItems.filter((item) => {
+    if (item.id !== "etiquetado") return true;
+    return isLabelingUiEnabledForWarehouse(warehouseId, labelingFeatureEnabled);
+  });
 }
 
 /** Mapping from NavItem id to asset icon */

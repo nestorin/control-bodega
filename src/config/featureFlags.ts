@@ -29,14 +29,17 @@ export function isFeatureEnabled(flag: FeatureFlagKey): boolean {
 }
 
 /**
- * The Etiquetado UI is a warehouse-scoped pilot. Membership access alone is
- * not enough: the current warehouse must be the pilot warehouse as well.
+ * The Etiquetado UI is user-controlled via the ENABLE_LABELING_UI flag.
+ * Previously, it was restricted to the PILOTO warehouse only, but the pilot
+ * has concluded and the feature is now rolled out to all warehouses where
+ * the user has membership access. Data isolation remains enforced by
+ * Firestore rules and backend callables.
  */
 export function isLabelingUiEnabledForWarehouse(
   warehouseId: string | null | undefined,
   enabled = isFeatureEnabled("ENABLE_LABELING_UI"),
 ): boolean {
-  return enabled && normalizeWarehouseId(warehouseId) === WAREHOUSE_IDS.PILOTO;
+  return enabled;
 }
 
 export function getEnabledFlags(): FeatureFlagKey[] {
