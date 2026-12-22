@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type ReactNode } from "react";
+import { useState, useEffect, useRef, type ReactNode, Component, ErrorInfo } from "react";
 import { BrowserRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import { ReceptionProvider, useReceptionContext } from "@/context/ReceptionContext";
@@ -15,6 +15,56 @@ import {
   isGlobalMembershipRole,
   normalizeMembershipWarehouses,
 } from "@/schemas/membership";
+
+// Error Boundary for Labeling module
+interface ErrorBoundaryState {
+  hasError: boolean;
+  error: Error | null;
+}
+
+class LabelingErrorBoundary extends Component<
+  { children: ReactNode; fallback?: ReactNode },
+  ErrorBoundaryState
+> {
+  state: ErrorBoundaryState = { hasError: false, error: null };
+
+  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
+    return { hasError: true, error };
+  }
+
+  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
+    console.error("[LabelingErrorBoundary] Caught error:", error, errorInfo);
+  }
+
+  render() {
+    if (this.state.hasError) {
+      if (this.props.fallback) {
+        return this.props.fallback;
+      }
+      return (
+        <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+          <div className="text-center max-w-md">
+            <h2 className="text-lg font-semibold text-gray-900 mb-2">Error en Etiquetado</h2>
+            <p className="text-gray-600 mb-4">
+              {this.state.error?.message ?? "Error inesperado"}
+            </p>
+            <details className="text-left text-xs text-gray-500 mb-4 p-2 bg-gray-100 rounded">
+              <summary>Detalles técnicos</summary>
+              <pre>{this.state.error?.stack}</pre>
+            </details>
+            <button
+              onClick={() => window.location.reload()}
+              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+            >
+              Recargar página
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 import Home from "./screens/Home";
 import Login from "./screens/Login";
 import Unauthorized from "./screens/Unauthorized";
@@ -212,11 +262,28 @@ function LabelingRoute({ children }: { children: ReactNode }) {
       {!isLabelingEnabled ? (
         <LabelingUnavailable />
       ) : (
-        <LabelingBatchProvider>
-          <LabelingCatalogProvider canQuery={canQuery} warehouseId={labelingWarehouseId}>
-            {children}
-          </LabelingCatalogProvider>
-        </LabelingBatchProvider>
+        <LabelingErrorBoundary
+          fallback={
+            <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
+              <div className="text-center max-w-md">
+                <h2 className="text-lg font-semibold text-gray-900 mb-2">Error cargando Etiquetado</h2>
+                <p className="text-gray-600 mb-4">No se pudo inicializar el módulo. Recargue la página.</p>
+                <button
+                  onClick={() => window.location.reload()}
+                  className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+                >
+                  Recargar
+                </button>
+              </div>
+            </div>
+          }
+        >
+          <LabelingBatchProvider>
+            <LabelingCatalogProvider canQuery={canQuery} warehouseId={labelingWarehouseId}>
+              {children}
+            </LabelingCatalogProvider>
+          </LabelingBatchProvider>
+        </LabelingErrorBoundary>
       )}
     </ProtectedRoute>
   );
