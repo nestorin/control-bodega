@@ -72,6 +72,47 @@ export function BatchForm({
     }
   }, [initialBatchId, loadBatchDetail]);
 
+  // Hydrate form state when editing existing batch
+  const { currentBatch, lines, status } = useLabelingBatch();
+  useEffect(() => {
+    if (initialBatchId && currentBatch && currentBatch.batchId === initialBatchId) {
+      // Hydrate company fields
+      if (currentBatch.labelingCompanyId) {
+        setCompanyId(currentBatch.labelingCompanyId);
+        setCompanyName(currentBatch.labelingCompanyName || "");
+      }
+      if (currentBatch.scheduledDate) {
+        setScheduledDate(currentBatch.scheduledDate.split("T")[0]);
+      }
+      if (currentBatch.estimatedDeliveryTime) {
+        setEstimatedDeliveryTime(currentBatch.estimatedDeliveryTime);
+      }
+      if (currentBatch.receiverName) {
+        setReceiverName(currentBatch.receiverName);
+      }
+      if (currentBatch.deliveredByName) {
+        setDeliveredByName(currentBatch.deliveredByName);
+      }
+
+      // Hydrate lines from the batch
+      if (lines.size > 0) {
+        const hydratedLines: LineFormData[] = [];
+        for (const line of lines.values()) {
+          const typedLine = line as any;
+          hydratedLines.push({
+            trackingKey: typedLine.trackingKey || "",
+            productId: typedLine.productId || "",
+            lot: typedLine.lotSnapshot || typedLine.lotKey || "",
+            expiry: typedLine.expiryKey || typedLine.expiryDate || "",
+            estimatedBoxes: typedLine.estimatedBoxes || 0,
+            estimatedPallets: typedLine.estimatedPallets || 0,
+          });
+        }
+        setLineForms(hydratedLines);
+      }
+    }
+  }, [initialBatchId, currentBatch, lines]);
+
   // Computed: available pallets for selection (grouped by trackingKey)
   const availablePalletsForSelect = useMemo(() => availablePallets, [availablePallets]);
 
@@ -282,9 +323,16 @@ export function BatchForm({
 
     setIsSubmitting(true);
     try {
-      const draft = await persistDraft();
-      await persistPlanBatch({ batchId: draft.batchId, expectedVersion: draft.version });
-      await loadBatchDetail(draft.batchId);
+      if (initialBatchId) {
+        // Editing existing batch: plan directly
+        await persistPlanBatch({ batchId: initialBatchId, expectedVersion: currentBatch?.version || 1 });
+        await loadBatchDetail(initialBatchId);
+      } else {
+        // Creating new batch: save draft then plan
+        const draft = await persistDraft();
+        await persistPlanBatch({ batchId: draft.batchId, expectedVersion: draft.version });
+        await loadBatchDetail(draft.batchId);
+      }
 
       if (onClose) onClose();
     } catch {
@@ -292,7 +340,7 @@ export function BatchForm({
     } finally {
       setIsSubmitting(false);
     }
-  }, [loadBatchDetail, persistDraft, persistPlanBatch, setError, onClose]);
+  }, [initialBatchId, currentBatch, loadBatchDetail, persistDraft, persistPlanBatch, setError, onClose]);
 
   // Render
   console.log("[BatchForm] Render", { catalogosLoading, isSubmitting });
@@ -312,9 +360,13 @@ export function BatchForm({
       {/* Header */}
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900">Nuevo Lote de Etiquetado</h1>
+          <h1 className="text-2xl font-bold text-gray-900">
+            {initialBatchId ? "Editar Lote de Etiquetado" : "Nuevo Lote de Etiquetado"}
+          </h1>
           <p className="text-gray-600 mt-1">
-            Complete los datos del lote y agregue las líneas de producto
+            {initialBatchId
+              ? "Complete los datos del lote y planifique para enviar a etiquetado"
+              : "Complete los datos del lote y agregue las líneas de producto"}
           </p>
         </div>
         <div className="flex gap-3">

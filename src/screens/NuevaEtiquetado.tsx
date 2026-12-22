@@ -121,7 +121,7 @@ export function NuevaEtiquetado() {
           initialBatchId={batchIdFromUrl || undefined}
           warehouseId={primaryWarehouseId}
           capturedPallets={capturedPallets}
-          draftOnly
+          draftOnly={!batchIdFromUrl}
           captureSection={
             <PalletCapture onChange={setCapturedPallets} onScanSuccess={handleScanSuccess} />
           }
