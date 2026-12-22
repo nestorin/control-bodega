@@ -11,7 +11,7 @@ import { useState, useCallback, useMemo, useEffect, type ReactNode } from "react
 import { useLabelingCatalog } from "@/hooks/useLabelingCatalog";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useLabelingBatchCallables } from "@/hooks/useLabelingBatchCallables";
-import type { CapturedPallet } from "@/types/labeling";
+import type { CapturedPallet, DraftSourcePallet } from "@/types/labeling";
 import { buildTrackingKey } from "@/services/labeling/trackingKey";
 
 interface LineFormData {
@@ -32,6 +32,8 @@ export interface BatchFormProps {
   captureSection?: ReactNode;
   /** Draft-only captures are converted into the existing batch-line shape on save. */
   capturedPallets?: readonly CapturedPallet[];
+  /** Callback to update capturedPallets in parent (used when hydrating from existing batch). */
+  onCapturedPalletsChange?: (pallets: CapturedPallet[]) => void;
   /** Module C must not move a captured batch beyond draft status. */
   draftOnly?: boolean;
   /** Batch data passed via URL query params (fallback when backend doesn't return all fields). */
@@ -49,10 +51,11 @@ export function BatchForm({
   onClose,
   warehouseId,
   captureSection,
-  capturedPallets = [],
+  capturedPallets: capturedPalletsProp = [],
   draftOnly = false,
   initialBatchId,
   batchDataFromUrl,
+  onCapturedPalletsChange,
 }: BatchFormProps) {
   // Catalog data
   const { labelingCompanies, availablePallets, catalogosLoading } = useLabelingCatalog();
@@ -73,7 +76,21 @@ export function BatchForm({
   const [deliveredByName, setDeliveredByName] = useState<string>("");
   const [lineForms, setLineForms] = useState<LineFormData[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Local state for captured pallets - initialized from prop, updated via callback
+  const [capturedPallets, setCapturedPallets] = useState<CapturedPallet[]>(() => [...capturedPalletsProp]);
+
+  // Sync internal state with prop changes (e.g., when parent passes new initial value)
+  useEffect(() => {
+    setCapturedPallets([...capturedPalletsProp]);
+  }, [capturedPalletsProp]);
+
   const activeWarehouseId = warehouseId?.trim() ?? "";
+
+  // Wrapper to update both internal state and notify parent
+  const handleCapturedPalletsChange = useCallback((pallets: CapturedPallet[]) => {
+    setCapturedPallets(pallets);
+    onCapturedPalletsChange?.(pallets);
+  }, []);
 
   // Load existing batch for editing
   useEffect(() => {
@@ -118,6 +135,7 @@ export function BatchForm({
       // Hydrate lines from the batch
       if (lines.size > 0) {
         const hydratedLines: LineFormData[] = [];
+        const hydratedCapturedPallets: CapturedPallet[] = [];
         for (const line of lines.values()) {
           const typedLine = line as any;
           hydratedLines.push({
@@ -128,8 +146,29 @@ export function BatchForm({
             estimatedBoxes: typedLine.estimatedBoxes || 0,
             estimatedPallets: typedLine.estimatedPallets || 0,
           });
+          // Restore captured pallets from sourcePallets in the batch lines
+          if (typedLine.sourcePallets && Array.isArray(typedLine.sourcePallets)) {
+            for (const sp of typedLine.sourcePallets) {
+              hydratedCapturedPallets.push({
+                qr: sp.qrIdentifier,
+                palletId: sp.palletId,
+                productId: sp.productId,
+                productName: typedLine.productSnapshot?.name || "",
+                lot: sp.lot,
+                expiryDate: sp.expiryDate,
+                boxes: sp.boxes,
+                warehouseId: "", // Will be set from context
+                status: "VALID",
+                isDuplicate: false,
+              });
+            }
+          }
         }
         setLineForms(hydratedLines);
+        // Also restore capturedPallets from the batch's sourcePallets
+        if (hydratedCapturedPallets.length > 0) {
+          setCapturedPallets(hydratedCapturedPallets);
+        }
       }
     }
   }, [initialBatchId, currentBatch, lines, batchDataFromUrl]);
@@ -253,6 +292,27 @@ export function BatchForm({
     setLineForms((prev) => prev.filter((_, i) => i !== index));
   }, []);
 
+  // Build a map of trackingKey -> sourcePallets from capturedPallets for persistence
+  // Use a placeholder expiry date for pallets without expiry to maintain valid trackingKey format
+  const capturedPalletsByTrackingKey = useMemo(() => {
+    const map = new Map<string, DraftSourcePallet[]>();
+    for (const pallet of capturedPallets) {
+      const expiryForKey = pallet.expiryDate || "0000-00-00"; // Placeholder for missing expiry
+      const trackingKey = buildTrackingKey(pallet.productId, pallet.lot, expiryForKey);
+      const existing = map.get(trackingKey) || [];
+      existing.push({
+        palletId: pallet.palletId,
+        qrIdentifier: pallet.qr,
+        boxes: pallet.boxes,
+        productId: pallet.productId,
+        lot: pallet.lot,
+        expiryDate: pallet.expiryDate || "0000-00-00",
+      });
+      map.set(trackingKey, existing);
+    }
+    return map;
+  }, [capturedPallets]);
+
   const buildPersistedLines = useCallback(() => {
     return draftLineForms.map((line) => {
       const trackingKey = buildTrackingKey(
@@ -268,6 +328,9 @@ export function BatchForm({
         throw new Error("La línea no coincide con una tarima disponible");
       }
 
+      // Include sourcePallets from captured pallets for this trackingKey
+      const sourcePallets = capturedPalletsByTrackingKey.get(trackingKey) || [];
+
       return {
         trackingKey,
         productId: line.productId || line.trackingKey.split("|")[0],
@@ -282,9 +345,18 @@ export function BatchForm({
         expiryDate: line.expiry,
         estimatedBoxes: line.estimatedBoxes,
         estimatedPallets: line.estimatedPallets,
+        // Include sourcePallets for draft persistence - preserves captured tarimas
+        sourcePallets: sourcePallets.map((sp) => ({
+          palletId: sp.palletId,
+          qrIdentifier: sp.qrIdentifier,
+          boxes: sp.boxes,
+          productId: sp.productId,
+          lot: sp.lot,
+          expiryDate: sp.expiryDate,
+        })),
       };
     });
-  }, [availablePalletsForSelect, draftLineForms]);
+  }, [availablePalletsForSelect, draftLineForms, capturedPalletsByTrackingKey]);
 
   const persistDraft = useCallback(async () => {
     const result = await persistBatch({

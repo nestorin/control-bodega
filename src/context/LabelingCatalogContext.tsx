@@ -166,7 +166,7 @@ export function LabelingCatalogProvider({
           // Determine pallet status based on queryMode
           // DRAFT mode: show RECEIVED/STORED pallets available for labeling
           // DELIVERY mode: show IN_LABELING pallets for delivery/return
-          const palletStatus = queryMode === "DRAFT" ? ["RECEIVED", "STORED"] : "IN_LABELING";
+          const isDraftMode = queryMode === "DRAFT";
 
           // Load labeling companies (if collection exists) + available pallets
           const [companiesResult, palletsResult] = await Promise.allSettled([
@@ -174,7 +174,19 @@ export function LabelingCatalogProvider({
             Promise.resolve({ data: [] }),
             // Get tarimas according to queryMode
             withTimeout(
-              services.pallets.getByWarehouse(targetWarehouseId, palletStatus, 43),
+              (async () => {
+                if (isDraftMode) {
+                  // For DRAFT mode, query both RECEIVED and STORED pallets
+                  const [receivedResult, storedResult] = await Promise.all([
+                    services.pallets.getByWarehouse(targetWarehouseId, "RECEIVED", 43),
+                    services.pallets.getByWarehouse(targetWarehouseId, "STORED", 43),
+                  ]);
+                  return [...receivedResult, ...storedResult];
+                } else {
+                  // DELIVERY mode: query IN_LABELING pallets
+                  return services.pallets.getByWarehouse(targetWarehouseId, "IN_LABELING", 43);
+                }
+              })(),
               10000,
               "Timeout loading available pallets",
             ),

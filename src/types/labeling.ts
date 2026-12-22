@@ -410,6 +410,16 @@ export interface FefoNotification {
   latestExpiry: string;
 }
 
+/** Immutable source identities captured for scanner-created drafts. */
+export interface DraftSourcePallet {
+  palletId: string;
+  qrIdentifier: string;
+  boxes: number;
+  productId: string;
+  lot: string;
+  expiryDate: string;
+}
+
 /** Scan result from QR scanner in batch creation mode */
 export type ScannerScanResult =
   | { kind: "error"; message: string; qr?: string }
