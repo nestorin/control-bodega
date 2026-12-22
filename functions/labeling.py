@@ -3518,7 +3518,7 @@ def getLabelingBatchDetail(req: https_fn.CallableRequest):
         next_cursor = snapshots[page_size].id if len(snapshots) > page_size else None
         return result, next_cursor
     
-    lines, lines_next = process_snapshots(lines_snapshots, ['trackingKey', 'assignedBoxes', 'returnedBoxes', 'approvedLossBoxes', 'estimatedBoxes', 'estimatedPallets'])
+    lines, lines_next = process_snapshots(lines_snapshots, ['trackingKey', 'assignedBoxes', 'returnedBoxes', 'approvedLossBoxes', 'estimatedBoxes', 'estimatedPallets', 'sourcePallets'])
     assignments, assignments_next = process_snapshots(assignments_snapshots, ['trackingKey', 'confirmedBoxes', 'returnedBoxes', 'status', 'createdAt'])
     returns, returns_next = process_snapshots(returns_snapshots)
     output_pallets, output_pallets_next = process_snapshots(output_pallets_snapshots)
@@ -3534,6 +3534,9 @@ def getLabelingBatchDetail(req: https_fn.CallableRequest):
             'scheduledDate': batch.get('scheduledDate', ''),
             'estimatedDeliveryTime': batch.get('estimatedDeliveryTime', ''),
             'sourceQr': batch.get('sourceQr', ''),
+            'labelingCompanyName': batch.get('labelingCompanyName', ''),
+            'receiverName': batch.get('receiverName', ''),
+            'deliveredByName': batch.get('deliveredByName', ''),
         } if batch else None,
         'version': batch.get('version', 0),
         'cursors': {
