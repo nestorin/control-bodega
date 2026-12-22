@@ -206,12 +206,24 @@ function LabelingRoute({ children }: { children: ReactNode }) {
   const { warehouseId: workingWarehouseId } = useWorkingWarehouseSelection();
   const { primaryWarehouseId, accessibleWarehouseIds } = useWarehouseScope();
   // Priority: explicit selection → first accessible warehouse (guaranteed in scope) → profile legacy → default
+  const resolvedWorkingWarehouseId = workingWarehouseId?.trim();
   const labelingWarehouseId =
-    (workingWarehouseId && accessibleWarehouseIds.includes(workingWarehouseId)
-      ? workingWarehouseId
+    (resolvedWorkingWarehouseId && accessibleWarehouseIds.includes(resolvedWorkingWarehouseId)
+      ? resolvedWorkingWarehouseId
       : primaryWarehouseId) ??
     profile?.warehouseId ??
     "piloto-1";
+
+  // If labelingWarehouseId is still empty, don't render providers to avoid permission errors
+  if (!labelingWarehouseId || labelingWarehouseId.trim() === "") {
+    console.warn("[LabelingRoute] No valid warehouseId available, showing unavailable");
+    return (
+      <ProtectedRoute>
+        <LabelingUnavailable />
+      </ProtectedRoute>
+    );
+  }
+
   const isLabelingEnabled = isLabelingUiEnabledForWarehouse(labelingWarehouseId);
 
   return (

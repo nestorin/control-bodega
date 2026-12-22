@@ -670,9 +670,9 @@ export default function Recepciones({
   const listaFiltrada = lista.filter((rec) => {
     const matchesSearch =
       searchText === "" ||
-      (rec.displayId || rec.id).toLowerCase().includes(searchText.toLowerCase()) ||
-      rec.proveedor.toLowerCase().includes(searchText.toLowerCase()) ||
-      rec.producto.toLowerCase().includes(searchText.toLowerCase());
+      (rec.displayId || rec.id || "").toLowerCase().includes(searchText.toLowerCase()) ||
+      (rec.proveedor || "").toLowerCase().includes(searchText.toLowerCase()) ||
+      (rec.producto || "").toLowerCase().includes(searchText.toLowerCase());
     const matchesEstado =
       filterEstado === "todos"
         ? !rec.hidden && rec.estado !== "Cancelada"

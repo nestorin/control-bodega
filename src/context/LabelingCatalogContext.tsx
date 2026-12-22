@@ -141,6 +141,15 @@ export function LabelingCatalogProvider({
       }
 
       const targetWarehouseId = warehouseId?.trim() || activeWarehouseId;
+      
+      // Defensive: ensure targetWarehouseId is valid
+      if (!targetWarehouseId || targetWarehouseId.trim() === "") {
+        console.error("[LabelingCatalog] loadCatalogs: empty targetWarehouseId, aborting");
+        dispatch({ type: "SET_ERROR", payload: new Error("Almacén no válido para consultar catálogos") });
+        dispatch({ type: "SET_LOADING", payload: false });
+        return;
+      }
+      
       console.log("[LabelingCatalog] loadCatalogs: targetWarehouseId", targetWarehouseId);
 
       const request = (async () => {
