@@ -1142,6 +1142,15 @@ export default function Recepciones({
                     >
                       {rec.displayId || rec.id}
                     </p>
+                    {rec.warehouseId && !accessibleWarehouseIds.includes(rec.warehouseId) && (
+                      <span
+                        className="px-2 py-0.5 text-[10px] font-medium bg-[#fce9e7] text-[#c54b45] rounded"
+                        style={{ fontFamily: "'Inter', sans-serif" }}
+                        title="Almacén no está en la configuración actual"
+                      >
+                        Almacén inactivo
+                      </span>
+                    )}
                     <p
                       className="text-[#607078] text-base md:text-[13px]"
                       style={{

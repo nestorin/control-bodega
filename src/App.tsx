@@ -197,8 +197,14 @@ export default function App() {
 function LabelingRoute({ children }: { children: ReactNode }) {
   const { canQuery, profile } = useAuthorization();
   const { warehouseId: workingWarehouseId } = useWorkingWarehouseSelection();
-  const { primaryWarehouseId } = useWarehouseScope();
-  const labelingWarehouseId = workingWarehouseId ?? profile?.warehouseId ?? primaryWarehouseId;
+  const { primaryWarehouseId, accessibleWarehouseIds } = useWarehouseScope();
+  // Priority: explicit selection → first accessible warehouse (guaranteed in scope) → profile legacy → default
+  const labelingWarehouseId =
+    (workingWarehouseId && accessibleWarehouseIds.includes(workingWarehouseId)
+      ? workingWarehouseId
+      : primaryWarehouseId) ??
+    profile?.warehouseId ??
+    "piloto-1";
   const isLabelingEnabled = isLabelingUiEnabledForWarehouse(labelingWarehouseId);
 
   return (

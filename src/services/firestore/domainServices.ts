@@ -425,11 +425,18 @@ export class ReceptionService extends BaseService<ReceptionDoc> {
   async getByWarehouse(
     warehouseId: string,
     status?: ReceptionDoc["status"],
-  ): Promise<ReceptionDoc[]> {
+    limit?: number,
+    startAfter?: any,
+  ): Promise<{ data: ReceptionDoc[]; lastDoc?: any; hasMore: boolean }> {
     const whereClauses: Array<[string, any, any]> = [["warehouseId", "==", warehouseId]];
     if (status) whereClauses.push(["status", "==", status]);
-    const result = await this.getAll({ where: whereClauses });
-    return result.data;
+    const result = await this.getAll({
+      where: whereClauses,
+      orderBy: ["createdAt", "desc"],
+      limit,
+      startAfter,
+    });
+    return result;
   }
 
   async confirmReception(
