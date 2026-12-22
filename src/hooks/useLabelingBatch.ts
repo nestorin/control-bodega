@@ -56,34 +56,47 @@ export function useLabelingBatch() {
 
   const { submitLabelingBatchToLabeling } = useLabelingBatchCallables();
 
-  // Derived state
+  // Derived state - defensive guards against incomplete line data
   const totalEstimatedBoxes = useCallback(() => {
     let total = 0;
+    if (!lines || typeof lines.values !== "function") return 0;
     for (const line of lines.values()) {
-      total += line.estimatedBoxes;
+      if (line && typeof line.estimatedBoxes === "number") {
+        total += line.estimatedBoxes;
+      }
     }
     return total;
   }, [lines]);
 
   const totalPendingBoxes = useCallback(() => {
     let total = 0;
+    if (!lines || typeof lines.values !== "function") return 0;
     for (const line of lines.values()) {
-      const pending = line.assignedBoxes - line.returnedBoxes - line.approvedLossBoxes;
+      if (!line) continue;
+      const assigned = typeof line.assignedBoxes === "number" ? line.assignedBoxes : 0;
+      const returned = typeof line.returnedBoxes === "number" ? line.returnedBoxes : 0;
+      const approvedLoss = typeof line.approvedLossBoxes === "number" ? line.approvedLossBoxes : 0;
+      const pending = assigned - returned - approvedLoss;
       if (pending > 0) total += pending;
     }
     return total;
   }, [lines]);
 
   const isFullyReconciled = useCallback(() => {
+    if (!lines || typeof lines.values !== "function") return true;
     for (const line of lines.values()) {
-      const pending = line.assignedBoxes - line.returnedBoxes - line.approvedLossBoxes;
+      if (!line) continue;
+      const assigned = typeof line.assignedBoxes === "number" ? line.assignedBoxes : 0;
+      const returned = typeof line.returnedBoxes === "number" ? line.returnedBoxes : 0;
+      const approvedLoss = typeof line.approvedLossBoxes === "number" ? line.approvedLossBoxes : 0;
+      const pending = assigned - returned - approvedLoss;
       if (pending > 0) return false;
     }
     return true;
   }, [lines]);
 
   const canPlan = useCallback(() => {
-    return status === "draft" && lines.size > 0 && totalEstimatedBoxes() > 0;
+    return status === "draft" && lines && lines.size > 0 && totalEstimatedBoxes() > 0;
   }, [status, lines]);
 
   const canReconcile = useCallback(() => {
