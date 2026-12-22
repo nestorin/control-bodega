@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, type ReactNode, Component, ErrorInfo } from "react";
+import { useState, useEffect, useRef, type ReactNode } from "react";
 import { BrowserRouter, Route, Routes, useNavigate } from "react-router-dom";
 import { AuthProvider } from "@/context/AuthContext";
 import { ReceptionProvider, useReceptionContext } from "@/context/ReceptionContext";
@@ -16,77 +16,6 @@ import {
   normalizeMembershipWarehouses,
 } from "@/schemas/membership";
 
-// Error Boundary for Labeling module
-interface ErrorBoundaryState {
-  hasError: boolean;
-  error: Error | null;
-  errorInfo: ErrorInfo | null;
-}
-
-class LabelingErrorBoundary extends Component<
-  { children: ReactNode; fallback?: ReactNode },
-  ErrorBoundaryState
-> {
-  state: ErrorBoundaryState = { hasError: false, error: null, errorInfo: null };
-
-  static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, error, errorInfo: null };
-  }
-
-  componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-    console.error("[LabelingErrorBoundary] Caught error:", error, errorInfo);
-    this.setState({ error, errorInfo });
-  }
-
-  render() {
-    if (this.state.hasError) {
-      if (this.props.fallback) {
-        return this.props.fallback;
-      }
-      const err = this.state.error;
-      const info = this.state.errorInfo;
-      return (
-        <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
-          <div className="text-center max-w-md">
-            <h2 className="text-lg font-semibold text-gray-900 mb-2">Error en Etiquetado</h2>
-            <p className="text-gray-600 mb-4">
-              {err?.message ?? "Error inesperado"}
-            </p>
-            <details className="text-left text-xs text-gray-500 mb-4 p-2 bg-gray-100 rounded">
-              <summary>Stack trace del error</summary>
-              <pre style={{ maxHeight: "200px", overflow: "auto", textAlign: "left" }}>
-                {err?.stack}
-              </pre>
-            </details>
-            {info?.componentStack && (
-              <details className="text-left text-xs text-gray-500 mb-4 p-2 bg-gray-100 rounded">
-                <summary>Component stack (dónde falló)</summary>
-                <pre style={{ maxHeight: "300px", overflow: "auto", textAlign: "left" }}>
-                  {info.componentStack}
-                </pre>
-              </details>
-            )}
-            <div className="flex gap-2 justify-center">
-              <button
-                onClick={() => window.location.reload()}
-                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
-              >
-                Recargar página
-              </button>
-              <button
-                onClick={() => this.setState({ hasError: false, error: null, errorInfo: null })}
-                className="px-4 py-2 text-sm font-medium text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100"
-              >
-                Reintentar render
-              </button>
-            </div>
-          </div>
-        </div>
-      );
-    }
-    return this.props.children;
-  }
-}
 import Home from "./screens/Home";
 import Login from "./screens/Login";
 import Unauthorized from "./screens/Unauthorized";
@@ -138,6 +67,11 @@ import {
 import { useReceptionSession } from "@/domains/reception/useReceptionSession";
 import { LabelingBatchProvider } from "@/context/LabelingBatchContext";
 import { LabelingCatalogProvider } from "@/context/LabelingCatalogContext";
+import {
+  LabelingErrorBoundary,
+  LabelingBatchErrorBoundary,
+  LabelingCatalogErrorBoundary,
+} from "@/components/labeling/LabelingErrorBoundaries";
 
 const assetPathPrefix = "/assets";
 const imgPackage = `${assetPathPrefix}/4cca0.svg`;
@@ -173,6 +107,7 @@ type Screen =
   | "etiquetado-recibir"
   | "etiquetado-conciliar"
   | "etiquetado-detail";
+
 type NavItem =
   | "home"
   | "recepciones"
@@ -285,11 +220,15 @@ function LabelingRoute({ children }: { children: ReactNode }) {
         <LabelingUnavailable />
       ) : (
         <LabelingErrorBoundary>
-          <LabelingBatchProvider>
-            <LabelingCatalogProvider canQuery={canQuery} warehouseId={labelingWarehouseId}>
-              {children}
-            </LabelingCatalogProvider>
-          </LabelingBatchProvider>
+          <LabelingBatchErrorBoundary>
+            <LabelingBatchProvider>
+              <LabelingCatalogErrorBoundary>
+                <LabelingCatalogProvider canQuery={canQuery} warehouseId={labelingWarehouseId}>
+                  {children}
+                </LabelingCatalogProvider>
+              </LabelingCatalogErrorBoundary>
+            </LabelingBatchProvider>
+          </LabelingBatchErrorBoundary>
         </LabelingErrorBoundary>
       )}
     </ProtectedRoute>
