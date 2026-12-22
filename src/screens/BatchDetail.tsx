@@ -67,17 +67,21 @@ export function BatchDetail() {
   const [localLoading, setLocalLoading] = useState(true);
 
   useEffect(() => {
+    console.log("[BatchDetail] useEffect triggered", { batchId });
     if (!batchId) {
+      console.log("[BatchDetail] No batchId, navigating to /etiquetado");
       navigate("/etiquetado", { replace: true });
       return;
     }
 
     const load = async () => {
+      console.log("[BatchDetail] Loading batch detail", { batchId });
       setLocalLoading(true);
       try {
         await loadBatchDetail!(batchId);
+        console.log("[BatchDetail] Batch detail loaded", { currentBatch: !!currentBatch });
       } catch (e) {
-        console.error("Error loading batch detail:", e);
+        console.error("[BatchDetail] Error loading batch detail:", e);
       } finally {
         setLocalLoading(false);
       }
@@ -92,6 +96,18 @@ export function BatchDetail() {
   const hasWarehouseAccess =
     !batchWarehouseId || // Allow draft batches without warehouseId assigned yet
     warehouseIds.includes(batchWarehouseId);
+
+  console.log("[BatchDetail] Render", { 
+    batchId, 
+    localLoading, 
+    isLoading, 
+    error, 
+    hasCurrentBatch: !!currentBatch, 
+    currentBatchWarehouse: currentBatch?.warehouseId,
+    hasWarehouseAccess,
+    status,
+    linesSize: lines?.size
+  });
 
   // Compute derived metrics
   const totalEstimated = useMemo(() => {

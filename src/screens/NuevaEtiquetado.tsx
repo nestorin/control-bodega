@@ -29,7 +29,17 @@ export function NuevaEtiquetado() {
     [availablePallets, primaryWarehouseId],
   );
 
+  console.log("[NuevaEtiquetado] Render", { 
+    status, 
+    isLoading, 
+    error, 
+    catalogosLoading, 
+    availablePalletsCount: availablePallets?.length,
+    primaryWarehouseId 
+  });
+
   if (catalogosLoading) {
+    console.log("[NuevaEtiquetado] Showing catalogosLoading spinner");
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="text-center">

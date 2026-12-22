@@ -20,20 +20,22 @@ import {
 interface ErrorBoundaryState {
   hasError: boolean;
   error: Error | null;
+  errorInfo: ErrorInfo | null;
 }
 
 class LabelingErrorBoundary extends Component<
   { children: ReactNode; fallback?: ReactNode },
   ErrorBoundaryState
 > {
-  state: ErrorBoundaryState = { hasError: false, error: null };
+  state: ErrorBoundaryState = { hasError: false, error: null, errorInfo: null };
 
   static getDerivedStateFromError(error: Error): ErrorBoundaryState {
-    return { hasError: true, error };
+    return { hasError: true, error, errorInfo: null };
   }
 
   componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error("[LabelingErrorBoundary] Caught error:", error, errorInfo);
+    this.setState({ error, errorInfo });
   }
 
   render() {
@@ -41,23 +43,43 @@ class LabelingErrorBoundary extends Component<
       if (this.props.fallback) {
         return this.props.fallback;
       }
+      const err = this.state.error;
+      const info = this.state.errorInfo;
       return (
         <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
           <div className="text-center max-w-md">
             <h2 className="text-lg font-semibold text-gray-900 mb-2">Error en Etiquetado</h2>
             <p className="text-gray-600 mb-4">
-              {this.state.error?.message ?? "Error inesperado"}
+              {err?.message ?? "Error inesperado"}
             </p>
             <details className="text-left text-xs text-gray-500 mb-4 p-2 bg-gray-100 rounded">
-              <summary>Detalles técnicos</summary>
-              <pre>{this.state.error?.stack}</pre>
+              <summary>Stack trace del error</summary>
+              <pre style={{ maxHeight: "200px", overflow: "auto", textAlign: "left" }}>
+                {err?.stack}
+              </pre>
             </details>
-            <button
-              onClick={() => window.location.reload()}
-              className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
-            >
-              Recargar página
-            </button>
+            {info?.componentStack && (
+              <details className="text-left text-xs text-gray-500 mb-4 p-2 bg-gray-100 rounded">
+                <summary>Component stack (dónde falló)</summary>
+                <pre style={{ maxHeight: "300px", overflow: "auto", textAlign: "left" }}>
+                  {info.componentStack}
+                </pre>
+              </details>
+            )}
+            <div className="flex gap-2 justify-center">
+              <button
+                onClick={() => window.location.reload()}
+                className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
+              >
+                Recargar página
+              </button>
+              <button
+                onClick={() => this.setState({ hasError: false, error: null, errorInfo: null })}
+                className="px-4 py-2 text-sm font-medium text-blue-600 bg-blue-50 rounded-lg hover:bg-blue-100"
+              >
+                Reintentar render
+              </button>
+            </div>
           </div>
         </div>
       );

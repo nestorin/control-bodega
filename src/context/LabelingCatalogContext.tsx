@@ -129,14 +129,19 @@ export function LabelingCatalogProvider({
       // React StrictMode's effect replay) on the same request rather than
       // allowing empty catalogs to trigger an endless retry loop.
       if (loadingRequestRef.current) {
+        console.log("[LabelingCatalog] loadCatalogs: reusing existing request");
         return loadingRequestRef.current;
       }
 
+      console.log("[LabelingCatalog] loadCatalogs: starting", { canQuery, warehouseId, activeWarehouseId });
+
       if (!canQuery || !isFeatureEnabled("USE_FIRESTORE_LABELING_CATALOGOS") || !db) {
+        console.log("[LabelingCatalog] loadCatalogs: early return", { canQuery, featureEnabled: isFeatureEnabled("USE_FIRESTORE_LABELING_CATALOGOS"), db: !!db });
         return;
       }
 
       const targetWarehouseId = warehouseId?.trim() || activeWarehouseId;
+      console.log("[LabelingCatalog] loadCatalogs: targetWarehouseId", targetWarehouseId);
 
       const request = (async () => {
         dispatch({ type: "SET_LOADING", payload: true });
@@ -157,6 +162,13 @@ export function LabelingCatalogProvider({
               "Timeout loading available pallets",
             ),
           ]);
+          
+          console.log("[LabelingCatalog] loadCatalogs: results", { 
+            companiesStatus: companiesResult.status, 
+            palletsStatus: palletsResult.status,
+            palletsValue: palletsResult.status === "fulfilled" ? palletsResult.value?.length : undefined,
+            palletsReason: palletsResult.status === "rejected" ? palletsResult.reason : undefined
+          });
 
           if (palletsResult.status === "fulfilled") {
             const pallets = palletsResult.value;
