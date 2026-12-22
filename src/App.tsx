@@ -146,7 +146,7 @@ export default function App() {
                   <Route
                     path="/etiquetado"
                     element={
-                      <LabelingRoute>
+                      <LabelingRoute queryMode="DELIVERY">
                         <EtiquetadoDashboard />
                       </LabelingRoute>
                     }
@@ -154,7 +154,7 @@ export default function App() {
                   <Route
                     path="/etiquetado/nuevo"
                     element={
-                      <LabelingRoute>
+                      <LabelingRoute queryMode="DRAFT">
                         <NuevaEtiquetado />
                       </LabelingRoute>
                     }
@@ -162,7 +162,7 @@ export default function App() {
                   <Route
                     path="/etiquetado/entregar"
                     element={
-                      <LabelingRoute>
+                      <LabelingRoute queryMode="DELIVERY">
                         <EntregarEtiquetado />
                       </LabelingRoute>
                     }
@@ -170,7 +170,7 @@ export default function App() {
                   <Route
                     path="/etiquetado/recibir"
                     element={
-                      <LabelingRoute>
+                      <LabelingRoute queryMode="DELIVERY">
                         <RecibirEtiquetado />
                       </LabelingRoute>
                     }
@@ -178,7 +178,7 @@ export default function App() {
                   <Route
                     path="/etiquetado/conciliar"
                     element={
-                      <LabelingRoute>
+                      <LabelingRoute queryMode="DELIVERY">
                         <ConciliarEtiquetado />
                       </LabelingRoute>
                     }
@@ -186,7 +186,7 @@ export default function App() {
                   <Route
                     path="/etiquetado/:batchId"
                     element={
-                      <LabelingRoute>
+                      <LabelingRoute queryMode="DELIVERY">
                         <BatchDetail />
                       </LabelingRoute>
                     }
@@ -201,11 +201,16 @@ export default function App() {
   );
 }
 
-function LabelingRoute({ children }: { children: ReactNode }) {
+interface LabelingRouteProps {
+  children: ReactNode;
+  queryMode?: "DRAFT" | "DELIVERY";
+}
+
+function LabelingRoute({ children, queryMode = "DELIVERY" }: LabelingRouteProps) {
   const { canQuery, profile } = useAuthorization();
   const { warehouseId: workingWarehouseId } = useWorkingWarehouseSelection();
   const { primaryWarehouseId, accessibleWarehouseIds } = useWarehouseScope();
-  // Priority: explicit selection → first accessible warehouse (guaranteed in scope) → profile legacy → default
+  // Priority: explicit selection -> first accessible warehouse (guaranteed in scope) -> profile legacy -> default
   const resolvedWorkingWarehouseId = workingWarehouseId?.trim();
   const labelingWarehouseId =
     (resolvedWorkingWarehouseId && accessibleWarehouseIds.includes(resolvedWorkingWarehouseId)
@@ -235,7 +240,7 @@ function LabelingRoute({ children }: { children: ReactNode }) {
           <LabelingBatchErrorBoundary>
             <LabelingBatchProvider>
               <LabelingCatalogErrorBoundary>
-                <LabelingCatalogProvider canQuery={canQuery} warehouseId={labelingWarehouseId}>
+                <LabelingCatalogProvider canQuery={canQuery} warehouseId={labelingWarehouseId} queryMode={queryMode}>
                   {children}
                 </LabelingCatalogProvider>
               </LabelingCatalogErrorBoundary>

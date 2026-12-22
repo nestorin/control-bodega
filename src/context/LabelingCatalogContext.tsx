@@ -80,16 +80,20 @@ interface LabelingCatalogContextValue extends LabelingCatalogState {
 
 const LabelingCatalogContext = createContext<LabelingCatalogContextValue | null>(null);
 
+type CatalogQueryMode = "DRAFT" | "DELIVERY";
+
 interface LabelingCatalogProviderProps {
   children: ReactNode;
   canQuery: boolean;
   warehouseId?: string | null;
+  queryMode?: CatalogQueryMode;
 }
 
 export function LabelingCatalogProvider({
   children,
   canQuery,
   warehouseId,
+  queryMode = "DELIVERY",
 }: LabelingCatalogProviderProps) {
   const [state, dispatch] = useReducer(labelingCatalogReducer, initialState);
   const loadingRequestRef = useRef<Promise<void> | null>(null);
@@ -133,7 +137,7 @@ export function LabelingCatalogProvider({
         return loadingRequestRef.current;
       }
 
-      console.log("[LabelingCatalog] loadCatalogs: starting", { canQuery, warehouseId, activeWarehouseId });
+      console.log("[LabelingCatalog] loadCatalogs: starting", { canQuery, warehouseId, activeWarehouseId, queryMode });
 
       if (!canQuery || !isFeatureEnabled("USE_FIRESTORE_LABELING_CATALOGOS") || !db) {
         console.log("[LabelingCatalog] loadCatalogs: early return", { canQuery, featureEnabled: isFeatureEnabled("USE_FIRESTORE_LABELING_CATALOGOS"), db: !!db });
@@ -150,7 +154,7 @@ export function LabelingCatalogProvider({
         return;
       }
       
-      console.log("[LabelingCatalog] loadCatalogs: targetWarehouseId", targetWarehouseId);
+      console.log("[LabelingCatalog] loadCatalogs: targetWarehouseId", targetWarehouseId, "queryMode", queryMode);
 
       const request = (async () => {
         dispatch({ type: "SET_LOADING", payload: true });
@@ -159,14 +163,18 @@ export function LabelingCatalogProvider({
         try {
           const services = createFirestoreServices(db, ORGANIZATION_ID);
 
-          // Load labeling companies (if collection exists) + available pallets IN_LABELING
+          // Determine pallet status based on queryMode
+          // DRAFT mode: show RECEIVED/STORED pallets available for labeling
+          // DELIVERY mode: show IN_LABELING pallets for delivery/return
+          const palletStatus = queryMode === "DRAFT" ? ["RECEIVED", "STORED"] : "IN_LABELING";
+
+          // Load labeling companies (if collection exists) + available pallets
           const [companiesResult, palletsResult] = await Promise.allSettled([
             // Try to get labeling companies - may not exist yet
             Promise.resolve({ data: [] }),
-            // Get tarimas en IN_LABELING para el warehouse piloto
-            // Limit to 43 to comply with Firestore rules (isBoundedPalletQuery allows 1..43)
+            // Get tarimas according to queryMode
             withTimeout(
-              services.pallets.getByWarehouse(targetWarehouseId, "IN_LABELING", 43),
+              services.pallets.getByWarehouse(targetWarehouseId, palletStatus, 43),
               10000,
               "Timeout loading available pallets",
             ),
