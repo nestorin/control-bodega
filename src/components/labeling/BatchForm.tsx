@@ -34,6 +34,15 @@ export interface BatchFormProps {
   capturedPallets?: readonly CapturedPallet[];
   /** Module C must not move a captured batch beyond draft status. */
   draftOnly?: boolean;
+  /** Batch data passed via URL query params (fallback when backend doesn't return all fields). */
+  batchDataFromUrl?: {
+    companyId?: string;
+    companyName?: string;
+    scheduledDate?: string;
+    estimatedDeliveryTime?: string;
+    receiverName?: string;
+    deliveredByName?: string;
+  };
 }
 
 export function BatchForm({
@@ -43,6 +52,7 @@ export function BatchForm({
   capturedPallets = [],
   draftOnly = false,
   initialBatchId,
+  batchDataFromUrl,
 }: BatchFormProps) {
   // Catalog data
   const { labelingCompanies, availablePallets, catalogosLoading } = useLabelingCatalog();
@@ -76,22 +86,33 @@ export function BatchForm({
   const { currentBatch, lines, status } = useLabelingBatch();
   useEffect(() => {
     if (initialBatchId && currentBatch && currentBatch.batchId === initialBatchId) {
-      // Hydrate company fields
+      // Hydrate company fields - prefer backend data, fallback to URL params
       if (currentBatch.labelingCompanyId) {
         setCompanyId(currentBatch.labelingCompanyId);
         setCompanyName(currentBatch.labelingCompanyName || "");
+      } else if (batchDataFromUrl?.companyId) {
+        setCompanyId(batchDataFromUrl.companyId);
+        setCompanyName(batchDataFromUrl.companyName || "");
       }
       if (currentBatch.scheduledDate) {
         setScheduledDate(currentBatch.scheduledDate.split("T")[0]);
+      } else if (batchDataFromUrl?.scheduledDate) {
+        setScheduledDate(batchDataFromUrl.scheduledDate);
       }
       if (currentBatch.estimatedDeliveryTime) {
         setEstimatedDeliveryTime(currentBatch.estimatedDeliveryTime);
+      } else if (batchDataFromUrl?.estimatedDeliveryTime) {
+        setEstimatedDeliveryTime(batchDataFromUrl.estimatedDeliveryTime);
       }
       if (currentBatch.receiverName) {
         setReceiverName(currentBatch.receiverName);
+      } else if (batchDataFromUrl?.receiverName) {
+        setReceiverName(batchDataFromUrl.receiverName);
       }
       if (currentBatch.deliveredByName) {
         setDeliveredByName(currentBatch.deliveredByName);
+      } else if (batchDataFromUrl?.deliveredByName) {
+        setDeliveredByName(batchDataFromUrl.deliveredByName);
       }
 
       // Hydrate lines from the batch
@@ -111,7 +132,7 @@ export function BatchForm({
         setLineForms(hydratedLines);
       }
     }
-  }, [initialBatchId, currentBatch, lines]);
+  }, [initialBatchId, currentBatch, lines, batchDataFromUrl]);
 
   // Computed: available pallets for selection (grouped by trackingKey)
   const availablePalletsForSelect = useMemo(() => availablePallets, [availablePallets]);

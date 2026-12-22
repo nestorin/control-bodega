@@ -24,6 +24,16 @@ export function NuevaEtiquetado() {
   const { primaryWarehouseId } = useWarehouseScope();
   const [capturedPallets, setCapturedPallets] = useState<CapturedPallet[]>([]);
 
+  // Extract batch data from query params for editing
+  const batchDataFromUrl = {
+    companyId: searchParams.get("companyId") || undefined,
+    companyName: searchParams.get("companyName") || undefined,
+    scheduledDate: searchParams.get("scheduledDate") || undefined,
+    estimatedDeliveryTime: searchParams.get("estimatedDeliveryTime") || undefined,
+    receiverName: searchParams.get("receiverName") || undefined,
+    deliveredByName: searchParams.get("deliveredByName") || undefined,
+  };
+
   // Load existing batch if batchId is provided in URL
   useEffect(() => {
     if (batchIdFromUrl) {
@@ -122,6 +132,7 @@ export function NuevaEtiquetado() {
           warehouseId={primaryWarehouseId}
           capturedPallets={capturedPallets}
           draftOnly={!batchIdFromUrl}
+          batchDataFromUrl={batchDataFromUrl}
           captureSection={
             <PalletCapture onChange={setCapturedPallets} onScanSuccess={handleScanSuccess} />
           }

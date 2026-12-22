@@ -87,12 +87,24 @@ function ProgressBar({ batch }: { batch: any }) {
 /**
  * handleViewBatch - Navega al detalle del lote
  * Nota: El warehouseId del lote se valida desde Firestore, no del URL.
+ * Para lotes en draft, pasa datos adicionales por query params para editar.
  */
 function useBatchNavigation() {
   const navigate = useNavigate();
 
-  const handleViewBatch = (batchId: string) => {
-    navigate(`/etiquetado/${batchId}`);
+  const handleViewBatch = (batchId: string, batchData?: any) => {
+    const params = new URLSearchParams();
+    if (batchData && batchData.status === "draft") {
+      // Pasar datos del lote para editar
+      if (batchData.labelingCompanyId) params.set("companyId", batchData.labelingCompanyId);
+      if (batchData.labelingCompanyName) params.set("companyName", batchData.labelingCompanyName);
+      if (batchData.scheduledDate) params.set("scheduledDate", batchData.scheduledDate);
+      if (batchData.estimatedDeliveryTime) params.set("estimatedDeliveryTime", batchData.estimatedDeliveryTime);
+      if (batchData.receiverName) params.set("receiverName", batchData.receiverName);
+      if (batchData.deliveredByName) params.set("deliveredByName", batchData.deliveredByName);
+    }
+    const queryString = params.toString();
+    navigate(`/etiquetado/${batchId}${queryString ? `?${queryString}` : ""}`);
   };
 
   return { handleViewBatch };
@@ -371,7 +383,7 @@ export function EtiquetadoDashboard() {
                       <tr
                         key={batch.batchId}
                         className="border-t border-gray-100 hover:bg-gray-50 cursor-pointer"
-                        onClick={() => handleViewBatch(batch.batchId)}
+                        onClick={() => handleViewBatch(batch.batchId, batch)}
                       >
                         <td className="p-3">
                           <div className="font-mono font-medium text-gray-900">{batch.batchId}</div>
@@ -417,7 +429,7 @@ export function EtiquetadoDashboard() {
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
-                              handleViewBatch(batch.batchId);
+                              handleViewBatch(batch.batchId, batch);
                             }}
                             className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-medium text-blue-600 bg-blue-50 rounded hover:bg-blue-100"
                           >
