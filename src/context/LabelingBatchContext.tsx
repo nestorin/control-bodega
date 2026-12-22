@@ -803,8 +803,34 @@ export function LabelingBatchProvider({ children, initialState }: any) {
 
   const value = useMemo(
     () => {
-      try {
+      // Defensive: ensure state is a valid object with expected keys
+      if (!state || typeof state !== "object" || Array.isArray(state)) {
+        console.error("[LabelingBatchProvider] Invalid state detected:", state);
         return {
+          ...defaultInitialState,
+          createBatch,
+          planBatch,
+          cancelBatch,
+          addLine,
+          updateLine,
+          removeLine,
+          confirmHandoff,
+          registerReturn,
+          createOutputPallets,
+          reconcileBatch,
+          closeBatch,
+          cancelBatchWithReversal,
+          resolveDiscrepancy,
+          setEvidenceRef,
+          setError,
+          setLoading,
+          resetAll,
+          loadBatchDetail,
+        };
+      }
+
+      try {
+        const valueObj = {
           ...state,
           createBatch,
           planBatch,
@@ -825,9 +851,39 @@ export function LabelingBatchProvider({ children, initialState }: any) {
           resetAll,
           loadBatchDetail,
         };
+
+        const keys = Object.keys(valueObj);
+        if (keys.length === 0) {
+          console.error("[LabelingBatchProvider] Computed value has no keys! state:", state);
+        } else {
+          console.log("[LabelingBatchProvider] Render, value keys:", keys);
+        }
+
+        return valueObj;
       } catch (e) {
         console.error("[LabelingBatchProvider] value computation error:", e);
-        throw e;
+        // Return minimal valid value to prevent cascade failure
+        return {
+          ...defaultInitialState,
+          createBatch,
+          planBatch,
+          cancelBatch,
+          addLine,
+          updateLine,
+          removeLine,
+          confirmHandoff,
+          registerReturn,
+          createOutputPallets,
+          reconcileBatch,
+          closeBatch,
+          cancelBatchWithReversal,
+          resolveDiscrepancy,
+          setEvidenceRef,
+          setError,
+          setLoading,
+          resetAll,
+          loadBatchDetail,
+        };
       }
     },
     [
@@ -851,8 +907,6 @@ export function LabelingBatchProvider({ children, initialState }: any) {
       resetAll,
     ],
   );
-
-  console.log("[LabelingBatchProvider] Render, value keys:", Object.keys(value));
 
   return <LabelingBatchContext.Provider value={value}>{children}</LabelingBatchContext.Provider>;
 }
