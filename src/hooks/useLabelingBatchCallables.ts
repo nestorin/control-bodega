@@ -732,24 +732,56 @@ export function useGetLabelingBatchDetail() {
 // ============================================
 
 export function useLabelingBatchCallables() {
+  // Call all hooks at top level - Rules of Hooks compliance
+  const createBatch = useCreateBatch();
+  const submitLabelingBatchToLabeling = useSubmitLabelingBatchToLabeling();
+  const addBatchLine = useAddBatchLine();
+  const planLabelingBatch = usePlanLabelingBatch();
+  const scanSourcePallet = useScanSourcePallet();
+  const scanSourcePalletExtended = useScanSourcePalletExtended();
+  const confirmHandoff = useConfirmHandoff();
+  const registerReturn = useRegisterReturn();
+  const createOutputPallets = useCreateOutputPallets();
+  const reconcileLabelingBatch = useReconcileLabelingBatch();
+  const closeLabelingBatch = useCloseLabelingBatch();
+  const cancelLabelingBatch = useCancelLabelingBatch();
+  const getLabelingBatchDashboard = useGetLabelingBatchDashboard();
+  const getLabelingBatchDetail = useGetLabelingBatchDetail();
+
+  // Memoize the returned object (no hooks inside)
   return useMemo(
     () => ({
-      createBatch: useCreateBatch(),
-      submitLabelingBatchToLabeling: useSubmitLabelingBatchToLabeling(),
-      addBatchLine: useAddBatchLine(),
-      planLabelingBatch: usePlanLabelingBatch(),
-      scanSourcePallet: useScanSourcePallet(),
-      scanSourcePalletExtended: useScanSourcePalletExtended(),
-      confirmHandoff: useConfirmHandoff(),
-      registerReturn: useRegisterReturn(),
-      createOutputPallets: useCreateOutputPallets(),
-      reconcileLabelingBatch: useReconcileLabelingBatch(),
-      closeLabelingBatch: useCloseLabelingBatch(),
-      cancelLabelingBatch: useCancelLabelingBatch(),
-      getLabelingBatchDashboard: useGetLabelingBatchDashboard(),
-      getLabelingBatchDetail: useGetLabelingBatchDetail(),
+      createBatch,
+      submitLabelingBatchToLabeling,
+      addBatchLine,
+      planLabelingBatch,
+      scanSourcePallet,
+      scanSourcePalletExtended,
+      confirmHandoff,
+      registerReturn,
+      createOutputPallets,
+      reconcileLabelingBatch,
+      closeLabelingBatch,
+      cancelLabelingBatch,
+      getLabelingBatchDashboard,
+      getLabelingBatchDetail,
     }),
-    [],
+    [
+      createBatch,
+      submitLabelingBatchToLabeling,
+      addBatchLine,
+      planLabelingBatch,
+      scanSourcePallet,
+      scanSourcePalletExtended,
+      confirmHandoff,
+      registerReturn,
+      createOutputPallets,
+      reconcileLabelingBatch,
+      closeLabelingBatch,
+      cancelLabelingBatch,
+      getLabelingBatchDashboard,
+      getLabelingBatchDetail,
+    ],
   );
 }
 
