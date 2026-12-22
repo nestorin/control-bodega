@@ -149,6 +149,9 @@ export default function RecepcionCompletada() {
           user?.displayName || (profile as unknown as { displayName?: string } | null)?.displayName,
       })
     : null;
+  const docLoaded = observeReception && !loading && !!receptionDoc;
+  const palletsLoaded = !palletsLoading && pallets.length > 0;
+  const docFailed = observeReception && !loading && !receptionDoc;
   const reportLoadFailed =
     !!receptionError ||
     !!palletsError ||
@@ -159,13 +162,31 @@ export default function RecepcionCompletada() {
     reportInput?.evidenceId || `orden_${currentReception?.ocFolio ?? "recepción"}.pdf`;
   const evidencia = reportInput?.evidenceId || `orden_${ocFolio}.pdf`;
 
+  // Log state for debugging
+  console.log("[RecepcionCompletada] State:", {
+    observeReception,
+    loading,
+    palletsLoading,
+    receptionError: receptionError?.message,
+    palletsError: palletsError?.message,
+    hasDoc: !!receptionDoc,
+    docStatus: receptionDoc?.status,
+    palletsCount: pallets.length,
+    reportReady,
+    reportLoadFailed,
+    canConfirm: canQuery && firestoreReady && fsServices && receptionId && receptionDoc?.status === "IN_PROGRESS",
+  });
+
   // If reception is IN_PROGRESS but not yet CONFIRMED, allow confirming from here
+  // Only allow if we successfully loaded the document, no error, and it's in the right state
   const canConfirm =
     canQuery &&
     firestoreReady &&
     fsServices &&
     receptionId &&
-    receptionDoc?.status === "IN_PROGRESS";
+    receptionDoc?.status === "IN_PROGRESS" &&
+    !receptionError &&
+    !loading;
 
   async function handleConfirm() {
     if (!canConfirm || !fsServices || !receptionId || confirming) return;
@@ -316,7 +337,22 @@ export default function RecepcionCompletada() {
           Cargando la información completa para preparar el reporte…
         </p>
       )}
-      {reportLoadFailed && (
+      {reportLoadFailed && palletsLoaded && (
+        <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
+          <p role="alert">
+            Se cargaron las tarimas ({pallets.length}), pero no se pudo leer el documento de la recepción.
+            El reporte completo no está disponible, pero las tarimas se registraron correctamente.
+          </p>
+          <button
+            type="button"
+            onClick={() => void Promise.all([refreshReception(), refreshPallets()])}
+            className="mt-2 rounded border border-amber-700 px-3 py-1 font-semibold"
+          >
+            Reintentar carga del documento
+          </button>
+        </div>
+      )}
+      {reportLoadFailed && !palletsLoaded && (
         <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           <p role="alert">
             No se pudo cargar la información del reporte completo. No se generó un PDF parcial.
