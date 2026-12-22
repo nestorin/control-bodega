@@ -54,8 +54,8 @@ export function BatchForm({
   // Local form state
   const [companyId, setCompanyId] = useState<string>("");
   const [companyName, setCompanyName] = useState<string>("");
-  const [scheduledDate, setScheduledDate] = useState<string>(
-    () => new Date().toISOString().slice(0, 10),
+  const [scheduledDate, setScheduledDate] = useState<string>(() =>
+    new Date().toISOString().slice(0, 10),
   );
   const [estimatedDeliveryTime, setEstimatedDeliveryTime] = useState<string>("");
   const [receiverName, setReceiverName] = useState<string>("");
