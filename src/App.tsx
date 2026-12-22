@@ -284,22 +284,7 @@ function LabelingRoute({ children }: { children: ReactNode }) {
       {!isLabelingEnabled ? (
         <LabelingUnavailable />
       ) : (
-        <LabelingErrorBoundary
-          fallback={
-            <div className="min-h-screen flex items-center justify-center bg-gray-50 p-4">
-              <div className="text-center max-w-md">
-                <h2 className="text-lg font-semibold text-gray-900 mb-2">Error cargando Etiquetado</h2>
-                <p className="text-gray-600 mb-4">No se pudo inicializar el módulo. Recargue la página.</p>
-                <button
-                  onClick={() => window.location.reload()}
-                  className="px-4 py-2 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700"
-                >
-                  Recargar
-                </button>
-              </div>
-            </div>
-          }
-        >
+        <LabelingErrorBoundary>
           <LabelingBatchProvider>
             <LabelingCatalogProvider canQuery={canQuery} warehouseId={labelingWarehouseId}>
               {children}
