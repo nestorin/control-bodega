@@ -18,7 +18,8 @@ function createLabelingErrorBoundary(name: string) {
     }
 
     componentDidCatch(error: Error, errorInfo: ErrorInfo) {
-      console.error("[" + name + "] Caught error:", error, errorInfo);
+      console.error("[" + name + "] Caught error:", error);
+      console.error("[" + name + "] Component stack:", errorInfo?.componentStack);
       this.setState({ error, errorInfo });
     }
 

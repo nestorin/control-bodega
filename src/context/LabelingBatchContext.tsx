@@ -802,27 +802,34 @@ export function LabelingBatchProvider({ children, initialState }: any) {
   );
 
   const value = useMemo(
-    () => ({
-      ...state,
-      createBatch,
-      planBatch,
-      cancelBatch,
-      addLine,
-      updateLine,
-      removeLine,
-      confirmHandoff,
-      registerReturn,
-      createOutputPallets,
-      reconcileBatch,
-      closeBatch,
-      cancelBatchWithReversal,
-      resolveDiscrepancy,
-      setEvidenceRef,
-      setError,
-      setLoading,
-      resetAll,
-      loadBatchDetail,
-    }),
+    () => {
+      try {
+        return {
+          ...state,
+          createBatch,
+          planBatch,
+          cancelBatch,
+          addLine,
+          updateLine,
+          removeLine,
+          confirmHandoff,
+          registerReturn,
+          createOutputPallets,
+          reconcileBatch,
+          closeBatch,
+          cancelBatchWithReversal,
+          resolveDiscrepancy,
+          setEvidenceRef,
+          setError,
+          setLoading,
+          resetAll,
+          loadBatchDetail,
+        };
+      } catch (e) {
+        console.error("[LabelingBatchProvider] value computation error:", e);
+        throw e;
+      }
+    },
     [
       state,
       createBatch,
@@ -844,6 +851,8 @@ export function LabelingBatchProvider({ children, initialState }: any) {
       resetAll,
     ],
   );
+
+  console.log("[LabelingBatchProvider] Render, value keys:", Object.keys(value));
 
   return <LabelingBatchContext.Provider value={value}>{children}</LabelingBatchContext.Provider>;
 }
