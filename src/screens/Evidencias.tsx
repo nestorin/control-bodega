@@ -550,10 +550,15 @@ export default function Evidencias() {
 
       const warehouseResults = await Promise.all(
         queryWarehouseIds.map(async (warehouseId) => {
-          const [receptions, shipments] = await Promise.all([
+          const [receptionsResult, shipments] = await Promise.all([
             fsServices.receptions.getByWarehouse(warehouseId),
             fsServices.shipments.getByWarehouse(warehouseId),
           ]);
+          // ReceptionService.getByWarehouse retorna { data, lastDoc, hasMore },
+          // no un array. ShipmentService.getByWarehouse retorna el array directo.
+          const receptions = Array.isArray(receptionsResult)
+            ? receptionsResult
+            : receptionsResult?.data ?? [];
           return {
             receptions: receptions
               .filter(
