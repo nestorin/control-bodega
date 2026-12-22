@@ -1496,7 +1496,8 @@ function Paso2({
     const exact = await fsServices.pallets.getByQR(rawId, [warehouseId]);
     if (exact) return exact;
     // The printed code may differ in casing from the stored identifier.
-    const pallets = await fsServices.pallets.getByWarehouse(warehouseId);
+    // Limit to 43 to comply with Firestore rules (isBoundedPalletQuery allows 1..43)
+    const pallets = await fsServices.pallets.getByWarehouse(warehouseId, undefined, 43);
     return (
       pallets.find((pallet: PalletDoc) => sameTarimaQr(pallet.qrIdentifier ?? "", rawId)) ?? null
     );

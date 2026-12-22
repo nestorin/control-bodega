@@ -150,8 +150,9 @@ export function LabelingCatalogProvider({
             // Try to get labeling companies - may not exist yet
             Promise.resolve({ data: [] }),
             // Get tarimas en IN_LABELING para el warehouse piloto
+            // Limit to 43 to comply with Firestore rules (isBoundedPalletQuery allows 1..43)
             withTimeout(
-              services.pallets.getByWarehouse(targetWarehouseId, "IN_LABELING"),
+              services.pallets.getByWarehouse(targetWarehouseId, "IN_LABELING", 43),
               10000,
               "Timeout loading available pallets",
             ),
