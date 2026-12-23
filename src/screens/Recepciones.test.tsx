@@ -73,7 +73,9 @@ vi.mock("@/services/firestore", () => ({
       ? {
           receptions: {
             getByWarehouse: vi.fn(async (warehouseId: string) =>
-              warehouseId === "wh_tehuacan_1" ? firestoreScenario.receptions : [],
+              warehouseId === "wh_tehuacan_1"
+                ? { data: firestoreScenario.receptions, lastDoc: undefined, hasMore: false }
+                : { data: [], lastDoc: undefined, hasMore: false },
             ),
             getById: vi.fn(async () => firestoreScenario.reception),
             getLines: vi.fn(async () => firestoreScenario.lines),

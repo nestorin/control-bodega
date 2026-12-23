@@ -627,7 +627,8 @@ export default function Recepciones({
       );
 
       const fulfilled = results.filter(
-        (result): result is PromiseFulfilledResult<ReceptionDoc[]> => result.status === "fulfilled",
+        (result): result is PromiseFulfilledResult<{ data: ReceptionDoc[]; lastDoc?: any; hasMore: boolean }> =>
+          result.status === "fulfilled",
       );
 
       if (fulfilled.length === 0) {
@@ -646,7 +647,9 @@ export default function Recepciones({
       }
 
       // Partial failures keep the successful warehouses visible.
-      const allReceptions = mergeById(fulfilled.flatMap((result) => result.value));
+      const allReceptions = mergeById(
+        fulfilled.flatMap((result) => (result.value as { data: ReceptionDoc[] }).data)
+      );
       setListaLocal(allReceptions.map(toReceptionView));
       setLoadingFs(false);
     };
@@ -875,7 +878,7 @@ export default function Recepciones({
       const allReceptions: any[] = [];
       for (const warehouseId of accessibleWarehouseIds) {
         const warehouseReceptions = await fsServices.receptions.getByWarehouse(warehouseId);
-        allReceptions.push(...warehouseReceptions);
+        allReceptions.push(...(warehouseReceptions as { data: ReceptionDoc[] }).data);
       }
       setListaLocal(allReceptions.map(toReceptionView));
     } catch (error) {
@@ -1065,7 +1068,7 @@ export default function Recepciones({
                 )
                   .then((results) => {
                     const fulfilled = results.filter(
-                      (result): result is PromiseFulfilledResult<ReceptionDoc[]> =>
+                      (result): result is PromiseFulfilledResult<{ data: ReceptionDoc[]; lastDoc?: any; hasMore: boolean }> =>
                         result.status === "fulfilled",
                     );
                     if (fulfilled.length === 0) {
@@ -1082,7 +1085,9 @@ export default function Recepciones({
                       setLoadingFs(false);
                       return;
                     }
-                    const allReceptions = mergeById(fulfilled.flatMap((result) => result.value));
+                    const allReceptions = mergeById(
+                      fulfilled.flatMap((result) => (result.value as { data: ReceptionDoc[] }).data)
+                    );
                     const converted = allReceptions.map(toReceptionView);
                     setListaLocal(converted);
                     setLoadingFs(false);
