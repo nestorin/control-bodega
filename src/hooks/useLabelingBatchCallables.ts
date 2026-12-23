@@ -555,7 +555,9 @@ interface ProvisionMembershipResult {
 
 export function useProvisionMembershipForUser() {
   const callable = useMemo(
-    () => httpsCallable<any, ProvisionMembershipResult>(getFunctionsForCallable(), "provisionMembershipForUser"),
+    // snake_case is the deployed function name; camelCase resolves to a 404
+    // that the callable SDK surfaces as "internal".
+    () => httpsCallable<any, ProvisionMembershipResult>(getFunctionsForCallable(), "provision_membership_for_user"),
     [],
   );
 

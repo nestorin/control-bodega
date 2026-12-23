@@ -4,7 +4,7 @@
  * Custom hooks that consume the labeling contexts and provide typed APIs.
  */
 
-import { useCallback } from "react";
+import { useCallback, useRef } from "react";
 import { useLabelingBatchContext } from "@/context/LabelingBatchContext";
 import { useLabelingBatchCallables } from "@/hooks/useLabelingBatchCallables";
 import type {
@@ -107,6 +107,11 @@ export function useLabelingBatch() {
     return status === "reconciling";
   }, [status]);
 
+  // Stable idempotency key per (batch, version): retries of the same
+  // submission reuse it, so a timeout or a double click can never apply the
+  // transition twice.
+  const submitOperationRef = useRef<{ key: string; id: string } | null>(null);
+
   // Submit batch to labeling (planned -> in_progress)
   const submitToLabeling = useCallback(async () => {
     if (!currentBatch || status !== "planned") return;
@@ -116,16 +121,30 @@ export function useLabelingBatch() {
     }
     try {
       setError(null);
-      // Build pallets payload from lines
-      const pallets = Array.from(lines.values()).map((line: any) => ({
-        palletId: line.lineId,
-        sourceQr: line.sourceQr || "",
-        confirmedBoxes: line.estimatedBoxes,
-      }));
+      // The backend validates every submission against the persisted
+      // sourcePallets of each line: palletId, qrIdentifier and boxes must
+      // match exactly. A line has no top-level sourceQr, so the payload is
+      // built from those snapshots (one entry per source pallet).
+      const pallets = Array.from(lines.values()).flatMap((line: any) =>
+        (Array.isArray(line.sourcePallets) ? line.sourcePallets : []).map((source: any) => ({
+          palletId: source.palletId,
+          sourceQr: source.qrIdentifier,
+          confirmedBoxes: source.boxes,
+        })),
+      );
+      if (pallets.length === 0) {
+        setError("El lote no tiene tarimas con identidad persistida para enviar");
+        return;
+      }
+      const operationKey = `${currentBatch.batchId}:${version}`;
+      if (!submitOperationRef.current || submitOperationRef.current.key !== operationKey) {
+        submitOperationRef.current = { key: operationKey, id: crypto.randomUUID() };
+      }
       await submitLabelingBatchToLabeling({
         batchId: currentBatch.batchId,
         warehouseId: currentBatch.warehouseId,
         expectedVersion: version,
+        operationId: submitOperationRef.current.id,
         pallets,
       });
       // Reload batch detail to get updated status

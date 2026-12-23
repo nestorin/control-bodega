@@ -144,7 +144,10 @@ async function provisionMembership(firestore: Firestore, user: User): Promise<Us
     const { app } = await import("@/lib/firebase");
     const functions = app ? getFunctions(app) : undefined;
     if (functions) {
-      const callable = httpsCallable<{}, { status: "created" | "existing" }>(functions, "provisionMembershipForUser");
+      // The deployed function name is snake_case (provision_membership_for_user);
+      // the callable URL is exact-match — camelCase resolves to a 404 that the
+      // SDK surfaces as "internal".
+      const callable = httpsCallable<{}, { status: "created" | "existing" }>(functions, "provision_membership_for_user");
       await callable({});
       // Callable succeeded; now read the created membership
     }
