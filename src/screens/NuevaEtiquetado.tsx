@@ -5,7 +5,7 @@
  * Aquí solo se muestran las tarimas capturadas y se confirma el lote a etiquetado.
  */
 
-import { useCallback, useState, useEffect } from "react";
+import { useCallback, useState, useEffect, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 import { BatchForm } from "@/components/labeling/BatchForm";
 import { PalletCapture } from "@/components/labeling/PalletCapture";
@@ -23,8 +23,8 @@ export function NuevaEtiquetado() {
   const { primaryWarehouseId } = useWarehouseScope();
   const [capturedPallets, setCapturedPallets] = useState<CapturedPallet[]>([]);
 
-  // Extract batch data from query params for editing
-  const batchDataFromUrl = {
+  // Extract batch data from query params for editing (fallback)
+  const urlBatchData = {
     companyId: searchParams.get("companyId") || undefined,
     companyName: searchParams.get("companyName") || undefined,
     scheduledDate: searchParams.get("scheduledDate") || undefined,
@@ -32,6 +32,21 @@ export function NuevaEtiquetado() {
     receiverName: searchParams.get("receiverName") || undefined,
     deliveredByName: searchParams.get("deliveredByName") || undefined,
   };
+
+  // Compute batchDataFromUrl: prefer currentBatch data when editing, fallback to URL params
+  const batchDataFromUrl = useMemo(() => {
+    if (currentBatch && currentBatch.batchId === batchIdFromUrl) {
+      return {
+        companyId: currentBatch.labelingCompanyId || urlBatchData.companyId,
+        companyName: currentBatch.labelingCompanyName || urlBatchData.companyName,
+        scheduledDate: currentBatch.scheduledDate?.split("T")[0] || urlBatchData.scheduledDate,
+        estimatedDeliveryTime: currentBatch.estimatedDeliveryTime || urlBatchData.estimatedDeliveryTime,
+        receiverName: currentBatch.receiverName || urlBatchData.receiverName,
+        deliveredByName: currentBatch.deliveredByName || urlBatchData.deliveredByName,
+      };
+    }
+    return urlBatchData;
+  }, [currentBatch, batchIdFromUrl, urlBatchData]);
 
   // Load existing batch if batchId is provided in URL
   useEffect(() => {
