@@ -1,10 +1,8 @@
 /**
- * BatchForm — Formulario para crear/planificar un lote de etiquetado
+ * BatchForm — Formulario para confirmar lote a etiquetado
  *
- * Permite:
- * - Seleccionar empresa etiquetadora + nombre receptor
- * - Agregar líneas: producto (filtrado por lotControlled/expiryControlled), lote, caducidad, cajas/pallets estimados
- * - Guardar borrador o Planificar (valida que todas las líneas tengan campos requeridos)
+ * Muestra las tarimas capturadas y permite confirmar el lote a etiquetado.
+ * No permite agregar líneas manuales ni guardar borradores.
  */
 
 import { useState, useCallback, useMemo, useEffect, type ReactNode } from "react";
@@ -13,15 +11,6 @@ import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useLabelingBatchCallables } from "@/hooks/useLabelingBatchCallables";
 import type { CapturedPallet, DraftSourcePallet } from "@/types/labeling";
 import { buildTrackingKey } from "@/services/labeling/trackingKey";
-
-interface LineFormData {
-  trackingKey: string;
-  productId: string;
-  lot: string;
-  expiry: string; // YYYY-MM-DD
-  estimatedBoxes: number;
-  estimatedPallets: number;
-}
 
 export interface BatchFormProps {
   onClose?: () => void;
@@ -61,7 +50,7 @@ export function BatchForm({
   const { labelingCompanies, availablePallets, catalogosLoading } = useLabelingCatalog();
 
   // Batch operations
-  const { loadBatchDetail, setError } = useLabelingBatch();
+  const { loadBatchDetail, setError, currentBatch } = useLabelingBatch();
   const { createBatch: persistBatch, planLabelingBatch: persistPlanBatch } =
     useLabelingBatchCallables();
 
@@ -74,7 +63,6 @@ export function BatchForm({
   const [estimatedDeliveryTime, setEstimatedDeliveryTime] = useState<string>("");
   const [receiverName, setReceiverName] = useState<string>("");
   const [deliveredByName, setDeliveredByName] = useState<string>("");
-  const [lineForms, setLineForms] = useState<LineFormData[]>([]);
   const [isSubmitting, setIsSubmitting] = useState(false);
   // Local state for captured pallets - initialized from prop, updated via callback
   const [capturedPallets, setCapturedPallets] = useState<CapturedPallet[]>(() => [...capturedPalletsProp]);
@@ -86,184 +74,6 @@ export function BatchForm({
 
   const activeWarehouseId = warehouseId?.trim() ?? "";
 
-  // Wrapper to update both internal state and notify parent
-  const handleCapturedPalletsChange = useCallback((pallets: CapturedPallet[]) => {
-    setCapturedPallets(pallets);
-    onCapturedPalletsChange?.(pallets);
-  }, []);
-
-  // Load existing batch for editing
-  useEffect(() => {
-    if (initialBatchId) {
-      loadBatchDetail!(initialBatchId);
-    }
-  }, [initialBatchId, loadBatchDetail]);
-
-  // Hydrate form state when editing existing batch
-  const { currentBatch, lines, status } = useLabelingBatch();
-  useEffect(() => {
-    if (initialBatchId && currentBatch && currentBatch.batchId === initialBatchId) {
-      // Hydrate company fields - prefer backend data, fallback to URL params
-      if (currentBatch.labelingCompanyId) {
-        setCompanyId(currentBatch.labelingCompanyId);
-        setCompanyName(currentBatch.labelingCompanyName || "");
-      } else if (batchDataFromUrl?.companyId) {
-        setCompanyId(batchDataFromUrl.companyId);
-        setCompanyName(batchDataFromUrl.companyName || "");
-      }
-      if (currentBatch.scheduledDate) {
-        setScheduledDate(currentBatch.scheduledDate.split("T")[0]);
-      } else if (batchDataFromUrl?.scheduledDate) {
-        setScheduledDate(batchDataFromUrl.scheduledDate);
-      }
-      if (currentBatch.estimatedDeliveryTime) {
-        setEstimatedDeliveryTime(currentBatch.estimatedDeliveryTime);
-      } else if (batchDataFromUrl?.estimatedDeliveryTime) {
-        setEstimatedDeliveryTime(batchDataFromUrl.estimatedDeliveryTime);
-      }
-      if (currentBatch.receiverName) {
-        setReceiverName(currentBatch.receiverName);
-      } else if (batchDataFromUrl?.receiverName) {
-        setReceiverName(batchDataFromUrl.receiverName);
-      }
-      if (currentBatch.deliveredByName) {
-        setDeliveredByName(currentBatch.deliveredByName);
-      } else if (batchDataFromUrl?.deliveredByName) {
-        setDeliveredByName(batchDataFromUrl.deliveredByName);
-      }
-
-      // Hydrate lines from the batch
-      if (lines.size > 0) {
-        const hydratedLines: LineFormData[] = [];
-        const hydratedCapturedPallets: CapturedPallet[] = [];
-        for (const line of lines.values()) {
-          const typedLine = line as any;
-          hydratedLines.push({
-            trackingKey: typedLine.trackingKey || "",
-            productId: typedLine.productId || "",
-            lot: typedLine.lotSnapshot || typedLine.lotKey || "",
-            expiry: typedLine.expiryKey || typedLine.expiryDate || "",
-            estimatedBoxes: typedLine.estimatedBoxes || 0,
-            estimatedPallets: typedLine.estimatedPallets || 0,
-          });
-          // Restore captured pallets from sourcePallets in the batch lines
-          if (typedLine.sourcePallets && Array.isArray(typedLine.sourcePallets)) {
-            for (const sp of typedLine.sourcePallets) {
-              hydratedCapturedPallets.push({
-                qr: sp.qrIdentifier,
-                palletId: sp.palletId,
-                productId: sp.productId,
-                productName: typedLine.productSnapshot?.name || "",
-                lot: sp.lot,
-                expiryDate: sp.expiryDate,
-                boxes: sp.boxes,
-                warehouseId: "", // Will be set from context
-                status: "VALID",
-                isDuplicate: false,
-              });
-            }
-          }
-        }
-        setLineForms(hydratedLines);
-        // Also restore capturedPallets from the batch's sourcePallets
-        if (hydratedCapturedPallets.length > 0) {
-          setCapturedPallets(hydratedCapturedPallets);
-        }
-      }
-    }
-  }, [initialBatchId, currentBatch, lines, batchDataFromUrl]);
-
-  // Computed: available pallets for selection (grouped by trackingKey)
-  const availablePalletsForSelect = useMemo(() => availablePallets, [availablePallets]);
-
-  const capturedLineForms = useMemo<LineFormData[]>(() => {
-    const grouped = new Map<string, LineFormData>();
-
-    for (const pallet of capturedPallets) {
-      const expiry = pallet.expiryDate ?? "";
-      const trackingKey = buildTrackingKey(pallet.productId, pallet.lot, expiry);
-      const existing = grouped.get(trackingKey);
-      if (existing) {
-        existing.estimatedBoxes += pallet.boxes;
-        existing.estimatedPallets += 1;
-      } else {
-        grouped.set(trackingKey, {
-          trackingKey,
-          productId: pallet.productId,
-          lot: pallet.lot,
-          expiry,
-          estimatedBoxes: pallet.boxes,
-          estimatedPallets: 1,
-        });
-      }
-    }
-
-    return [...grouped.values()];
-  }, [capturedPallets]);
-
-  // Manual lines retain their existing behavior. Captured lines are only an
-  // adapter into the existing draft-line save path; they do not reserve stock.
-  // Deduplicate by trackingKey: captured lines should merge with existing lines
-  // instead of doubling the box counts (fixes 48->96 regression).
-  const draftLineForms = useMemo(() => {
-    const merged = new Map<string, LineFormData>();
-    
-    // First, add all manual lines (from backend hydration or user input)
-    for (const line of lineForms) {
-      merged.set(line.trackingKey, { ...line });
-    }
-    
-    // Then merge captured lines, adding boxes to existing or creating new
-    for (const captured of capturedLineForms) {
-      const existing = merged.get(captured.trackingKey);
-      if (existing) {
-        existing.estimatedBoxes += captured.estimatedBoxes;
-        existing.estimatedPallets += captured.estimatedPallets;
-      } else {
-        merged.set(captured.trackingKey, { ...captured });
-      }
-    }
-    
-    return [...merged.values()];
-  }, [capturedLineForms, lineForms]);
-
-  // Validation helpers
-  const validateLine = useCallback((line: LineFormData): string[] => {
-    const errors: string[] = [];
-    if (!line.trackingKey) errors.push("Producto (trackingKey) es requerido");
-    if (!line.lot.trim()) errors.push("Lote es requerido");
-    if (!line.expiry) errors.push("Fecha de caducidad es requerida");
-    if (line.estimatedBoxes <= 0) errors.push("Cajas estimadas debe ser > 0");
-    if (line.estimatedPallets <= 0) errors.push("Pallets estimados debe ser > 0");
-    return errors;
-  }, []);
-
-  const validateBatch = useCallback((): string[] => {
-    const errors: string[] = [];
-    if (!companyId && !companyName.trim()) errors.push("Empresa etiquetadora es requerida");
-    if (!activeWarehouseId) errors.push("Debe seleccionar un almacén activo antes de guardar");
-    if (!scheduledDate) errors.push("Fecha de entrega es requerida");
-    if (!estimatedDeliveryTime) errors.push("Tiempo estimado de entrega es requerido");
-    if (!receiverName.trim()) errors.push("Nombre del receptor es requerido");
-    if (!deliveredByName.trim()) errors.push("Nombre de quien entrega es requerido");
-    if (draftLineForms.length === 0) errors.push("Debe agregar al menos una línea");
-    draftLineForms.forEach((line, i) => {
-      const lineErrors = validateLine(line);
-      lineErrors.forEach((e) => errors.push(`Línea ${i + 1}: ${e}`));
-    });
-    return errors;
-  }, [
-    activeWarehouseId,
-    companyId,
-    companyName,
-    scheduledDate,
-    estimatedDeliveryTime,
-    receiverName,
-    deliveredByName,
-    draftLineForms,
-    validateLine,
-  ]);
-
   const selectedCompany = labelingCompanies.find((company) => company.id === companyId);
   const resolvedCompanyName = selectedCompany?.name || companyName.trim();
   const resolvedCompanyId =
@@ -274,45 +84,65 @@ export function BatchForm({
       .replace(/^-|-$/g, "")
       .slice(0, 80)}`;
 
-  // Handlers
-  const handleAddLine = useCallback(() => {
-    setLineForms((prev) => [
-      ...prev,
-      {
-        trackingKey: "",
-        productId: "",
-        lot: "",
-        expiry: "",
-        estimatedBoxes: 1,
-        estimatedPallets: 1,
-      },
-    ]);
-  }, []);
+  // Validation helpers
+  const validateBatch = useCallback((): string[] => {
+    const errors: string[] = [];
+    if (!companyId && !companyName.trim()) errors.push("Empresa etiquetadora es requerida");
+    if (!activeWarehouseId) errors.push("Debe seleccionar un almacén activo antes de confirmar");
+    if (!scheduledDate) errors.push("Fecha de entrega es requerida");
+    if (!estimatedDeliveryTime) errors.push("Tiempo estimado de entrega es requerido");
+    if (!receiverName.trim()) errors.push("Nombre del receptor es requerido");
+    if (!deliveredByName.trim()) errors.push("Nombre de quien entrega es requerido");
+    if (capturedPallets.length === 0) errors.push("Debe capturar al menos una tarima");
+    return errors;
+  }, [
+    activeWarehouseId,
+    companyId,
+    companyName,
+    scheduledDate,
+    estimatedDeliveryTime,
+    receiverName,
+    deliveredByName,
+    capturedPallets,
+  ]);
 
-  const handleUpdateLine = useCallback((index: number, field: keyof LineFormData, value: any) => {
-    setLineForms((prev) =>
-      prev.map((line, i) => {
-        if (i !== index) return line;
-        const updated = { ...line, [field]: value };
-        // Auto-fill lot and expiry from trackingKey when it changes
-        if (field === "trackingKey" && value) {
-          const parts = value.split("|");
-          if (parts.length >= 3) {
-            updated.lot = parts[1] || "";
-            updated.expiry = parts[2] || "";
-          }
-        }
-        return updated;
-      }),
-    );
-  }, []);
+  // Computed: captured pallets grouped by trackingKey for display
+  const capturedPalletsGrouped = useMemo(() => {
+    const grouped = new Map<
+      string,
+      { pallets: CapturedPallet[]; totalBoxes: number; totalPallets: number }
+    >();
 
-  const handleRemoveLine = useCallback((index: number) => {
-    setLineForms((prev) => prev.filter((_, i) => i !== index));
-  }, []);
+    for (const pallet of capturedPallets) {
+      const expiry = pallet.expiryDate ?? "";
+      const trackingKey = buildTrackingKey(pallet.productId, pallet.lot, expiry);
+      const existing = grouped.get(trackingKey);
+      if (existing) {
+        existing.pallets.push(pallet);
+        existing.totalBoxes += pallet.boxes;
+        existing.totalPallets += 1;
+      } else {
+        grouped.set(trackingKey, {
+          pallets: [pallet],
+          totalBoxes: pallet.boxes,
+          totalPallets: 1,
+        });
+      }
+    }
+
+    return [...grouped.entries()].map(([trackingKey, data]) => ({
+      trackingKey,
+      productId: data.pallets[0].productId,
+      productName: data.pallets[0].productName,
+      lot: data.pallets[0].lot,
+      expiryDate: data.pallets[0].expiryDate,
+      totalBoxes: data.totalBoxes,
+      totalPallets: data.totalPallets,
+      pallets: data.pallets,
+    }));
+  }, [capturedPallets]);
 
   // Build a map of trackingKey -> sourcePallets from capturedPallets for persistence
-  // Use a placeholder expiry date for pallets without expiry to maintain valid trackingKey format
   const capturedPalletsByTrackingKey = useMemo(() => {
     const map = new Map<string, DraftSourcePallet[]>();
     for (const pallet of capturedPallets) {
@@ -333,13 +163,9 @@ export function BatchForm({
   }, [capturedPallets]);
 
   const buildPersistedLines = useCallback(() => {
-    return draftLineForms.map((line) => {
-      const trackingKey = buildTrackingKey(
-        line.productId || line.trackingKey.split("|")[0],
-        line.lot,
-        line.expiry,
-      );
-      const pallet = availablePalletsForSelect.find(
+    return Array.from(capturedPalletsGrouped).map((group) => {
+      const trackingKey = group.trackingKey;
+      const pallet = availablePallets.find(
         (candidate) => candidate.trackingKey === trackingKey,
       );
 
@@ -352,18 +178,18 @@ export function BatchForm({
 
       return {
         trackingKey,
-        productId: line.productId || line.trackingKey.split("|")[0],
+        productId: group.productId,
         productSnapshot: {
-          id: line.productId || line.trackingKey.split("|")[0],
+          id: group.productId,
           sku: pallet.sku,
           name: pallet.productName,
         },
-        lotKey: line.lot.trim().toUpperCase(),
-        lotSnapshot: line.lot.trim(),
-        expiryKey: line.expiry,
-        expiryDate: line.expiry,
-        estimatedBoxes: line.estimatedBoxes,
-        estimatedPallets: line.estimatedPallets,
+        lotKey: group.lot.trim().toUpperCase(),
+        lotSnapshot: group.lot.trim(),
+        expiryKey: group.pallets[0].expiryDate || "",
+        expiryDate: group.pallets[0].expiryDate || "",
+        estimatedBoxes: group.totalBoxes,
+        estimatedPallets: group.totalPallets,
         // Include sourcePallets for draft persistence - preserves captured tarimas
         sourcePallets: sourcePallets.map((sp) => ({
           palletId: sp.palletId,
@@ -375,7 +201,7 @@ export function BatchForm({
         })),
       };
     });
-  }, [availablePalletsForSelect, draftLineForms, capturedPalletsByTrackingKey]);
+  }, [availablePallets, capturedPalletsGrouped, capturedPalletsByTrackingKey]);
 
   const persistDraft = useCallback(async () => {
     const result = await persistBatch({
@@ -407,26 +233,7 @@ export function BatchForm({
     estimatedDeliveryTime,
   ]);
 
-  const handleSaveDraft = useCallback(async () => {
-    const errors = validateBatch();
-    if (errors.length > 0) {
-      setError(errors.join("; "));
-      return;
-    }
-
-    setIsSubmitting(true);
-    try {
-      await persistDraft();
-
-      if (onClose) onClose();
-    } catch {
-      setError("Error al guardar borrador");
-    } finally {
-      setIsSubmitting(false);
-    }
-  }, [setError, onClose, persistDraft]);
-
-  const handlePlan = useCallback(async () => {
+  const handleConfirmBatch = useCallback(async () => {
     const errors = validateBatch();
     if (errors.length > 0) {
       setError(errors.join("; "));
@@ -448,7 +255,7 @@ export function BatchForm({
 
       if (onClose) onClose();
     } catch {
-      setError("Error al planificar lote");
+      setError("Error al confirmar lote a etiquetado");
     } finally {
       setIsSubmitting(false);
     }
@@ -473,12 +280,10 @@ export function BatchForm({
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold text-gray-900">
-            {initialBatchId ? "Editar Lote de Etiquetado" : "Nuevo Lote de Etiquetado"}
+            {initialBatchId ? "Editar Lote de Etiquetado" : "Confirmar lote a etiquetado"}
           </h1>
           <p className="text-gray-600 mt-1">
-            {initialBatchId
-              ? "Complete los datos del lote y planifique para enviar a etiquetado"
-              : "Complete los datos del lote y agregue las líneas de producto"}
+            Revisa las tarimas capturadas y confirma el envío a etiquetado
           </p>
         </div>
         <div className="flex gap-3">
@@ -495,7 +300,7 @@ export function BatchForm({
       {/* Error display */}
       {isSubmitting && (
         <div className="mb-4 p-3 bg-blue-50 border border-blue-200 text-blue-700 rounded-lg text-sm">
-          Guardando lote...
+          Confirmando lote...
         </div>
       )}
 
@@ -617,15 +422,14 @@ export function BatchForm({
           <div>
             <h2 className="text-lg font-semibold text-gray-900">Captura de mercancía</h2>
             <p className="mt-1 text-sm text-gray-600">
-              Las tarimas capturadas se agregan al borrador como líneas estimadas. Su asignación
-              definitiva se revalidará en el envío.
+              Las tarimas capturadas se agregan automáticamente al lote.
             </p>
           </div>
           {captureSection}
         </section>
       )}
 
-      {/* Section 2: Líneas de Producto */}
+      {/* Section 2: Tarimas capturadas */}
       <section className="bg-white rounded-xl border border-gray-200 p-6 space-y-4">
         <div className="flex items-center justify-between">
           <h2 className="text-lg font-semibold text-gray-900 flex items-center gap-2">
@@ -642,30 +446,11 @@ export function BatchForm({
                 d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2m-6 9l2 2 4-4"
               />
             </svg>
-            Líneas de Producto
+            Tarimas capturadas ({capturedPallets.length})
           </h2>
-          <button
-            onClick={handleAddLine}
-            className="px-3 py-1.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            <svg
-              className="inline w-4 h-4 mr-1"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M12 4v16m8-8H4"
-              />
-            </svg>
-            Agregar línea
-          </button>
         </div>
 
-        {lineForms.length === 0 ? (
+        {capturedPallets.length === 0 ? (
           <div className="text-center py-12">
             <svg
               className="mx-auto h-12 w-12 text-gray-400"
@@ -681,145 +466,45 @@ export function BatchForm({
               />
             </svg>
             <p className="mt-2 text-gray-500">
-              No hay líneas agregadas. Haga clic en "Agregar línea" para comenzar.
+              No hay tarimas capturadas. Use el escáner para capturar tarimas.
             </p>
           </div>
         ) : (
           <div className="space-y-4">
-            {lineForms.map((line, index) => (
+            {capturedPalletsGrouped.map((group, groupIndex) => (
               <div
-                key={index}
-                className="bg-gray-50 rounded-lg p-4 space-y-4 border border-gray-100"
+                key={groupIndex}
+                className="bg-gray-50 rounded-lg p-4 border border-gray-100"
               >
-                <div className="flex items-center justify-between">
-                  <h3 className="font-medium text-gray-900">Línea {index + 1}</h3>
-                  <button
-                    onClick={() => handleRemoveLine(index)}
-                    className="text-gray-400 hover:text-red-500 transition-colors"
-                    aria-label={`Eliminar línea ${index + 1}`}
-                  >
-                    <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        strokeWidth={2}
-                        d="M6 18L18 6M6 6l12 12"
-                      />
-                    </svg>
-                  </button>
+                <div className="flex items-center justify-between mb-3">
+                  <h3 className="font-medium text-gray-900">
+                    {group.productName} (Lote: {group.lot || "—"}, Cad: {group.expiryDate || "—"})
+                  </h3>
+                  <span className="text-sm font-medium text-gray-700">
+                    {group.totalPallets} tarimas · {group.totalBoxes} cajas
+                  </span>
                 </div>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
-                  {/* Producto (trackingKey = productId|lote|expiry) */}
-                  <div className="md:col-span-2">
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Producto / Lote / Caducidad <span className="text-red-500">*</span>
-                    </label>
-                    <select
-                      value={line.trackingKey}
-                      onChange={(e) => handleUpdateLine(index, "trackingKey", e.target.value)}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                      required
-                    >
-                      <option value="">Seleccionar producto/lote/caducidad...</option>
-                      {availablePalletsForSelect.map((pallet) => {
-                        let expiryStr = "—";
-                        if (pallet.expiryDate) {
-                          if (
-                            typeof pallet.expiryDate === "object" &&
-                            "toDate" in pallet.expiryDate
-                          ) {
-                            expiryStr = pallet.expiryDate.toDate().toISOString().split("T")[0];
-                          } else if (typeof pallet.expiryDate === "string") {
-                            expiryStr = pallet.expiryDate.split("T")[0];
-                          } else if (pallet.expiryDate instanceof Date) {
-                            expiryStr = pallet.expiryDate.toISOString().split("T")[0];
-                          }
-                        }
-                        return (
-                          <option key={pallet.trackingKey} value={pallet.trackingKey}>
-                            {pallet.productName} (Lote: {pallet.lot || "—"}, Cad: {expiryStr}) —{" "}
-                            {pallet.availableBoxes} cajas disp.
-                          </option>
-                        );
-                      })}
-                    </select>
-                  </div>
-
-                  {/* Lote (auto-filled from trackingKey) */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Lote <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={line.lot}
-                      readOnly
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-700"
-                    />
-                  </div>
-
-                  {/* Caducidad (auto-filled from trackingKey) */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Caducidad <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={line.expiry}
-                      readOnly
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-gray-100 text-gray-700"
-                    />
-                  </div>
-
-                  {/* Cajas estimadas */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Cajas est. <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={line.estimatedBoxes}
-                      onChange={(e) =>
-                        handleUpdateLine(index, "estimatedBoxes", parseInt(e.target.value) || 0)
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                      required
-                    />
-                  </div>
-
-                  {/* Pallets estimados */}
-                  <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">
-                      Pallets est. <span className="text-red-500">*</span>
-                    </label>
-                    <input
-                      type="number"
-                      min="1"
-                      value={line.estimatedPallets}
-                      onChange={(e) =>
-                        handleUpdateLine(index, "estimatedPallets", parseInt(e.target.value) || 0)
-                      }
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                      required
-                    />
-                  </div>
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-sm">
+                  {group.pallets.map((pallet, idx) => (
+                    <div key={idx} className="bg-white p-3 rounded border border-gray-200">
+                      <p className="font-medium text-gray-900">Tarima {idx + 1}</p>
+                      <p className="text-gray-600">QR: {pallet.qr}</p>
+                      <p className="text-gray-600">{pallet.boxes} cajas</p>
+                    </div>
+                  ))}
                 </div>
               </div>
             ))}
           </div>
         )}
 
-        {draftLineForms.length > 0 && (
+        {/* Totals summary */}
+        {capturedPallets.length > 0 && (
           <div className="pt-4 border-t border-gray-200">
             <p className="text-sm text-gray-600">
-              Total: <span className="font-medium">{draftLineForms.length}</span> línea(s) •
+              Total: <span className="font-medium">{capturedPallets.length}</span> tarima(s) •
               <span className="font-medium ml-4">
-                {draftLineForms.reduce((sum, l) => sum + l.estimatedBoxes, 0)} cajas est. •
-              </span>
-              <span className="font-medium ml-4">
-                {draftLineForms.reduce((sum, l) => sum + l.estimatedPallets, 0)} pallets est.
+                {capturedPallets.reduce((sum, p) => sum + p.boxes, 0)} cajas
               </span>
             </p>
           </div>
@@ -836,9 +521,9 @@ export function BatchForm({
           Cancelar
         </button>
         <button
-          onClick={handleSaveDraft}
-          className="px-6 py-2.5 text-sm font-medium text-white bg-gray-600 rounded-lg hover:bg-gray-700 transition-colors"
-          disabled={isSubmitting || draftLineForms.length === 0}
+          onClick={handleConfirmBatch}
+          className="px-6 py-2.5 text-sm font-medium text-white bg-green-600 rounded-lg hover:bg-green-700 transition-colors"
+          disabled={isSubmitting || capturedPallets.length === 0}
         >
           <svg
             className="inline w-4 h-4 mr-1"
@@ -850,33 +535,11 @@ export function BatchForm({
               strokeLinecap="round"
               strokeLinejoin="round"
               strokeWidth={2}
-              d="M8 7H5a2 2 0 00-2 2v9a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-3m-1 4l-3 3m0 0l-3-3m3 3V4"
+              d="M5 13l4 4L19 7"
             />
           </svg>
-          Guardar borrador
+          Confirmar lote a etiquetado
         </button>
-        {!draftOnly && (
-          <button
-            onClick={handlePlan}
-            className="px-6 py-2.5 text-sm font-medium text-white bg-blue-600 rounded-lg hover:bg-blue-700 transition-colors"
-            disabled={isSubmitting || draftLineForms.length === 0}
-          >
-            <svg
-              className="inline w-4 h-4 mr-1"
-              fill="none"
-              stroke="currentColor"
-              viewBox="0 0 24 24"
-            >
-              <path
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                strokeWidth={2}
-                d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2"
-              />
-            </svg>
-            Planificar
-          </button>
-        )}
       </div>
     </div>
   );

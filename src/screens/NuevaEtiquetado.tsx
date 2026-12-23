@@ -1,9 +1,8 @@
 /**
- * NuevaEtiquetado — Create a labeling batch draft.
+ * NuevaEtiquetado — Confirmar lote a etiquetado tras captura de tarimas
  *
- * Module C composes the administrative BatchForm with the shared pallet
- * capture component. Captures only feed draft lines here; they neither reserve
- * inventory nor change pallet state.
+ * Flujo simplificado: las tarimas ya fueron capturadas via PalletCapture.
+ * Aquí solo se muestran las tarimas capturadas y se confirma el lote a etiquetado.
  */
 
 import { useCallback, useState, useEffect } from "react";
@@ -19,7 +18,7 @@ import type { CapturedPallet } from "@/types/labeling";
 export function NuevaEtiquetado() {
   const [searchParams] = useSearchParams();
   const batchIdFromUrl = searchParams.get("batchId");
-  const { status, isLoading, error, loadBatchDetail } = useLabelingBatch();
+  const { status, isLoading, error, loadBatchDetail, planBatch } = useLabelingBatch();
   const { availablePallets, catalogosLoading } = useLabelingCatalog();
   const { primaryWarehouseId } = useWarehouseScope();
   const [capturedPallets, setCapturedPallets] = useState<CapturedPallet[]>([]);
@@ -49,13 +48,24 @@ export function NuevaEtiquetado() {
     [availablePallets, primaryWarehouseId],
   );
 
-  console.log("[NuevaEtiquetado] Render", { 
-    status, 
-    isLoading, 
-    error, 
-    catalogosLoading, 
+  const handleConfirmBatch = useCallback(async () => {
+    if (!batchIdFromUrl) return;
+    try {
+      await planBatch(batchIdFromUrl);
+    } catch (err) {
+      console.error("Error confirming batch:", err);
+    }
+  }, [batchIdFromUrl, planBatch]);
+
+  console.log("[NuevaEtiquetado] Render", {
+    status,
+    isLoading,
+    error,
+    catalogosLoading,
     availablePalletsCount: availablePallets?.length,
-    primaryWarehouseId 
+    primaryWarehouseId,
+    capturedPalletsCount: capturedPallets.length,
+    batchIdFromUrl,
   });
 
   if (catalogosLoading) {
@@ -82,17 +92,12 @@ export function NuevaEtiquetado() {
                 aria-label="Volver"
               >
                 <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                    strokeWidth={2}
-                    d="M15 19l-7-7 7-7"
-                  />
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15 19l-7-7 7-7" />
                 </svg>
               </button>
               <div>
-                <h1 className="text-xl font-bold text-gray-900">Nuevo Lote de Etiquetado</h1>
-                <p className="text-sm text-gray-500">Capture tarimas y guarde el borrador</p>
+                <h1 className="text-xl font-bold text-gray-900">Confirmar lote a etiquetado</h1>
+                <p className="text-sm text-gray-500">Revisa las tarimas capturadas y confirma el envío a etiquetado</p>
               </div>
             </div>
             <span
@@ -100,15 +105,15 @@ export function NuevaEtiquetado() {
                 status === "draft"
                   ? "bg-gray-100 text-gray-700"
                   : status === "planned"
-                    ? "bg-blue-100 text-blue-700"
-                    : "bg-green-100 text-green-700"
+                  ? "bg-blue-100 text-blue-700"
+                  : "bg-green-100 text-green-700"
               }`}
             >
               {status === "draft"
                 ? "Borrador"
                 : status === "planned"
-                  ? "Planificado"
-                  : "En proceso"}
+                ? "Planificado"
+                : "En proceso"}
             </span>
           </div>
         </div>
@@ -122,7 +127,7 @@ export function NuevaEtiquetado() {
         )}
         {isLoading && (
           <div className="mb-6 p-3 bg-blue-50 border border-blue-200 text-blue-700 rounded-lg text-sm">
-            Guardando borrador...
+            Guardando lote...
           </div>
         )}
 

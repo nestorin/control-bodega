@@ -88,7 +88,7 @@ describe("BatchForm draft persistence", () => {
     fireEvent.change(screen.getByPlaceholderText("Nombre de la persona que entrega desde bodega"), {
       target: { value: "Entregador Uno" },
     });
-    fireEvent.click(screen.getByRole("button", { name: "Guardar borrador" }));
+    fireEvent.click(screen.getByRole("button", { name: "Confirmar lote a etiquetado" }));
 
     await waitFor(() => expect(mocks.createBatch).toHaveBeenCalledTimes(1));
 
