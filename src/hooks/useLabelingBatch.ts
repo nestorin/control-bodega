@@ -435,6 +435,7 @@ export function useLabelingReconcile() {
     reconcileBatch,
     closeBatch,
     isLoading,
+    error,
     setError,
     resolveDiscrepancy,
   } = useLabelingBatchContext();
@@ -460,21 +461,21 @@ export function useLabelingReconcile() {
 
   const startReconciliation = useCallback(
     (expectedVersion: number) => {
-      reconcileBatch(expectedVersion);
+      return reconcileBatch(expectedVersion);
     },
     [reconcileBatch],
   );
 
   const closeReconciled = useCallback(
     (expectedVersion: number) => {
-      closeBatch({ type: "reconciled" }, expectedVersion);
+      return closeBatch({ type: "reconciled" }, expectedVersion);
     },
     [closeBatch],
   );
 
   const closeWithDiscrepancy = useCallback(
     (expectedVersion: number, resolution: any) => {
-      closeBatch({ type: "with_discrepancy", ...resolution }, expectedVersion);
+      return closeBatch({ type: "with_discrepancy", ...resolution }, expectedVersion);
     },
     [closeBatch],
   );
@@ -526,6 +527,7 @@ export function useLabelingReconcile() {
     reconcileBatch,
     closeBatch,
     isLoading,
+    error,
     getPendingLines,
     hasPending: hasPending(),
     startReconciliation,

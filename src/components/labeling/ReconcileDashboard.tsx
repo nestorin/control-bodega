@@ -24,6 +24,7 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
     reconcileBatch,
     closeBatch,
     isLoading,
+    error,
   } = useLabelingBatch();
 
   const [selectedDiscrepancy, setSelectedDiscrepancy] = useState<LabelingDiscrepancy | null>(null);
@@ -99,14 +100,14 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
     });
   }, []);
 
-  const handleReconcile = useCallback(() => {
+  const handleReconcile = useCallback(async () => {
     if (!currentBatch) return;
-    reconcileBatch(currentBatch.version);
+    await reconcileBatch(currentBatch.version);
   }, [currentBatch, reconcileBatch]);
 
-  const handleClose = useCallback(() => {
+  const handleClose = useCallback(async () => {
     if (!currentBatch) return;
-    closeBatch(
+    await closeBatch(
       {
         type: closeMode === "reconciled" ? "reconciled" : "with_discrepancy",
         reason: closeReason,
@@ -159,6 +160,15 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
 
   return (
     <div className="max-w-7xl mx-auto space-y-6">
+      {error && (
+        <div
+          role="alert"
+          className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-lg text-sm"
+        >
+          {error}
+        </div>
+      )}
+
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>

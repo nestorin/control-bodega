@@ -25,7 +25,7 @@ const SHORTAGE_REASONS = [
 type ShortageReason = (typeof SHORTAGE_REASONS)[number]["value"];
 
 export function RecibirEtiquetado() {
-  const { currentBatch, status, lines, assignments, isLoading, registerReturn, setError } =
+  const { currentBatch, status, lines, assignments, isLoading, error, registerReturn, setError } =
     useLabelingBatch();
 
   const { availablePallets, catalogosLoading } = useLabelingCatalog();
@@ -106,7 +106,7 @@ export function RecibirEtiquetado() {
     return (scannedAssignment as any).confirmedBoxes;
   }, [scannedAssignment]);
 
-  const handleReceive = useCallback(() => {
+  const handleReceive = useCallback(async () => {
     if (!scannedAssignment || !currentBatch) return;
 
     const shortage = Math.max(0, ((scannedAssignment as any).confirmedBoxes || 0) - receivedBoxes);
@@ -129,10 +129,13 @@ export function RecibirEtiquetado() {
         setSelectedDiscrepancy(discrepancy);
         setShowDiscrepancyDialog(true);
       } else {
-        // Register return with shortage
-        registerReturn({
+        // Register return with shortage. Only clear the form when the
+        // backend actually accepted it — a failed call keeps the scan so
+        // the operator can retry instead of silently losing it.
+        const ok = await registerReturn({
           returnId: `ret-${Date.now()}`,
           assignmentId: scannedAssignment.assignmentId,
+          sourceQr: (scannedAssignment as any).sourceQr,
           receivedBoxes,
           shortageBoxes: shortage,
           shortageReason,
@@ -142,13 +145,14 @@ export function RecibirEtiquetado() {
           receivedAt: new Date().toISOString(),
           idempotencyKey: `idem-${Date.now()}`,
         });
-        setScannedAssignment(null);
+        if (ok) setScannedAssignment(null);
       }
     } else {
       // Full receipt
-      registerReturn({
+      const ok = await registerReturn({
         returnId: `ret-${Date.now()}`,
         assignmentId: scannedAssignment.assignmentId,
+        sourceQr: (scannedAssignment as any).sourceQr,
         receivedBoxes,
         shortageBoxes: 0,
         shortageReason: null,
@@ -158,7 +162,7 @@ export function RecibirEtiquetado() {
         receivedAt: new Date().toISOString(),
         idempotencyKey: `idem-${Date.now()}`,
       });
-      setScannedAssignment(null);
+      if (ok) setScannedAssignment(null);
     }
   }, [
     scannedAssignment,
@@ -175,16 +179,17 @@ export function RecibirEtiquetado() {
   }, []);
 
   const handleDiscrepancyApprove = useCallback(
-    (discrepancyId: string, resolution: string, approvedLoss: number) => {
+    async (discrepancyId: string, resolution: string, approvedLoss: number) => {
       // In real app, would call approveDiscrepancy
       console.log("Approve discrepancy", discrepancyId, resolution, approvedLoss);
       setShowDiscrepancyDialog(false);
       setSelectedDiscrepancy(null);
       // Register return after approval
       if (scannedAssignment && currentBatch) {
-        registerReturn({
+        const ok = await registerReturn({
           returnId: `ret-${Date.now()}`,
           assignmentId: scannedAssignment.assignmentId,
+          sourceQr: (scannedAssignment as any).sourceQr,
           receivedBoxes,
           shortageBoxes: shortageBoxes,
           shortageReason,
@@ -194,7 +199,7 @@ export function RecibirEtiquetado() {
           receivedAt: new Date().toISOString(),
           idempotencyKey: `idem-${Date.now()}`,
         });
-        setScannedAssignment(null);
+        if (ok) setScannedAssignment(null);
       }
     },
     [scannedAssignment, currentBatch, receivedBoxes, shortageBoxes, shortageReason, registerReturn],
@@ -264,6 +269,15 @@ export function RecibirEtiquetado() {
         {isLoading && (
           <div className="mb-6 p-3 bg-red-50 border border-red-200 text-red-700 rounded-lg text-sm">
             {isLoading}
+          </div>
+        )}
+
+        {error && (
+          <div
+            role="alert"
+            className="mb-6 p-3 bg-red-50 border border-red-200 text-red-700 rounded-lg text-sm"
+          >
+            {error}
           </div>
         )}
 

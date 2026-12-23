@@ -691,10 +691,10 @@ interface LabelingBatchContextValue {
   updateLine: (lineId: string, updates: Partial<any>) => void;
   removeLine: (lineId: string) => void;
   confirmHandoff: (data: any) => void;
-  registerReturn: (data: any) => void;
+  registerReturn: (data: any) => Promise<boolean>;
   createOutputPallets: (data: any) => void;
-  reconcileBatch: (expectedVersion: number) => void;
-  closeBatch: (resolution: any, expectedVersion: number) => void;
+  reconcileBatch: (expectedVersion: number) => Promise<boolean>;
+  closeBatch: (resolution: any, expectedVersion: number) => Promise<boolean>;
   cancelBatchWithReversal: (reason: string, expectedVersion: number) => void;
   setEvidenceRef: (evidenceRef: any) => void;
   setError: (error: string | null) => void;
@@ -747,20 +747,8 @@ export function LabelingBatchProvider({ children, initialState }: any) {
     dispatch({ type: "CONFIRM_HANDOFF", payload: data });
   }, []);
 
-  const registerReturn = useCallback((data: any) => {
-    dispatch({ type: "REGISTER_RETURN", payload: data });
-  }, []);
-
   const createOutputPallets = useCallback((data: any) => {
     dispatch({ type: "CREATE_OUTPUT_PALLETS", payload: data });
-  }, []);
-
-  const reconcileBatch = useCallback((expectedVersion: number) => {
-    dispatch({ type: "RECONCILE_BATCH", payload: { expectedVersion } });
-  }, []);
-
-  const closeBatch = useCallback((resolution: any, expectedVersion: number) => {
-    dispatch({ type: "CLOSE_BATCH", payload: { resolution, expectedVersion } });
   }, []);
 
   const cancelBatchWithReversal = useCallback((reason: string, expectedVersion: number) => {
@@ -790,7 +778,12 @@ export function LabelingBatchProvider({ children, initialState }: any) {
     dispatch({ type: "RESET_ALL" });
   }, []);
 
-  const { getLabelingBatchDetail } = useLabelingBatchCallables();
+  const {
+    getLabelingBatchDetail,
+    registerReturn: registerReturnCallable,
+    reconcileLabelingBatch,
+    closeLabelingBatch,
+  } = useLabelingBatchCallables();
 
   const loadBatchDetail = useCallback(
     async (batchId: string, pageSize?: number) => {
@@ -799,6 +792,91 @@ export function LabelingBatchProvider({ children, initialState }: any) {
       return data;
     },
     [getLabelingBatchDetail],
+  );
+
+  // The three transitions below used to be local-only reducer dispatches:
+  // returns never persisted, reconcile reverted on reload and close never
+  // unlocked the batch. They now go through their callables and, on success,
+  // re-hydrate from the server (authoritative). The local reducer actions are
+  // NOT dispatched anymore — hydrate already resets version/totals/maps and a
+  // local dispatch would double-bump the version.
+  const registerReturn = useCallback(
+    async (data: any): Promise<boolean> => {
+      try {
+        setError(null);
+        const payload: {
+          assignmentId?: string;
+          sourceQr?: string;
+          receivedBoxes: number;
+          shortageReason?: string;
+          expectedVersion: number;
+        } = {
+          receivedBoxes: data?.receivedBoxes,
+          expectedVersion: state.version,
+        };
+        // Assignment identity: the backend only knows persisted assignments.
+        // A synthetic id (`assign-<ts>`) is minted client-side when the scan
+        // resolved a source pallet instead of an assignment, so identify by
+        // the scanned sourceQr in that case.
+        const assignmentId = data?.assignmentId;
+        const sourceQr = data?.sourceQr;
+        if (assignmentId && !String(assignmentId).startsWith("assign-")) {
+          payload.assignmentId = assignmentId;
+        } else if (sourceQr) {
+          payload.sourceQr = sourceQr;
+        } else {
+          setError("No se pudo identificar la asignación a recibir");
+          return false;
+        }
+        if (data?.shortageReason) {
+          payload.shortageReason = data.shortageReason;
+        }
+        await registerReturnCallable(payload);
+        await loadBatchDetail(state.currentBatch.batchId);
+        return true;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Error al registrar la recepción");
+        return false;
+      }
+    },
+    [registerReturnCallable, loadBatchDetail, state.version, state.currentBatch, setError],
+  );
+
+  const reconcileBatch = useCallback(
+    async (expectedVersion: number): Promise<boolean> => {
+      try {
+        setError(null);
+        await reconcileLabelingBatch({
+          batchId: state.currentBatch.batchId,
+          expectedVersion,
+        });
+        await loadBatchDetail(state.currentBatch.batchId);
+        return true;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Error al conciliar el lote");
+        return false;
+      }
+    },
+    [reconcileLabelingBatch, loadBatchDetail, state.currentBatch, setError],
+  );
+
+  const closeBatch = useCallback(
+    async (resolution: any, expectedVersion: number): Promise<boolean> => {
+      try {
+        setError(null);
+        await closeLabelingBatch({
+          batchId: state.currentBatch.batchId,
+          expectedVersion,
+          resolution,
+        });
+        await loadBatchDetail(state.currentBatch.batchId);
+        return true;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Error al cerrar el lote");
+        return false;
+      }
+    },
+    [closeLabelingBatch, loadBatchDetail, state.currentBatch, setError],
   );
 
   const value = useMemo(
