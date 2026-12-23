@@ -18,7 +18,7 @@ import type { CapturedPallet } from "@/types/labeling";
 export function NuevaEtiquetado() {
   const [searchParams] = useSearchParams();
   const batchIdFromUrl = searchParams.get("batchId");
-  const { status, isLoading, error, loadBatchDetail, planBatch } = useLabelingBatch();
+  const { status, isLoading, error, loadBatchDetail, planBatch, currentBatch, lines } = useLabelingBatch();
   const { availablePallets, catalogosLoading } = useLabelingCatalog();
   const { primaryWarehouseId } = useWarehouseScope();
   const [capturedPallets, setCapturedPallets] = useState<CapturedPallet[]>([]);
@@ -39,6 +39,35 @@ export function NuevaEtiquetado() {
       loadBatchDetail!(batchIdFromUrl);
     }
   }, [batchIdFromUrl, loadBatchDetail]);
+
+  // Hydrate capturedPallets from batch lines when editing existing batch
+  useEffect(() => {
+    if (batchIdFromUrl && currentBatch && currentBatch.batchId === batchIdFromUrl && lines.size > 0) {
+      const restoredPallets: CapturedPallet[] = [];
+      for (const line of lines.values()) {
+        const typedLine = line as any;
+        if (typedLine.sourcePallets && Array.isArray(typedLine.sourcePallets)) {
+          for (const sp of typedLine.sourcePallets) {
+            restoredPallets.push({
+              qr: sp.qrIdentifier,
+              palletId: sp.palletId,
+              productId: sp.productId,
+              productName: typedLine.productSnapshot?.name || "",
+              lot: sp.lot,
+              expiryDate: sp.expiryDate,
+              boxes: sp.boxes,
+              warehouseId: primaryWarehouseId || "",
+              status: "VALID",
+              isDuplicate: false,
+            });
+          }
+        }
+      }
+      if (restoredPallets.length > 0) {
+        setCapturedPallets(restoredPallets);
+      }
+    }
+  }, [batchIdFromUrl, currentBatch, lines, primaryWarehouseId]);
 
   const handleScanSuccess = useCallback(
     async (qr: string): Promise<CapturedPallet | null> => {

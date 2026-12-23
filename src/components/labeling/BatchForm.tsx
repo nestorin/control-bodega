@@ -165,24 +165,22 @@ export function BatchForm({
   const buildPersistedLines = useCallback(() => {
     return Array.from(capturedPalletsGrouped).map((group) => {
       const trackingKey = group.trackingKey;
+      // Use captured pallets as source of truth for SKU/name - they were validated on capture
+      const firstCaptured = group.pallets[0];
+      const sourcePallets = capturedPalletsByTrackingKey.get(trackingKey) || [];
+
+      // Try to find in availablePallets for SKU, but fall back to captured data
       const pallet = availablePallets.find(
         (candidate) => candidate.trackingKey === trackingKey,
       );
-
-      if (!pallet) {
-        throw new Error("La línea no coincide con una tarima disponible");
-      }
-
-      // Include sourcePallets from captured pallets for this trackingKey
-      const sourcePallets = capturedPalletsByTrackingKey.get(trackingKey) || [];
 
       return {
         trackingKey,
         productId: group.productId,
         productSnapshot: {
           id: group.productId,
-          sku: pallet.sku,
-          name: pallet.productName,
+          sku: pallet?.sku || firstCaptured.productId, // fallback to productId if no sku
+          name: pallet?.productName || firstCaptured.productName,
         },
         lotKey: group.lot.trim().toUpperCase(),
         lotSnapshot: group.lot.trim(),
