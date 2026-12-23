@@ -351,13 +351,11 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
       const imgNaturalWidth = img.naturalWidth;
       const imgNaturalHeight = img.naturalHeight;
       const aspectRatio = imgNaturalWidth / imgNaturalHeight;
-
-      // Determine layout: portrait or landscape based on image orientation
       const isLandscape = imgNaturalWidth > imgNaturalHeight;
-      
+
       // Start new page for each photo to use full page
       newPage();
-      
+
       // Add title
       pdf.setFontSize(12);
       pdf.setTextColor(...navy);
@@ -368,14 +366,14 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
       // Calculate image dimensions to fit page while maintaining aspect ratio
       const maxContentWidth = width - margin * 2;
       const maxContentHeight = height - y - margin - 20; // leave space for footer
-      
+
       let imgWidth, imgHeight;
-      
+
       if (isLandscape) {
         // Landscape image - use full page width
         imgWidth = width - margin * 2;
         imgHeight = imgWidth / aspectRatio;
-        
+
         // If still too tall, scale down
         if (imgHeight > maxContentHeight) {
           imgHeight = maxContentHeight;
@@ -385,21 +383,32 @@ export async function generateEvidencePdf(input: EvidencePdfInput): Promise<Blob
         // Portrait image - use full page height
         imgHeight = maxContentHeight;
         imgWidth = imgHeight * aspectRatio;
-        
+
         // If still too wide, scale down
         if (imgWidth > maxContentWidth) {
           imgWidth = maxContentWidth;
           imgHeight = imgWidth / aspectRatio;
         }
       }
-      
+
       // Center the image horizontally
       const xOffset = (width - imgWidth) / 2;
-      
-      // Add the image
-      pdf.addImage(photo.data, photo.format, xOffset, y, imgWidth, imgHeight, undefined, "SLOW");
-      y += imgHeight + 4;
-      
+
+      // Add the image with error handling for corrupted images
+      try {
+        pdf.addImage(photo.data, photo.format, xOffset, y, imgWidth, imgHeight, undefined, "SLOW");
+        y += imgHeight + 4;
+      } catch (imgError) {
+        console.warn(`[PDF] Failed to embed image ${photo.label}:`, imgError);
+        // Continue without this image - add placeholder text
+        pdf.setFontSize(9);
+        pdf.setTextColor(...muted);
+        pdf.setFont("helvetica", "italic");
+        pdf.text(`[No se pudo cargar la imagen: ${photo.label}]`, margin, y);
+        y += 10;
+        continue; // Skip caption for failed image
+      }
+
       // Add caption with original resolution info
       pdf.setFontSize(7);
       pdf.setTextColor(...muted);
