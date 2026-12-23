@@ -22,6 +22,10 @@ export default defineConfig({
       "src/test/labeling.corte4.integration.test.ts",
       "src/test/labeling.corte5.integration.test.ts",
       "src/test/shipments.confirmShipment.integration.test.ts",
+      // Emulator end-to-end tests need Firestore + Auth + Functions running
+      // (see each file's header for the exact emulators:exec invocation).
+      "src/test/regression.emulator.test.ts",
+      "src/test/recepcionCompletada.emulator.test.tsx",
     ],
     coverage: {
       provider: "v8",

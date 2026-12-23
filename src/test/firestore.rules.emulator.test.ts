@@ -393,6 +393,57 @@ describe("Firestore security rules (emulator)", () => {
     },
   );
 
+  rulesTest(
+    "admits the filtered pallet list the completion report issues",
+    async () => {
+      // Regression: RecepcionCompletada used to subscribe with only
+      // orderBy("createdAt").limit(43). The rules prove organizationId and
+      // warehouseId from the query filters, so that shape was denied in
+      // production, reportLoadFailed stayed latched, and Descargar/Imprimir
+      // stayed disabled behind the retry banner.
+      const receptionId = "rec-report-pallets";
+      await testEnv!.withSecurityRulesDisabled(async (context) => {
+        await setDoc(
+          doc(
+            context.firestore(),
+            `organizations/${orgId}/receptions/${receptionId}/pallets/pallet-report-1`,
+          ),
+          {
+            id: "pallet-report-1",
+            organizationId: orgId,
+            warehouseId: wh1,
+            receptionId,
+            qrIdentifier: "TQR-REPORT-1",
+            createdAt: Timestamp.now(),
+          },
+        );
+      });
+
+      const db = testEnv!.authenticatedContext("operator-1").firestore();
+      const pallets = collection(db, `organizations/${orgId}/receptions/${receptionId}/pallets`);
+
+      // The shape RecepcionCompletada issues after the fix: rules-provable
+      // filters, no explicit sort (no composite index covers createdAt with
+      // these filters), bounded by the rules limit.
+      //
+      // The pre-fix shape (bare orderBy("createdAt").limit(43)) is denied by
+      // these same rules: the emulator reports the unprovable list as an
+      // evaluation error the client retries forever, so it cannot be asserted
+      // here without hanging the suite. Production surfaces the same denial as
+      // a permission error on the snapshot listener.
+      await assertSucceeds(
+        getDocs(
+          query(
+            pallets,
+            where("organizationId", "==", orgId),
+            where("warehouseId", "==", wh1),
+            limit(43),
+          ),
+        ),
+      );
+    },
+  );
+
   rulesTest("allows a member to read canonical warehouse data", async () => {
     const db = testEnv.authenticatedContext("operator-1").firestore();
     await assertSucceeds(getDoc(doc(db, `organizations/${orgId}/warehouses/${wh1}`)));

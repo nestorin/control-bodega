@@ -27,6 +27,14 @@ interface UseCollectionOptions<T> {
   limitCount?: number;
   mapFn?: (doc: QueryDocumentSnapshot) => T;
   enabled?: boolean;
+  /**
+   * Sort field for the subscription. Defaults to `createdAt` descending.
+   * Pass `null` to keep Firestore's default document-id order: security rules
+   * may only admit a query whose filters prove the document fields it checks,
+   * and sorting by a field that no composite index covers would then fail with
+   * "The query requires an index" in production.
+   */
+  orderByField?: string | null;
 }
 
 const EMPTY_CONSTRAINTS: QueryConstraint[] = [];
@@ -45,7 +53,13 @@ export function useCollection<T>(
   collectionPath: string,
   options: UseCollectionOptions<T> = {},
 ): UseCollectionResult<T> {
-  const { constraints = EMPTY_CONSTRAINTS, limitCount = 50, mapFn, enabled = true } = options;
+  const {
+    constraints = EMPTY_CONSTRAINTS,
+    limitCount = 50,
+    mapFn,
+    enabled = true,
+    orderByField = "createdAt",
+  } = options;
   const [data, setData] = useState<T[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
@@ -61,11 +75,11 @@ export function useCollection<T>(
       return query(
         colRef,
         ...constraints,
-        orderBy("createdAt", "desc"),
+        ...(orderByField ? [orderBy(orderByField, "desc")] : []),
         ...(includeLimit ? [limit(limitCount)] : []),
       );
     },
-    [db, collectionPath, constraints, limitCount],
+    [db, collectionPath, constraints, limitCount, orderByField],
   );
 
   const subscribe = useCallback(() => {

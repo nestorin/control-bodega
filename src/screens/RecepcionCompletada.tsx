@@ -1,4 +1,5 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useMemo } from "react";
+import { where } from "firebase/firestore";
 import { isFeatureEnabled } from "@/config/featureFlags";
 import { useDocument, useCollection } from "@/hooks/useFirestore";
 import { db } from "@/lib/firebase";
@@ -113,7 +114,24 @@ export default function RecepcionCompletada() {
     mapFn: receptionMapFn,
   });
 
-  // Load pallets count
+  // Load pallets count.
+  // Firestore only admits a pallet list when the query filters prove the
+  // document fields the security rules check (organizationId and warehouseId);
+  // the bare orderBy("createdAt") list this screen used to issue was denied
+  // with a permission error, which left reportLoadFailed latched and blocked
+  // Descargar/Imprimir behind the retry banner. The reception document is the
+  // only client-visible source of the warehouse, so the pallet subscription
+  // waits for it. Sorting stays on Firestore's default document-id order
+  // because no composite index covers (organizationId, warehouseId,
+  // createdAt) in production.
+  const reportWarehouseId = receptionDoc?.warehouseId ?? null;
+  const palletsConstraints = useMemo(
+    () =>
+      reportWarehouseId
+        ? [where("organizationId", "==", ORG_ID), where("warehouseId", "==", reportWarehouseId)]
+        : [],
+    [reportWarehouseId],
+  );
   const {
     data: pallets,
     loading: palletsLoading,
@@ -122,7 +140,12 @@ export default function RecepcionCompletada() {
   } = useCollection<any>(
     db,
     receptionId ? `organizations/${ORG_ID}/receptions/${receptionId}/pallets` : "",
-    { enabled: canQuery && !!receptionId, limitCount: 43 },
+    {
+      enabled: canQuery && !!receptionId && !!reportWarehouseId,
+      limitCount: 43,
+      constraints: palletsConstraints,
+      orderByField: null,
+    },
   );
 
   useEffect(() => {
@@ -177,7 +200,12 @@ export default function RecepcionCompletada() {
     palletsCount: pallets.length,
     reportReady,
     reportLoadFailed,
-    canConfirm: canQuery && firestoreReady && fsServices && receptionId && receptionDoc?.status === "IN_PROGRESS",
+    canConfirm:
+      canQuery &&
+      firestoreReady &&
+      fsServices &&
+      receptionId &&
+      receptionDoc?.status === "IN_PROGRESS",
   });
 
   // If reception is IN_PROGRESS but not yet CONFIRMED, allow confirming from here
@@ -343,8 +371,9 @@ export default function RecepcionCompletada() {
       {reportLoadFailed && palletsLoaded && (
         <div className="rounded-lg bg-amber-50 p-3 text-sm text-amber-900">
           <p role="alert">
-            Se cargaron las tarimas ({pallets.length}), pero no se pudo leer el documento de la recepción.
-            El reporte completo no está disponible, pero las tarimas se registraron correctamente.
+            Se cargaron las tarimas ({pallets.length}), pero no se pudo leer el documento de la
+            recepción. El reporte completo no está disponible, pero las tarimas se registraron
+            correctamente.
           </p>
           <button
             type="button"

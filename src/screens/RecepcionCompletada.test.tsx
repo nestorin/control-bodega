@@ -73,6 +73,10 @@ vi.mock("@/hooks/useReceptionFlow", () => ({
     transition: vi.fn(),
   }),
 }));
+vi.mock("firebase/firestore", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("firebase/firestore")>();
+  return { ...actual, where: vi.fn(actual.where) };
+});
 
 import RecepcionCompletada from "./RecepcionCompletada";
 
@@ -460,5 +464,61 @@ describe("RecepcionCompletada without Firestore observation", () => {
     await user.click(await screen.findByRole("button", { name: "Confirmar recepción" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("No se pudo confirmar la recepción");
     expect(firestoreHarness.navigate).not.toHaveBeenCalled();
+  });
+
+  it("resumes after a failed confirm and completes exactly one transition", async () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = { status: "IN_PROGRESS", plannedPallets: [] };
+    // First attempt never commits (authoritative reread still IN_PROGRESS),
+    // so the retry must be allowed; the backend only confirms from
+    // IN_PROGRESS, which is what keeps a late first attempt from duplicating
+    // movements.
+    firestoreHarness.confirm
+      .mockRejectedValueOnce(new Error("network dropped after send"))
+      .mockResolvedValueOnce(undefined);
+    firestoreHarness.getById.mockResolvedValue({ status: "IN_PROGRESS" });
+    const user = userEvent.setup();
+    render(<RecepcionCompletada />);
+
+    await user.click(await screen.findByRole("button", { name: "Confirmar recepción" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("No se pudo confirmar la recepción");
+    expect(firestoreHarness.navigate).not.toHaveBeenCalled();
+
+    // The persisted document still says IN_PROGRESS: the button is offered again.
+    await user.click(screen.getByRole("button", { name: "Confirmar recepción" }));
+    await waitFor(() => expect(firestoreHarness.navigate).toHaveBeenCalledWith("recepciones"));
+    expect(firestoreHarness.confirm).toHaveBeenCalledTimes(2);
+    expect(firestoreHarness.navigate).toHaveBeenCalledTimes(1);
+  });
+
+  it("scopes the pallet query to the reception warehouse with the filters the rules require", async () => {
+    const { where } = await import("firebase/firestore");
+    vi.mocked(where).mockClear();
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = {
+      status: "CONFIRMED",
+      warehouseId: "piloto-1",
+      plannedPallets: [],
+    };
+    render(<RecepcionCompletada />);
+
+    expect(vi.mocked(where)).toHaveBeenCalledWith("organizationId", "==", "org_exepa_001");
+    expect(vi.mocked(where)).toHaveBeenCalledWith("warehouseId", "==", "piloto-1");
+    // No composite index covers (organizationId, warehouseId, createdAt) in
+    // production, so the subscription must keep Firestore's document-id order.
+    expect(firestoreHarness.palletsOptions.orderByField).toBeNull();
+    expect(firestoreHarness.palletsOptions.limitCount).toBe(43);
+    expect(firestoreHarness.palletsOptions.enabled).toBe(true);
+  });
+
+  it("waits for the persisted warehouse before subscribing to pallets", () => {
+    firestoreHarness.enabled = true;
+    firestoreHarness.reception = { status: "IN_PROGRESS", plannedPallets: [] };
+    render(<RecepcionCompletada />);
+
+    // Without the warehouse filter the rules deny the list, so an unfiltered
+    // subscription must never be issued.
+    expect(firestoreHarness.palletsOptions.enabled).toBe(false);
+    expect(firestoreHarness.palletsOptions.constraints).toEqual([]);
   });
 });
