@@ -12,7 +12,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useWarehouseScope } from "@/hooks/useWarehouseScope";
 import { getWarehouseName } from "@/config/warehouses";
-import { useAuthorization } from "@/hooks/useAuthorization";
+import { useAuth } from "@/context/AuthContext";
 import type { BatchStatus } from "@/types/labeling";
 
 function formatDate(dateString: string | null | undefined | Date): string {
@@ -62,7 +62,7 @@ export function BatchDetail() {
   const { loadBatchDetail, currentBatch, status, lines, isLoading, error, submitToLabeling } = useLabelingBatch();
 
   const { primaryWarehouseId } = useWarehouseScope();
-  const { canQuery, warehouseIds } = useAuthorization();
+  const { profile, canAccessWarehouse } = useAuth();
 
   const [localLoading, setLocalLoading] = useState(true);
 
@@ -90,12 +90,12 @@ export function BatchDetail() {
     load();
   }, [batchId, loadBatchDetail, navigate]);
 
-  // Verify warehouse access - Validate against the REAL warehouse of the batch
+  // Verify warehouse access using canonical policy (global roles + membership scope)
   // Only allow access if user has permission for the batch's warehouse
   const batchWarehouseId = currentBatch?.warehouseId;
   const hasWarehouseAccess =
     !batchWarehouseId || // Allow draft batches without warehouseId assigned yet
-    warehouseIds.includes(batchWarehouseId);
+    canAccessWarehouse(batchWarehouseId);
 
   console.log("[BatchDetail] Render", { 
     batchId, 

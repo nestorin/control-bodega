@@ -7,6 +7,7 @@ from ocr.main_secure import extract_ocr_secure
 from shipments import confirm_shipment, save_shipment_evidence, split_shipment_pallet, cancel_shipment, plan_shipment, approve_shipment_plan
 from rbac import adjust_inventory, import_inventory, update_membership
 from membership_provisioning import provision_membership_before_auth_user_created
+from membership_callable import provision_membership_for_user
 from receptions import (
     confirm_reception,
     create_reception,

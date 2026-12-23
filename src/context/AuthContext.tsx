@@ -131,15 +131,29 @@ function requireMembership(value: unknown, uid: string): UserProfile {
  *
  * Provisioning happens here instead of in a sign-up handler so that every
  * auth provider (password, Google, any future one) follows the same path.
- * Self-provisioning is closed: only org admins may create memberships
- * (firestore.rules `allow create: if isOrgAdmin(orgId)`), so a first-time
- * non-admin's `setDoc` is expected to be denied. In that case provisioning
- * returns `null` and login degrades gracefully instead of crashing; admins
- * create memberships through the membership management UI.
- * `setDoc` on an existing profile is an update, which the rules reserve for
- * admins, so an existing membership can never be overwritten or self-elevated.
+ * First tries the callable (server-authoritative with Admin SDK), falls back
+ * to direct write if callable unavailable (emulators without functions).
+ * Self-provisioning is closed in rules: only org admins may create memberships.
+ * If callable fails, return null so caller can surface that an administrator
+ * must create the account.
  */
 async function provisionMembership(firestore: Firestore, user: User): Promise<UserProfile | null> {
+  // 1. Try the server-authoritative callable (uses Admin SDK, bypasses rules)
+  try {
+    const { getFunctions, httpsCallable } = await import("firebase/functions");
+    const { app } = await import("@/lib/firebase");
+    const functions = app ? getFunctions(app) : undefined;
+    if (functions) {
+      const callable = httpsCallable<{}, { status: "created" | "existing" }>(functions, "provisionMembershipForUser");
+      await callable({});
+      // Callable succeeded; now read the created membership
+    }
+  } catch (callableError) {
+    console.warn("[Auth] Provisioning callable failed, falling back to direct write:", callableError);
+    // Fall through to direct write attempt
+  }
+
+  // 2. Fallback: direct write (may be blocked by rules for non-admins)
   const profileRef = doc(firestore, "organizations", ORGANIZATION_ID, "users", user.uid);
   const existing = await getDoc(profileRef);
 

@@ -547,7 +547,29 @@ export function useCancelLabelingBatch() {
 }
 
 // ============================================
-// 11. scanSourcePallet (for reading source pallet info)
+// 13. provisionMembershipForUser
+// ============================================
+interface ProvisionMembershipResult {
+  status: "created" | "existing";
+}
+
+export function useProvisionMembershipForUser() {
+  const callable = useMemo(
+    () => httpsCallable<any, ProvisionMembershipResult>(getFunctionsForCallable(), "provisionMembershipForUser"),
+    [],
+  );
+
+  return useCallback(
+    async (): Promise<ProvisionMembershipResult> => {
+      const result = await callable({});
+      return result.data;
+    },
+    [],
+  );
+}
+
+// ============================================
+// Main Hook Export
 // ============================================
 interface ScanSourcePalletResultExtended {
   found: boolean;
@@ -747,6 +769,7 @@ export function useLabelingBatchCallables() {
   const cancelLabelingBatch = useCancelLabelingBatch();
   const getLabelingBatchDashboard = useGetLabelingBatchDashboard();
   const getLabelingBatchDetail = useGetLabelingBatchDetail();
+  const provisionMembershipForUser = useProvisionMembershipForUser();
 
   // Memoize the returned object (no hooks inside)
   return useMemo(
@@ -765,6 +788,7 @@ export function useLabelingBatchCallables() {
       cancelLabelingBatch,
       getLabelingBatchDashboard,
       getLabelingBatchDetail,
+      provisionMembershipForUser,
     }),
     [
       createBatch,
@@ -781,6 +805,7 @@ export function useLabelingBatchCallables() {
       cancelLabelingBatch,
       getLabelingBatchDashboard,
       getLabelingBatchDetail,
+      provisionMembershipForUser,
     ],
   );
 }
