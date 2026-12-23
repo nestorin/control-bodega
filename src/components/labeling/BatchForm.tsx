@@ -203,10 +203,29 @@ export function BatchForm({
 
   // Manual lines retain their existing behavior. Captured lines are only an
   // adapter into the existing draft-line save path; they do not reserve stock.
-  const draftLineForms = useMemo(
-    () => [...lineForms, ...capturedLineForms],
-    [capturedLineForms, lineForms],
-  );
+  // Deduplicate by trackingKey: captured lines should merge with existing lines
+  // instead of doubling the box counts (fixes 48->96 regression).
+  const draftLineForms = useMemo(() => {
+    const merged = new Map<string, LineFormData>();
+    
+    // First, add all manual lines (from backend hydration or user input)
+    for (const line of lineForms) {
+      merged.set(line.trackingKey, { ...line });
+    }
+    
+    // Then merge captured lines, adding boxes to existing or creating new
+    for (const captured of capturedLineForms) {
+      const existing = merged.get(captured.trackingKey);
+      if (existing) {
+        existing.estimatedBoxes += captured.estimatedBoxes;
+        existing.estimatedPallets += captured.estimatedPallets;
+      } else {
+        merged.set(captured.trackingKey, { ...captured });
+      }
+    }
+    
+    return [...merged.values()];
+  }, [capturedLineForms, lineForms]);
 
   // Validation helpers
   const validateLine = useCallback((line: LineFormData): string[] => {

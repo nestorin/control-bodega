@@ -21,6 +21,9 @@ const imgEye = `${assetPathPrefix}/13d24.svg`;
 
 const ORG_ID = "org_exepa_001";
 
+// Stable mapFn to prevent subscription churn in useDocument
+const receptionMapFn = (snap: any) => snap.data();
+
 type QuantityVariance = {
   programmedBoxes: number;
   verifiedBoxes: number;
@@ -107,7 +110,7 @@ export default function RecepcionCompletada() {
     refresh: refreshReception,
   } = useDocument(db, docPath || "", {
     enabled: observeReception,
-    mapFn: (snap) => snap.data(),
+    mapFn: receptionMapFn,
   });
 
   // Load pallets count

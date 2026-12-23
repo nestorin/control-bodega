@@ -320,8 +320,9 @@ export default function CapturaDocumentoFinal({
 
     if (!(await handleSave())) return;
 
-    transition("completed");
-    onComplete();
+    // Navigate to completada screen where the actual confirmation happens
+    // (RecepcionCompletada will call confirmReception when user clicks the button)
+    onComplete(); // default: navigate to "completada"
   }
 
   return (

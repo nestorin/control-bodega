@@ -881,11 +881,11 @@ export default function CapturaTarima({
 
       // Move to next or complete
       if (isLastTarima) {
-        // The phase machine only accepts "pallets" -> "finalDocument" ->
-        // "completed". Transitioning straight to "completed" is rejected.
+        // The phase machine only accepts "pallets" -> "finalDocument" -> "completed".
+        // Transition to finalDocument so the user captures the signed document,
+        // then RecepcionCompletada will handle the actual confirmation.
         transition("finalDocument");
-        transition("completed");
-        onFinish();
+        onFinish(); // default: navigate to "captura-documento-final"
       } else {
         // Apply the persisted first capture as the default for every remaining
         // pallet. Per-pallet values are never overwritten, so an operator can

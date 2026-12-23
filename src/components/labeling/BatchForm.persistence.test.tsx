@@ -111,6 +111,16 @@ describe("BatchForm draft persistence", () => {
           expiryDate: "2027-05-15",
           estimatedBoxes: 10,
           estimatedPallets: 1,
+          sourcePallets: [
+            {
+              boxes: 10,
+              expiryDate: "2027-05-15",
+              lot: "LOT-1",
+              palletId: "pallet-1",
+              productId: "product-1",
+              qrIdentifier: "TQR-1",
+            },
+          ],
         },
       ],
     });
