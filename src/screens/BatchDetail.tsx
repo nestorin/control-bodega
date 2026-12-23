@@ -12,7 +12,7 @@ import { useParams, useNavigate } from "react-router-dom";
 import { useLabelingBatch } from "@/hooks/useLabelingBatch";
 import { useWarehouseScope } from "@/hooks/useWarehouseScope";
 import { getWarehouseName } from "@/config/warehouses";
-import { useAuth } from "@/context/AuthContext";
+import { useAuthorization } from "@/hooks/useAuthorization";
 import type { BatchStatus } from "@/types/labeling";
 
 function formatDate(dateString: string | null | undefined | Date): string {
@@ -62,7 +62,9 @@ export function BatchDetail() {
   const { loadBatchDetail, currentBatch, status, lines, isLoading, error, submitToLabeling } = useLabelingBatch();
 
   const { primaryWarehouseId } = useWarehouseScope();
-  const { profile, canAccessWarehouse } = useAuth();
+  // canQuery: membership resolution completed with an ACTIVE profile. The
+  // denial screen must never render before the access scope is known.
+  const { canQuery, canAccessWarehouse } = useAuthorization();
 
   const [localLoading, setLocalLoading] = useState(true);
 
@@ -177,8 +179,9 @@ export function BatchDetail() {
     navigate("/etiquetado");
   }, [navigate]);
 
-  // Loading state
-  if (localLoading || isLoading) {
+  // Loading state (batch load, in-flight operations, or membership still
+  // resolving — a direct URL open must wait for the scope, never deny)
+  if (localLoading || isLoading || !canQuery) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-gray-50">
         <div className="text-center">
