@@ -84,6 +84,28 @@ export function BatchForm({
       .replace(/^-|-$/g, "")
       .slice(0, 80)}`;
 
+  // Hydrate form fields from currentBatch when editing existing batch
+  useEffect(() => {
+    if (initialBatchId && currentBatch && currentBatch.batchId === initialBatchId) {
+      if (currentBatch.labelingCompanyId) {
+        setCompanyId(currentBatch.labelingCompanyId);
+        setCompanyName(currentBatch.labelingCompanyName || "");
+      }
+      if (currentBatch.scheduledDate) {
+        setScheduledDate(currentBatch.scheduledDate.split("T")[0]);
+      }
+      if (currentBatch.estimatedDeliveryTime) {
+        setEstimatedDeliveryTime(currentBatch.estimatedDeliveryTime);
+      }
+      if (currentBatch.receiverName) {
+        setReceiverName(currentBatch.receiverName);
+      }
+      if (currentBatch.deliveredByName) {
+        setDeliveredByName(currentBatch.deliveredByName);
+      }
+    }
+  }, [initialBatchId, currentBatch]);
+
   // Validation helpers
   const validateBatch = useCallback((): string[] => {
     const errors: string[] = [];
