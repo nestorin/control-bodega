@@ -710,7 +710,7 @@ def planLabelingBatch(req: https_fn.CallableRequest):
         if tracking_keys:
             for tracking_key in tracking_keys:
                 lines_cg_query = (
-                    root.collection_group("lines")
+                    db.collection_group("lines")
                     .where(filter=firestore.FieldFilter("organizationId", "==", ORG_ID))
                     .where(filter=firestore.FieldFilter("warehouseId", "==", warehouse_id))
                     .where(filter=firestore.FieldFilter("trackingKey", "==", tracking_key))
