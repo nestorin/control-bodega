@@ -126,6 +126,60 @@ export function buildOutputPalletsPayload(
 }
 
 /**
+ * Derive a STABLE, canonical v4 UUID for an operation identified by
+ * (scope, batchId, version).
+ *
+ * The backend validates `idempotencyKey` with `uuid.UUID(...)` and requires the
+ * canonical lowercase form, so a free-form string is rejected. Hashing keeps the
+ * key deterministic: retrying the SAME operation at the SAME version replays the
+ * stored receipt (`idempotent: true`) instead of failing with VERSION_CONFLICT,
+ * while a different batch or version gets a different key.
+ *
+ * WebCrypto is used when available; otherwise a deterministic FNV-1a seeded
+ * generator fills the 16 bytes. Never random: a random key would make every
+ * retry look like a different operation.
+ */
+export async function stableOperationKey(
+  scope: string,
+  batchId: string,
+  version: number,
+): Promise<string> {
+  const material = `${scope}|${batchId}|${version}`;
+  const subtle = globalThis.crypto?.subtle;
+  let bytes: Uint8Array;
+  if (subtle) {
+    const digest = await subtle.digest("SHA-256", new TextEncoder().encode(material));
+    bytes = new Uint8Array(digest.slice(0, 16));
+  } else {
+    bytes = deterministicBytes(material, 16);
+  }
+  bytes[6] = (bytes[6] & 0x0f) | 0x40; // version 4
+  bytes[8] = (bytes[8] & 0x3f) | 0x80; // RFC 4122 variant
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`;
+}
+
+/** Deterministic byte stream for environments without WebCrypto. */
+function deterministicBytes(material: string, length: number): Uint8Array {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < material.length; i += 1) {
+    hash ^= material.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  const out = new Uint8Array(length);
+  let state = hash || 0x9e3779b9;
+  for (let i = 0; i < length; i += 1) {
+    state ^= state << 13;
+    state >>>= 0;
+    state ^= state >>> 17;
+    state ^= state << 5;
+    state >>>= 0;
+    out[i] = state & 0xff;
+  }
+  return out;
+}
+
+/**
  * Valida que el payload cumpla las reglas del backend antes de llamar al callable:
  * - max 50 outputs
  * - max 50 sourceAllocation por output

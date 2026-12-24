@@ -1,6 +1,12 @@
-import { createContext, useContext, useReducer, useCallback, useMemo, ReactNode } from "react";
+import { createContext, useContext, useReducer, useCallback, useMemo, useRef, ReactNode } from "react";
 import { useLabelingBatchCallables } from "@/hooks/useLabelingBatchCallables";
-import { buildOutputPalletsPayload, validateOutputPalletsPayload, type MinimalLine, type MinimalReturn } from "@/lib/labelingOutput";
+import {
+  buildOutputPalletsPayload,
+  validateOutputPalletsPayload,
+  stableOperationKey,
+  type MinimalLine,
+  type MinimalReturn,
+} from "@/lib/labelingOutput";
 import type {
   LabelingBatch,
   LabelingLine,
@@ -67,9 +73,11 @@ interface LabelingReturnInternal {
   actor: string;
   receivedAt: string;
   idempotencyKey: string;
-  workedBoxes: number;
-  discrepancyId: string;
-  id: string;
+  // Server-owned fields: only present on hydrated returns (the backend writes
+  // workedBoxes lazily and discrepancies live in their own subcollection).
+  workedBoxes?: number;
+  discrepancyId?: string;
+  id?: string;
 }
 
 interface LabelingOutputPalletInternal {
@@ -871,8 +879,23 @@ export function LabelingBatchProvider({ children, initialState }: any) {
 
   // createOutputPallets: builds outputs from state (lines + returns) and calls the callable.
   // Does NOT dispatch local reducer action — hydrate from server is authoritative.
+  //
+  // Two protections against duplicated pallets:
+  //  1. an in-flight guard: a second click while the callable is running is
+  //     dropped locally instead of racing the first one;
+  //  2. a STABLE idempotency key derived from batchId + version, so a retry
+  //     after a network hiccup replays the original receipt
+  //     (`idempotent: true`) instead of failing with VERSION_CONFLICT — or,
+  //     worst case, doing nothing: the server rejects a stale version with
+  //     zero writes.
+  const outputPalletsInFlight = useRef(false);
   const createOutputPallets = useCallback(
     async (_data?: any): Promise<boolean> => {
+      if (outputPalletsInFlight.current) {
+        return false;
+      }
+      outputPalletsInFlight.current = true;
+      setLoading(true);
       try {
         setError(null);
         const batch = state.currentBatch;
@@ -899,10 +922,16 @@ export function LabelingBatchProvider({ children, initialState }: any) {
           setError("No hay diferencias por cubrir (todas las líneas tienen diff ≤ 0)");
           return false;
         }
+        const idempotencyKey = await stableOperationKey(
+          "createOutputPallets",
+          batch.batchId,
+          state.version,
+        );
         await createOutputPalletsCallable({
           batchId: batch.batchId,
           expectedVersion: state.version,
           outputs,
+          idempotencyKey,
         });
         await loadBatchDetail(batch.batchId);
         if (skippedLines.length > 0) {
@@ -915,11 +944,15 @@ export function LabelingBatchProvider({ children, initialState }: any) {
       } catch (e) {
         setError(e instanceof Error ? e.message : "Error al crear tarimas de salida");
         return false;
+      } finally {
+        outputPalletsInFlight.current = false;
+        setLoading(false);
       }
     },
     [
       createOutputPalletsCallable,
       loadBatchDetail,
+      setLoading,
       state.currentBatch,
       state.version,
       state.lines,

@@ -410,9 +410,13 @@ export function useCreateOutputPallets() {
 
   return useCallback(
     async (
-      payload: Omit<CreateOutputPalletsPayload, "idempotencyKey">,
+      payload: Omit<CreateOutputPalletsPayload, "idempotencyKey"> & {
+        // Callers may pass a STABLE key so a retry of the same operation
+        // replays the stored receipt instead of hitting VERSION_CONFLICT.
+        idempotencyKey?: string;
+      },
     ): Promise<CreateOutputPalletsResult> => {
-      const idempotencyKey = generateIdempotencyKey();
+      const idempotencyKey = payload.idempotencyKey ?? generateIdempotencyKey();
       const result = await callable({ ...payload, idempotencyKey });
       return result.data;
     },
