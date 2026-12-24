@@ -1895,7 +1895,7 @@ def createOutputPallets(req: https_fn.CallableRequest):
             or not _warehouse_allowed(actor, warehouse_id)
         ):
             raise https_fn.HttpsError("permission-denied", "Warehouse access denied")
-        if batch.get("status") != "in_progress":
+        if batch.get("status") not in ("in_progress", "reconciling"):
             raise _error("Batch is not in progress")
         if batch.get("version") != payload["expectedVersion"]:
             raise https_fn.HttpsError("aborted", "VERSION_CONFLICT")

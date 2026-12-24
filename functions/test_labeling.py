@@ -2357,6 +2357,35 @@ class CreateOutputPalletsCallableTests(unittest.TestCase):
         self.assertEqual(raised.exception.message, "Batch is not in progress")
         self.assert_no_writes()
 
+    def test_succeeds_while_batch_is_reconciling(self):
+        """A reconciling batch may still register output pallets.
+
+        Regression guard: reconcileLabelingBatch only requires zero PENDING
+        boxes, not zero output, so the backend itself produced
+        reconciling-without-outputs batches it then refused to serve (there is
+        no reconciling -> in_progress transition). The gate accepts both
+        in_progress and reconciling; every other validation is unchanged.
+        """
+        self.documents[self.batch_path]["status"] = "reconciling"
+
+        result = self.invoke(self.payload())
+
+        self.assertFalse(result["idempotent"])
+        self.assertEqual(result["version"], 2)
+        batch_update = self.updated_documents()[self.batch_path]
+        self.assertEqual(batch_update["actualTotals"]["output"], 10)
+
+    def test_rejects_closed_batch(self):
+        """A closed batch still cannot create output pallets."""
+        self.documents[self.batch_path]["status"] = "closed_reconciled"
+
+        with self.assertRaises(https_fn.HttpsError) as raised:
+            self.invoke(self.payload())
+
+        self.assertEqual(raised.exception.code, "failed-precondition")
+        self.assertEqual(raised.exception.message, "Batch is not in progress")
+        self.assert_no_writes()
+
     def test_rejects_version_conflict(self):
         with self.assertRaises(https_fn.HttpsError) as raised:
             self.invoke(self.payload(expectedVersion=2))
