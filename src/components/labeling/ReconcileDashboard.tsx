@@ -23,6 +23,7 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
     evidenceRefs,
     reconcileBatch,
     closeBatch,
+    createOutputPallets,
     isLoading,
     error,
   } = useLabelingBatch();
@@ -42,7 +43,8 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
       const loss = line.approvedLossBoxes;
       const output = line.outputBoxes;
       const pending = assigned - returned - loss;
-      const diff = assigned - estimated;
+      // Backend formula: assigned - approvedLoss - output
+      const diff = assigned - loss - output;
 
       // Find discrepancies for this trackingKey
       const trackingDiscrepancies = Array.from(discrepancies.values()).filter(
@@ -74,6 +76,12 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
     });
   }, [currentBatch, lines, discrepancies]);
 
+  // Total diff across all lines (backend formula: assigned - loss - output)
+  const totalDiff = useMemo(
+    () => reconcileData.reduce((sum, d) => sum + d.diff, 0),
+    [reconcileData],
+  );
+
   // Check if fully reconciled
   const isFullyReconciled = useMemo(() => {
     return reconcileData.every((d) => d.pending === 0 || d.hasApprovedDiscrepancy);
@@ -82,12 +90,13 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
   // Check if can close
   const canClose = useMemo(() => {
     if (!currentBatch) return false;
+    if (totalDiff !== 0) return false; // differences must be resolved first
     if (closeMode === "reconciled") {
       return isFullyReconciled;
     }
     // with_discrepancy: all pending must have approved discrepancy
     return reconcileData.every((d) => d.pending === 0 || d.hasApprovedDiscrepancy);
-  }, [currentBatch, closeMode, isFullyReconciled, reconcileData]);
+  }, [currentBatch, closeMode, isFullyReconciled, reconcileData, totalDiff]);
 
   const formatDate = useCallback((dateString: string | null | undefined) => {
     if (!dateString) return "—";
@@ -115,6 +124,11 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
       currentBatch.version,
     );
   }, [currentBatch, closeMode, closeReason, closeBatch]);
+
+  const handleCreateOutputPallets = useCallback(async () => {
+    if (!currentBatch) return;
+    await createOutputPallets();
+  }, [currentBatch, createOutputPallets]);
 
   const handleOpenDiscrepancy = useCallback((discrepancy: LabelingDiscrepancy) => {
     setSelectedDiscrepancy(discrepancy);
@@ -248,6 +262,57 @@ export function ReconcileDashboard({ onClose }: ReconcileDashboardProps) {
                 />
               </svg>
               Conciliar Lote
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Output pallets step (when diff > 0) */}
+      {status === "reconciling" && totalDiff > 0 && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+            <div className="flex items-center gap-3">
+              <svg
+                className="w-6 h-6 text-amber-600"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M12 6v6m0 0v6m0-6h6m-6 0H6"
+                />
+              </svg>
+              <div>
+                <h3 className="font-medium text-amber-800">
+                  Faltan {totalDiff} cajas por registrar como salida de Etiquetado
+                </h3>
+                <p className="text-sm text-amber-700">
+                  Cada línea con diferencia &gt; 0 generará una tarima de salida automática
+                </p>
+              </div>
+            </div>
+            <button
+              onClick={handleCreateOutputPallets}
+              disabled={isLoading}
+              className="px-6 py-2 text-sm font-medium text-white bg-amber-600 rounded-lg hover:bg-amber-700 disabled:opacity-50"
+            >
+              <svg
+                className="inline w-4 h-4 mr-2"
+                fill="none"
+                stroke="currentColor"
+                viewBox="0 0 24 24"
+              >
+                <path
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                  strokeWidth={2}
+                  d="M12 6v6m0 0v6m0-6h6m-6 0H6"
+                />
+              </svg>
+              Crear tarimas de salida
             </button>
           </div>
         </div>

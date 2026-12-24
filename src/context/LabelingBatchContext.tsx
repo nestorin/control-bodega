@@ -1,5 +1,6 @@
 import { createContext, useContext, useReducer, useCallback, useMemo, ReactNode } from "react";
 import { useLabelingBatchCallables } from "@/hooks/useLabelingBatchCallables";
+import { buildOutputPalletsPayload, validateOutputPalletsPayload, type MinimalLine, type MinimalReturn } from "@/lib/labelingOutput";
 import type {
   LabelingBatch,
   LabelingLine,
@@ -9,23 +10,12 @@ import type {
   LabelingDiscrepancy,
   EvidenceRef,
   BatchStatus,
+  ShortageReason,
 } from "@/types/labeling";
 
-interface LabelingLineInternal {
-  lineId: string;
-  trackingKey: string;
-  productId: string;
-  productSnapshot: { id: string; sku: string; name: string };
-  lotKey: string;
-  lotSnapshot: string;
-  expiryKey: string;
-  expiryDate: string | null;
-  estimatedBoxes: number;
-  estimatedPallets: number;
-  assignedBoxes: number;
-  returnedBoxes: number;
-  approvedLossBoxes: number;
-  outputBoxes: number;
+interface LabelingLineInternal extends LabelingLine {
+  // Internal type extends exported with any additional fields
+  pendingBoxes: number; // already in LabelingLine but ensure presence
 }
 
 interface LabelingBatchInternal {
@@ -77,6 +67,9 @@ interface LabelingReturnInternal {
   actor: string;
   receivedAt: string;
   idempotencyKey: string;
+  workedBoxes: number;
+  discrepancyId: string;
+  id: string;
 }
 
 interface LabelingOutputPalletInternal {
@@ -692,7 +685,7 @@ interface LabelingBatchContextValue {
   removeLine: (lineId: string) => void;
   confirmHandoff: (data: any) => void;
   registerReturn: (data: any) => Promise<boolean>;
-  createOutputPallets: (data: any) => void;
+  createOutputPallets: (data?: any) => Promise<boolean>;
   reconcileBatch: (expectedVersion: number) => Promise<boolean>;
   closeBatch: (resolution: any, expectedVersion: number) => Promise<boolean>;
   cancelBatchWithReversal: (reason: string, expectedVersion: number) => void;
@@ -747,10 +740,6 @@ export function LabelingBatchProvider({ children, initialState }: any) {
     dispatch({ type: "CONFIRM_HANDOFF", payload: data });
   }, []);
 
-  const createOutputPallets = useCallback((data: any) => {
-    dispatch({ type: "CREATE_OUTPUT_PALLETS", payload: data });
-  }, []);
-
   const cancelBatchWithReversal = useCallback((reason: string, expectedVersion: number) => {
     dispatch({ type: "CANCEL_BATCH_WITH_REVERSAL", payload: { reason, expectedVersion } });
   }, []);
@@ -783,6 +772,7 @@ export function LabelingBatchProvider({ children, initialState }: any) {
     registerReturn: registerReturnCallable,
     reconcileLabelingBatch,
     closeLabelingBatch,
+    createOutputPallets: createOutputPalletsCallable,
   } = useLabelingBatchCallables();
 
   const loadBatchDetail = useCallback(
@@ -877,6 +867,65 @@ export function LabelingBatchProvider({ children, initialState }: any) {
       }
     },
     [closeLabelingBatch, loadBatchDetail, state.currentBatch, setError],
+  );
+
+  // createOutputPallets: builds outputs from state (lines + returns) and calls the callable.
+  // Does NOT dispatch local reducer action — hydrate from server is authoritative.
+  const createOutputPallets = useCallback(
+    async (_data?: any): Promise<boolean> => {
+      try {
+        setError(null);
+        const batch = state.currentBatch;
+        if (!batch) {
+          setError("No hay lote activo");
+          return false;
+        }
+        // Build payload from current hydrated state
+        // Cast to minimal types expected by the helper
+        const { outputs, skippedLines, errors } = buildOutputPalletsPayload(
+          state.lines as Map<string, MinimalLine>,
+          state.returns as Map<string, MinimalReturn>,
+        );
+        if (errors.length > 0) {
+          setError(errors.join("; "));
+          return false;
+        }
+        const validationErrors = validateOutputPalletsPayload(outputs);
+        if (validationErrors.length > 0) {
+          setError(validationErrors.join("; "));
+          return false;
+        }
+        if (outputs.length === 0) {
+          setError("No hay diferencias por cubrir (todas las líneas tienen diff ≤ 0)");
+          return false;
+        }
+        await createOutputPalletsCallable({
+          batchId: batch.batchId,
+          expectedVersion: state.version,
+          outputs,
+        });
+        await loadBatchDetail(batch.batchId);
+        if (skippedLines.length > 0) {
+          console.info(
+            "[createOutputPallets] Líneas omitidas (diff ≤ 0):",
+            skippedLines,
+          );
+        }
+        return true;
+      } catch (e) {
+        setError(e instanceof Error ? e.message : "Error al crear tarimas de salida");
+        return false;
+      }
+    },
+    [
+      createOutputPalletsCallable,
+      loadBatchDetail,
+      state.currentBatch,
+      state.version,
+      state.lines,
+      state.returns,
+      setError,
+    ],
   );
 
   const value = useMemo(
