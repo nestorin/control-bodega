@@ -274,8 +274,15 @@ export function BatchForm({
       }
 
       if (onClose) onClose();
-    } catch {
-      setError("Error al confirmar lote a etiquetado");
+    } catch (error) {
+      const message = error instanceof Error ? error.message : "Error desconocido";
+      // Try to extract Firebase Functions error details
+      let detail = message;
+      if (typeof error === "object" && error !== null && "code" in error) {
+        detail = `${(error as any).code}: ${message}`;
+      }
+      console.error("[BatchForm] Confirm batch error:", error);
+      setError(`Error al confirmar lote a etiquetado: ${detail}`);
     } finally {
       setIsSubmitting(false);
     }
